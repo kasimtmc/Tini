@@ -20,3 +20,7 @@ Tını planlama aşamasında; henüz kod yok.
 - [Konrul](https://github.com/kasimtmc/Konrul) ile:
   - öteki cihazlarındaki müziklere göz atma ve onları akışla çalma;
   - çalan parçayı başka bir cihaza gönderme.
+
+## Lisans
+
+GPL-3.0-or-later (bkz. [LICENSE](LICENSE)).

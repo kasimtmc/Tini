@@ -20,3 +20,7 @@ Tını is in planning: there is no code yet.
 - With [Konrul](https://github.com/kasimtmc/Konrul):
   - browse and stream the music on your other devices;
   - send what is playing to another device.
+
+## License
+
+GPL-3.0-or-later (see [LICENSE](LICENSE)).
