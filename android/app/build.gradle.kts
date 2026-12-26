@@ -45,9 +45,10 @@ android {
     signingConfigs {
         if (keystore != null) create("release") {
             storeFile = keystore
-            storePassword = System.getenv("TINI_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("TINI_KEY_ALIAS")
-            keyPassword = System.getenv("TINI_KEY_PASSWORD") ?: System.getenv("TINI_KEYSTORE_PASSWORD")
+            storePassword = System.getenv("TINI_KEYSTORE_PASSWORD")?.takeIf(String::isNotEmpty)
+            keyAlias = System.getenv("TINI_KEY_ALIAS")?.takeIf(String::isNotEmpty)
+            keyPassword = System.getenv("TINI_KEY_PASSWORD")?.takeIf(String::isNotEmpty)
+                ?: System.getenv("TINI_KEYSTORE_PASSWORD")?.takeIf(String::isNotEmpty)
         }
     }
     buildTypes {
