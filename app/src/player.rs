@@ -92,6 +92,9 @@ pub struct StreamRequest {
     pub generation: u64,
     pub device: String,
     pub path: String,
+    /// Asked again after its stream died (Konrul restarted, maybe still reconnecting): an error is asked again for a
+    /// while ([`StreamResolver`]) before the track is skipped.
+    pub patient: bool,
 }
 
 /// The queue and the backend playing it. One per app ([`player`]); a test makes its own ([`Player::with_backend`]).
@@ -154,11 +157,11 @@ impl Inner {
     }
 
     /// Asks for remote track `id`'s stream URL (a new generation); the track isn't open meanwhile.
-    fn ask(&mut self, id: i64) -> bool {
+    fn ask(&mut self, id: i64, patient: bool) -> bool {
         let Some((r, _)) = self.remote.get(&id) else { return false };
         let (device, path) = (r.device.clone(), r.path.clone());
         self.generation += 1;
-        self.asking = Some(StreamRequest { generation: self.generation, device, path });
+        self.asking = Some(StreamRequest { generation: self.generation, device, path, patient });
         self.unopened = true;
         true
     }
@@ -248,7 +251,7 @@ impl Player {
     fn load(&self, id: i64, play: bool, seek: Option<u64>) {
         let Some(uri) = self.inner.borrow().track(id).map(|t| t.uri.clone()) else { return };
         if is_remote_uri(&uri) {
-            if !self.inner.borrow_mut().ask(id) {
+            if !self.inner.borrow_mut().ask(id, false) {
                 return;
             }
             // (the track before it stops while the URL comes)
@@ -865,7 +868,7 @@ impl Player {
             // (a backend that failed may say 0: the last position seen playing, then)
             let position = cut_at.unwrap_or(if now > 0 { now } else { i.last_position });
             let Some(id) = i.loaded else { return false };
-            if i.retried || !i.remote.contains_key(&id) || !i.ask(id) {
+            if i.retried || !i.remote.contains_key(&id) || !i.ask(id, true) {
                 return false;
             }
             i.retried = true;
@@ -975,6 +978,9 @@ pub fn PlayerTicker() {
     });
 }
 
+/// How many times a patient stream request is asked, a second apart (Konrul reconnecting after a restart).
+const PATIENT_ASKS: u32 = 20;
+
 /// Gets the stream URL the player asks for ([`Player::pending_stream`]): Konrul's `files.stream` on a worker (it
 /// blocks), the answer handed back on the UI thread ([`Player::stream_ready`]). Keyed on the request's generation: a
 /// newer request starts its own; an older answer is ignored by the player. The URL is never logged.
@@ -985,10 +991,20 @@ pub fn StreamResolver() {
     LaunchedEffect(key, async move {
         let Some(r) = request else { return };
         let generation = r.generation;
-        let result =
-            with_context_background(Dispatchers::IO, move || async move { crate::remote::stream_url(&r.device, &r.path) })
-                .await;
-        player().stream_ready(generation, result);
+        // (a patient request: asked each second for a while; a newer request cancels this one)
+        let mut left = if r.patient { PATIENT_ASKS } else { 1 };
+        loop {
+            let (device, path) = (r.device.clone(), r.path.clone());
+            let result =
+                with_context_background(Dispatchers::IO, move || async move { crate::remote::stream_url(&device, &path) })
+                    .await;
+            left -= 1;
+            if result.is_ok() || left == 0 {
+                player().stream_ready(generation, result);
+                return;
+            }
+            delay_ms(1_000).await;
+        }
     });
 }
 

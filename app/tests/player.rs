@@ -579,6 +579,9 @@ fn cut_stream_paused_at_its_end_is_asked_again() {
     ticks(&p, 3);
     let again = p.pending_stream().expect("asked again, not ended");
     assert_ne!(again.generation, req.generation);
+    // (Konrul may still be reconnecting: asked patiently, not skipped on its first error)
+    assert!(!req.patient);
+    assert!(again.patient);
     assert_eq!(again.path, "/home/k/Music/1.flac");
     assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
     assert!(p.is_playing());
