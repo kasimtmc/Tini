@@ -53,6 +53,11 @@ class MainActivity : KompozActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        TiniBridge.destroyed(isFinishing)
+        super.onDestroy()
+    }
+
     private companion object {
         const val ACTION_FLUNG = "com.plyg.airlink.action.FLUNG"
         const val EXTRA_URIS = "com.plyg.airlink.extra.URIS"

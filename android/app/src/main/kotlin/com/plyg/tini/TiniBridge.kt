@@ -258,6 +258,7 @@ object TiniBridge {
             return
         }
         if (requestCode == TAGS_CONSENT_REQUEST) {
+            tagsConsentShown = false
             nativeTagsConsent(resultCode == Activity.RESULT_OK)
             return
         }
@@ -642,35 +643,78 @@ object TiniBridge {
     /** The uris of a line each. */
     private fun uriLines(rows: ByteArray): List<Uri> = String(rows).split('\n').filter { it.isNotEmpty() }.map { Uri.parse(it) }
 
-    /** Whether Tını made the track's file (its row's owner): it then changes it without asking. */
-    private fun ownTrack(uri: Uri): Boolean = try {
-        activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null)?.use { cur ->
-            cur.moveToFirst() && !cur.isNull(0) && cur.getString(0) == activity.packageName
-        } ?: false
-    } catch (e: Exception) {
-        false
+    /** A consent dialog for tags shown and not answered yet (main thread). */
+    private var tagsConsentShown = false
+
+    /**
+     * The ids (of the audio collection) of the tracks whose files Tını made (their rows' owner): it changes them
+     * without asking. One query for a few hundred at a time; a uri that isn't an audio row's, or a query refused,
+     * counts as another app's file.
+     */
+    private fun ownTracks(uris: List<Uri>): Set<Long> {
+        val ids = uris.mapNotNull { try { ContentUris.parseId(it).takeIf { id -> id >= 0 } } catch (e: Exception) { null } }
+        val own = HashSet<Long>()
+        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+        for (chunk in ids.distinct().chunked(500)) {
+            val args = Bundle().apply {
+                putString(
+                    ContentResolver.QUERY_ARG_SQL_SELECTION,
+                    "${MediaStore.MediaColumns._ID} IN (${chunk.joinToString(",") { "?" }})",
+                )
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, chunk.map { it.toString() }.toTypedArray())
+            }
+            try {
+                activity.contentResolver.query(base, columns, args, null)?.use { cur ->
+                    while (cur.moveToNext()) {
+                        if (!cur.isNull(1) && cur.getString(1) == activity.packageName) own += cur.getLong(0)
+                    }
+                }
+            } catch (e: Exception) {
+                // (refused: these count as others' files)
+            }
+        }
+        return own
     }
 
     /**
      * The user's consent, one dialog for them all, to change the files of these tracks (a uri a line); Tını's own
-     * need none, so with only those the answer is yes at once. The answer goes to `nativeTagsConsent` on the main
-     * thread (the dialog's through [activityResult]).
+     * need none, so with only those the answer is yes at once. Their owners are read on a thread of its own; the
+     * dialog and the answer (`nativeTagsConsent`, the dialog's through [activityResult]) are on the main thread.
      */
     fun askTagsConsent(uris: ByteArray) {
         val all = uriLines(uris)
-        Handler(Looper.getMainLooper()).post {
-            val others = all.filterNot { ownTrack(it) }
-            if (others.isEmpty()) {
-                nativeTagsConsent(true)
-                return@post
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            val own = ownTracks(all)
+            val others = all.filterNot { uri ->
+                try { ContentUris.parseId(uri) in own } catch (e: Exception) { false }
             }
-            try {
-                val request = MediaStore.createWriteRequest(activity.contentResolver, others)
-                @Suppress("DEPRECATION")
-                activity.startIntentSenderForResult(request.intentSender, TAGS_CONSENT_REQUEST, null, 0, 0, 0)
-            } catch (e: Exception) {
-                nativeTagsConsent(false)
+            main.post {
+                if (others.isEmpty()) {
+                    nativeTagsConsent(true)
+                    return@post
+                }
+                try {
+                    val request = MediaStore.createWriteRequest(activity.contentResolver, others)
+                    @Suppress("DEPRECATION")
+                    activity.startIntentSenderForResult(request.intentSender, TAGS_CONSENT_REQUEST, null, 0, 0, 0)
+                    tagsConsentShown = true
+                } catch (e: Exception) {
+                    nativeTagsConsent(false)
+                }
             }
+        }.start()
+    }
+
+    /**
+     * The activity is going for good (finishing: not made again, so a dialog's result never comes to it): a tags
+     * consent still shown is let go silently, so later saves aren't kept waiting for it.
+     */
+    fun destroyed(finishing: Boolean) {
+        if (finishing && tagsConsentShown) {
+            tagsConsentShown = false
+            nativeTagsConsentLost()
         }
     }
 
@@ -686,8 +730,10 @@ object TiniBridge {
                 null
             }
         }.filter { it.isNotEmpty() }
+        val asked = uriLines(uris).size
+        if (paths.size < asked) android.util.Log.i("tini", "tags: ${asked - paths.size} of $asked files not found to rescan")
         if (paths.isEmpty()) return
-        MediaScannerConnection.scanFile(activity, paths.toTypedArray(), null, null)
+        MediaScannerConnection.scanFile(activity.applicationContext, paths.toTypedArray(), null, null)
     }
 
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
@@ -724,4 +770,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeConsent(granted: Boolean)
     @JvmStatic private external fun nativePicked(jpeg: ByteArray, failed: Boolean)
     @JvmStatic private external fun nativeTagsConsent(granted: Boolean)
+    @JvmStatic private external fun nativeTagsConsentLost()
 }

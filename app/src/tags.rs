@@ -246,17 +246,45 @@ fn with_file<T>(
 
 /// The tracks' fields for the editor (and the first one's cover); `None` if any of them isn't the phone's, can't be
 /// opened or read, or is in a format whose tags Tını doesn't write, or while a save is written (its files may be
-/// half moved). A cover picked, or being picked, for an earlier editor is dropped.
+/// half moved). A cover picked, or being picked, for an earlier editor is dropped, and so is a save whose consent
+/// was never answered ([`CONSENT_WAIT`]). Reads every file: the app's editor calls [`open_in_background`].
 pub fn open(ids: &[i64]) -> Option<Opened> {
+    if !begin_open(ids) {
+        return None;
+    }
+    read_opened(ids)
+}
+
+/// [`open`] with the files read on one of KompozR's workers; `done` is called there with what was opened (a panic
+/// in the reading is `None`). What `open` drops before reading is dropped here at once.
+pub fn open_in_background(ids: Vec<i64>, done: impl FnOnce(Option<Opened>) + Send + 'static) {
+    if !begin_open(&ids) {
+        return done(None);
+    }
+    kompoz::coroutines::run_in_background(move || {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_opened(&ids))).ok().flatten();
+        done(opened);
+    });
+}
+
+/// What an open drops before reading (an earlier editor's cover, a stale save); whether it may read (some tracks,
+/// no save being written: told as a failure).
+fn begin_open(ids: &[i64]) -> bool {
     picked_state().set(None);
     crate::picker::take(|w| *w == PickFor::TrackCover);
+    drop_stale_pending();
     if ids.is_empty() {
-        return None;
+        return false;
     }
     if *lock(&busy().0) {
         tell(TagsMessage::Failed);
-        return None;
+        return false;
     }
+    true
+}
+
+/// The tracks' files read for the editor (see [`open`]).
+fn read_opened(ids: &[i64]) -> Option<Opened> {
     let tracks: Vec<Track> = ids.iter().map(|&id| local_track(id)).collect::<Option<_>>()?;
     let b = bridge();
     let mut fields = Vec::with_capacity(tracks.len());
@@ -277,6 +305,26 @@ struct Pending {
     /// The tracks' ids, uris and album ids, in order.
     tracks: Vec<(i64, String, i64)>,
     edit: Edit,
+    /// When the consent was asked.
+    asked: Instant,
+}
+
+/// How long a consent asked may wait for its answer before a new save or editor lets it go (the user left the
+/// dialog with its activity: no answer ever comes).
+pub const CONSENT_WAIT: Duration = Duration::from_secs(120);
+
+/// A save whose consent has waited longer than [`CONSENT_WAIT`] let go, silently.
+fn drop_stale_pending() {
+    let mut p = lock(pending());
+    if p.as_ref().is_some_and(|p| now().duration_since(p.asked) >= CONSENT_WAIT) {
+        *p = None;
+    }
+}
+
+/// The consent asked will never be answered (its dialog went with the activity): the save waiting for it is let
+/// go, nothing written and nothing told.
+pub fn consent_lost() {
+    lock(pending()).take();
 }
 
 fn pending() -> &'static Mutex<Option<Pending>> {
@@ -357,7 +405,7 @@ pub fn covers_to_forget(lib: &tini_library::Library) -> Vec<i64> {
 }
 
 /// Writes `edit` into the tracks' files once the user agrees (one consent for all of them). A track that isn't the
-/// phone's, or a save while another one waits or is written, is told as a failure.
+/// phone's, or a save while another one waits (for less than [`CONSENT_WAIT`]) or is written, is told as a failure.
 pub fn save(ids: &[i64], edit: Edit) {
     let Some(tracks) =
         ids.iter().map(|&id| local_track(id).map(|t| (id, t.uri, t.album_id))).collect::<Option<Vec<_>>>()
@@ -368,13 +416,14 @@ pub fn save(ids: &[i64], edit: Edit) {
         return;
     }
     let uris: Vec<String> = tracks.iter().map(|(_, u, _)| u.clone()).collect();
+    drop_stale_pending();
     {
         let busy = *lock(&busy().0);
         let mut p = lock(pending());
         if p.is_some() || busy {
             return tell(TagsMessage::Failed);
         }
-        *p = Some(Pending { tracks, edit });
+        *p = Some(Pending { tracks, edit, asked: now() });
     }
     bridge().ask_tags_consent(&uris);
 }

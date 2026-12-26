@@ -36,6 +36,9 @@ fn root() -> PathBuf {
     std::env::temp_dir().join(format!("tini-tags-ui-{}", std::process::id()))
 }
 
+/// While set, the tracks' files wait to open (the editor's reading kept going).
+static GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct FakeBridge;
 
 impl Bridge for FakeBridge {
@@ -57,6 +60,9 @@ impl Bridge for FakeBridge {
         root().join("data")
     }
     fn open_track(&self, uri: &str, _: bool) -> Option<TrackFile> {
+        while GATE.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let p = platform().lock().unwrap();
         p.files.iter().find(|(u, _)| u == uri).map(|(_, path)| TrackFile::Path(path.clone()))
     }
@@ -383,5 +389,41 @@ fn remove_cover_and_back_discards() {
         rule.on_node_with_tag("tag_save").perform_click();
         rule.wait_for_idle();
         assert_eq!(saved_edit(), Some(Edit { cover: Some(None), ..Edit::default() }));
+    });
+}
+
+#[test]
+fn editor_shows_after_its_files_are_read() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+        tini::ui::tag_editor::open_editor(vec![1]);
+        // (the reading waits on its worker: the tree looked at as it is, idle never reached meanwhile)
+        rule.run_without_implicit_wait(|| {
+            wait_for_tag(&rule, "tag_loading");
+            assert_eq!(top(), Screen::TagEditor(vec![1]));
+            assert!(rule.on_all_nodes_with_tag("tag_title").is_empty());
+        });
+        GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+        wait_for_tag(&rule, "tag_title");
+        rule.on_node_with_tag("tag_title").assert_text_contains("Şarkı Türkçe");
+    });
+}
+
+#[test]
+fn editor_whose_files_fail_goes_back_and_tells_once() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        platform().lock().unwrap().files.clear();
+        let told = tini::ui::shell::messages_told();
+        tini::ui::tag_editor::open_editor(vec![1, 2]);
+        wait_for(&rule, "back at the tabs", || top() == Screen::Tabs && tini::ui::shell::messages_told() > told);
+        rule.wait_for_idle();
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert!(rule.on_all_nodes_with_tag("tag_album").is_empty());
     });
 }

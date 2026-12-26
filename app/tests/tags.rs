@@ -232,6 +232,8 @@ struct Platform {
     bad_fd: bool,
     /// An open for writing of this uri panics.
     panic_on: Option<String>,
+    /// The consent asked is never answered (the user left the dialog).
+    unanswered: bool,
 }
 
 /// While set, an open for writing waits (a save kept busy).
@@ -289,12 +291,14 @@ impl Bridge for FakeBridge {
         Some(TrackFile::Path(path))
     }
     fn ask_tags_consent(&self, uris: &[String]) {
-        let deny = {
+        let (deny, unanswered) = {
             let mut p = platform().lock().unwrap();
             p.consents.push(uris.to_vec());
-            p.deny
+            (p.deny, p.unanswered)
         };
-        tags::consented(!deny);
+        if !unanswered {
+            tags::consented(!deny);
+        }
     }
     fn rescan(&self, uris: &[String]) {
         platform().lock().unwrap().rescans.push(uris.to_vec());
@@ -661,5 +665,41 @@ fn a_fresh_editor_ignores_an_earlier_pick() {
         tags::open(&[3]).expect("opened");
         picker::picked(Picked::Jpeg(jpeg()));
         assert_eq!(tags::picked_cover(), None);
+    });
+}
+
+#[test]
+fn consent_never_answered_does_not_block_later_saves() {
+    on_the_ui_thread(|| {
+        let paths = setup("unanswered");
+        platform().lock().unwrap().unanswered = true;
+        tags::save(&[1], pop());
+        assert_eq!(tags::pending_edit(), Some(pop()));
+        // (a second save while the first still waits for its answer: refused, told once)
+        let rock = Edit { genre: Some(Some("Rock".into())), ..Edit::default() };
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[1], rock.clone());
+        assert_eq!(tags::pending_edit(), Some(pop()));
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        // Never answered for over two minutes: a new save takes its place.
+        tags::advance_clock(std::time::Duration::from_secs(150));
+        tags::save(&[1], rock.clone());
+        assert_eq!(tags::pending_edit(), Some(rock));
+        assert_eq!(platform().lock().unwrap().consents.len(), 2);
+        // Opening the editor lets a stale one go too.
+        tags::advance_clock(std::time::Duration::from_secs(150));
+        tags::open(&[1]).expect("opened");
+        assert_eq!(tags::pending_edit(), None);
+        // The dialog gone with its activity: let go silently, nothing written.
+        tags::save(&[1], pop());
+        assert!(tags::pending_edit().is_some());
+        let told = tini::ui::shell::messages_told();
+        tags::consent_lost();
+        assert_eq!(tags::pending_edit(), None);
+        assert_eq!(tini::ui::shell::messages_told(), told);
+        tags::consented(true);
+        tags::wait_saved();
+        assert_ne!(genre(&paths[0]).as_deref(), Some("Pop"));
+        assert!(platform().lock().unwrap().opened.iter().all(|(_, write)| !write));
     });
 }

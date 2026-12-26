@@ -10,29 +10,48 @@ use crate::ui::lists::{BIG_COVER_PX, Cover};
 use crate::ui::shell::{BackBar, Message, Screen, messages_told, notify, pop, push};
 use kompoz::prelude::*;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// What the editor showing opened (app state: kept while the activity is made again).
-fn opened_state() -> &'static MutableState<Option<Opened>> {
-    static STATE: OnceLock<MutableState<Option<Opened>>> = OnceLock::new();
+/// What the editor showing has: its tracks' files being read, or what they opened.
+#[derive(Clone, Debug, PartialEq)]
+enum Editing {
+    Reading(Vec<i64>),
+    Ready(Opened),
+}
+
+/// What the editor showing has (app state: kept while the activity is made again).
+fn opened_state() -> &'static MutableState<Option<Editing>> {
+    static STATE: OnceLock<MutableState<Option<Editing>>> = OnceLock::new();
     STATE.get_or_init(|| mutable_state_of(None))
 }
 
-/// Opens the editor of the tracks `ids` (one: a track's; several: an album's). Tracks that can't be opened aren't:
-/// the user is told (once).
+/// The editors opened so far: a reading's answer is taken only by the editor it was for (the latest).
+static OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// Opens the editor of the tracks `ids` (one: a track's; several: an album's): shown at once while their files are
+/// read on a worker, then with their fields. Tracks that can't be opened aren't: the page goes back and the user is
+/// told (once).
 pub fn open_editor(ids: Vec<i64>) {
     let told = messages_told();
-    match tags::open(&ids) {
-        Some(opened) => {
-            opened_state().set(Some(opened));
-            push(Screen::TagEditor(ids));
+    let open = OPENS.fetch_add(1, Ordering::SeqCst) + 1;
+    opened_state().set(Some(Editing::Reading(ids.clone())));
+    push(Screen::TagEditor(ids.clone()));
+    tags::open_in_background(ids, move |opened| {
+        if OPENS.load(Ordering::SeqCst) != open {
+            return;
         }
-        None => {
-            if messages_told() == told {
-                notify(Message::Tags(TagsMessage::Failed));
+        match opened {
+            Some(opened) => opened_state().set(Some(Editing::Ready(opened))),
+            None => {
+                // (the page goes back on its own once it has nothing)
+                opened_state().set(None);
+                if messages_told() == told {
+                    notify(Message::Tags(TagsMessage::Failed));
+                }
             }
         }
-    }
+    });
 }
 
 /// A year field's text: trimmed, empty = none, one to four digits = the year, anything else refused.
@@ -167,19 +186,34 @@ fn edit_of(start: &Start, typed: &Typed, album: bool, cover: Option<Option<Vec<u
     Ok(edit)
 }
 
-/// The editor of the tracks `ids` (one: all its fields; several: an album's). Shown without what it opened (the
-/// app ended meanwhile), it goes back.
+/// The editor of the tracks `ids` (one: all its fields; several: an album's); a progress ring while their files
+/// are read. Shown without what it opened (the app ended meanwhile, or the files couldn't be opened), it goes back.
 #[kompozable]
 pub fn TagEditor(ids: Rc<Vec<i64>>) {
-    let Some(opened) = opened_state().get().filter(|o| o.ids == *ids) else {
-        // (back to where it came from, from an effect and not in the composition)
-        LaunchedEffect(format!("{ids:?}"), async move {
-            pop();
-        });
-        Column(modifier = Modifier.fill_max_size(), content = || BackBar(String::new()));
-        return;
-    };
     let album = ids.len() > 1;
+    let title = string_resource(if album { Res::string::edit_album() } else { Res::string::edit_info() });
+    let opened = match opened_state().get() {
+        Some(Editing::Ready(o)) if o.ids == *ids => o,
+        Some(Editing::Reading(r)) if r == *ids => {
+            Column(modifier = Modifier.fill_max_size(), content = move || {
+                BackBar(title.clone());
+                Box(
+                    modifier = Modifier.fill_max_width().padding(32.dp()).test_tag("tag_loading"),
+                    content_alignment = Alignment::Center,
+                    content = || IndeterminateCircularProgressIndicator(),
+                );
+            });
+            return;
+        }
+        _ => {
+            // (back to where it came from, from an effect and not in the composition)
+            LaunchedEffect(format!("{ids:?}"), async move {
+                pop();
+            });
+            Column(modifier = Modifier.fill_max_size(), content = || BackBar(String::new()));
+            return;
+        }
+    };
     let start = Start::of(&opened.fields);
     let typed = Typed {
         title: remember_text_field_state(initial_text = text_of(&start.title)),
@@ -203,7 +237,6 @@ pub fn TagEditor(ids: Rc<Vec<i64>>) {
     };
     let edit = edit_of(&start, &typed, album, cover_edit);
     let scroll = remember_scroll_state();
-    let title = string_resource(if album { Res::string::edit_album() } else { Res::string::edit_info() });
     Column(modifier = Modifier.fill_max_size(), content = move || {
         let (edit, ids) = (edit.clone(), ids.clone());
         let save: Rc<dyn Fn()> = Rc::new(move || {

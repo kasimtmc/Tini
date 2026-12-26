@@ -366,3 +366,10 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativePicked(env: *mut JNIE
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsent(_: *mut JNIEnv, _: jclass, granted: u8) {
     crate::tags::consented(granted != 0);
 }
+
+/// The consent asked for a tags save will never be answered (its dialog went with the finishing activity): the save
+/// is let go silently (on the main thread).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsentLost(_: *mut JNIEnv, _: jclass) {
+    crate::tags::consent_lost();
+}
