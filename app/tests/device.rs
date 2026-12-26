@@ -192,6 +192,24 @@ fn the_page_reads_the_device() {
 }
 
 #[test]
+fn an_errored_device_is_read_again_when_its_page_opens() {
+    on_the_ui_thread(|| {
+        install();
+        // (an earlier reading of p9 stopped with an error: nothing was read)
+        set_device_music("p9", DeviceMusic::new("p9", Vec::new(), 0, true, Some(Reason::Offline)));
+        while pop() {}
+        push(Screen::Device("p9".into()));
+        let rule = KompozTestRule::new(tini::App);
+        named_args!(rule.wait_until(
+            condition_description = Some("p9 read again"),
+            timeout_millis = 5_000,
+            condition = || tini::remote::device_music("p9").is_some_and(|m| m.error.is_none() && m.done)
+        ));
+        assert_eq!(tini::remote::device_music("p9").unwrap().tracks.len(), 1);
+    });
+}
+
+#[test]
 fn remote_cover_from_media_thumb() {
     let dir = install();
     let album = remote_album_id("p1", "Ayla", "Deniz");

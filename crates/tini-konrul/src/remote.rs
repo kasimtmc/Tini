@@ -233,6 +233,13 @@ mod tests {
     }
 
     #[test]
+    fn remote_ids_never_change_across_versions() {
+        // (queue.txt and remote.txt keep these ids: a change of the hash would lose a saved queue's remote tracks)
+        assert_eq!(remote_id("d1", "/a.flac"), -6688557229707932949);
+        assert_eq!(remote_album_id("d1", "Ayla", "Deniz"), -2396523788094796807);
+    }
+
+    #[test]
     fn same_album_groups_per_device() {
         let a = rt("d1", "/1", "Y", "X").to_track();
         let b = rt("d1", "/2", "Y", "X").to_track();

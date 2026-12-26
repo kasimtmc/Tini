@@ -11,7 +11,7 @@ use kompoz::prelude::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tini_konrul::{Page, Reason, RemoteTrack, next_offset, page, reason};
+use tini_konrul::{Page, Reason, RemoteTrack, page, reason};
 use tini_library::Library;
 
 /// A device's music, as far as it was read.
@@ -39,7 +39,9 @@ impl DeviceMusic {
 }
 
 /// Reads `device`'s pages with `fetch` (an offset in, a page or an error code out) from offset 0 until the last
-/// one, `publish`ing what was read after each page. An error stops it: what was read stays, with the reason.
+/// one, `publish`ing what was read after each page. An error stops it: what was read stays, with the reason. The next
+/// offset is where the asked page ended (the answer's own offset isn't trusted: a wrong one can't make it loop), and
+/// an empty page or the total reached ends it.
 pub fn load_pages(
     device: &str,
     mut fetch: impl FnMut(usize) -> Result<Page, String>,
@@ -52,14 +54,15 @@ pub fn load_pages(
         match fetch(offset) {
             Ok(p) => {
                 total = p.total;
-                let next = next_offset(&p);
+                let next = offset + p.items.len();
+                let last = p.items.is_empty() || next >= total;
                 tracks.extend(p.items);
-                let music = DeviceMusic::new(device, tracks.clone(), total.max(tracks.len()), next.is_none(), None);
+                let music = DeviceMusic::new(device, tracks.clone(), total.max(tracks.len()), last, None);
                 publish(&music);
-                match next {
-                    Some(n) => offset = n,
-                    None => return music,
+                if last {
+                    return music;
                 }
+                offset = next;
             }
             Err(code) => {
                 let music = DeviceMusic::new(device, tracks, total, true, Some(reason(&code)));
@@ -129,6 +132,26 @@ fn loading() -> &'static Mutex<HashSet<String>> {
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+/// Whether `device`'s pages are being asked now.
+fn is_loading(device: &str) -> bool {
+    loading().lock().unwrap_or_else(|e| e.into_inner()).contains(device)
+}
+
+/// Marks `device` as loading; false if it is already.
+fn begin_loading(device: &str) -> bool {
+    loading().lock().unwrap_or_else(|e| e.into_inner()).insert(device.to_string())
+}
+
+/// Held by the loader of a device marked loading ([`begin_loading`]): the loading ends when it is dropped, also when
+/// the loader panics (or the device would stay "loading" for good, and never be read again).
+struct Loading(String);
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        loading().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 /// Asked reads of a device again: one more for each refresh.
 fn refreshes() -> &'static MutableState<u64> {
     static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
@@ -137,7 +160,7 @@ fn refreshes() -> &'static MutableState<u64> {
 
 /// Asks for `device`'s music to be read again from its first page (the page's refresh). Ignored while it loads.
 pub fn refresh(device: &str) {
-    if loading().lock().unwrap_or_else(|e| e.into_inner()).contains(device) {
+    if is_loading(device) {
         return;
     }
     if let Some(m) = known(device) {
@@ -164,14 +187,16 @@ pub fn DeviceLoader(device: String) {
     let asked = refreshes().get();
     LaunchedEffect((device.clone(), asked), async move {
         let before = known(&device);
-        if before.as_ref().is_some_and(|m| m.done) {
+        // (read in full: not again; an error: tried again each time the page opens)
+        if before.as_ref().is_some_and(|m| m.done && m.error.is_none()) {
             return;
         }
-        if !loading().lock().unwrap_or_else(|e| e.into_inner()).insert(device.clone()) {
+        if !begin_loading(&device) {
             return;
         }
         let d = device.clone();
         with_context_background(Dispatchers::IO, move || async move {
+            let _loading = Loading(d.clone());
             let kept = before.map(|m| m.tracks.clone()).unwrap_or_default();
             let mut first = true;
             load_pages(&d, |offset| fetch(&d, offset), |m| {
@@ -184,7 +209,6 @@ pub fn DeviceLoader(device: String) {
                 }
                 first = false;
             });
-            loading().lock().unwrap_or_else(|e| e.into_inner()).remove(&d);
         })
         .await;
     });
@@ -245,6 +269,51 @@ mod tests {
         assert_eq!(asked, vec![0, 120]);
         assert_eq!((m.tracks.len(), m.done, m.error), (120, true, Some(Reason::NotShared)));
         assert_eq!(m.catalog.lib.tracks.len(), 120);
+    }
+
+    #[test]
+    fn pages_advance_from_the_asked_offset() {
+        // (a misbehaving answer always says offset 0: the next page is still asked from where this one ended)
+        let mut asked = Vec::new();
+        let m = load_pages(
+            "d",
+            |offset| {
+                asked.push(offset);
+                if asked.len() > 10 {
+                    panic!("looping: {asked:?}");
+                }
+                Ok(Page { offset: 0, total: 250, items: items("d", offset, 120.min(250 - offset)) })
+            },
+            |_| {},
+        );
+        assert_eq!(asked, vec![0, 120, 240]);
+        assert_eq!((m.tracks.len(), m.done), (250, true));
+
+        // (a total that is never reached: an empty page ends it)
+        let mut asked = Vec::new();
+        let m = load_pages(
+            "d",
+            |offset| {
+                asked.push(offset);
+                Ok(Page { offset: 0, total: 999, items: if offset == 0 { items("d", 0, 5) } else { Vec::new() } })
+            },
+            |_| {},
+        );
+        assert_eq!(asked, vec![0, 5]);
+        assert_eq!((m.tracks.len(), m.done, m.error), (5, true, None));
+    }
+
+    #[test]
+    fn a_panicking_load_is_not_left_loading() {
+        assert!(begin_loading("dev-panic"));
+        assert!(!begin_loading("dev-panic"));
+        let r = std::panic::catch_unwind(|| {
+            let _loading = Loading("dev-panic".into());
+            panic!("the loader failed");
+        });
+        assert!(r.is_err());
+        assert!(!is_loading("dev-panic"));
+        assert!(begin_loading("dev-panic"));
     }
 
     #[test]
