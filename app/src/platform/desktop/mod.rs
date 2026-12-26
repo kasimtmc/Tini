@@ -1,30 +1,66 @@
-//! The desktop's side: no music yet (the folders' scanner comes next), the permission granted, XDG's cache and data
-//! folders; the user's XDG folders ([`xdg`]).
+//! The desktop's side: the music of the user's folders ([`scan`], remembered in an [`index`], covers from [`cover`]),
+//! the permission granted, XDG's cache and data folders; the user's XDG folders ([`xdg`]).
 
+pub mod cover;
+pub mod index;
+pub mod scan;
 pub mod xdg;
 
-use super::{Bridge, Permission};
+use super::{Bridge, Permission, TrackFile};
+use scan::{Scanner, path_of_uri};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 struct Desktop;
 
+/// The app's library: the index in `data_dir()/library-index`, the files read through KompozR's audio tags, a change
+/// told to the app's library.
+fn scanner() -> &'static Arc<Scanner> {
+    static SCANNER: OnceLock<Arc<Scanner>> = OnceLock::new();
+    SCANNER.get_or_init(|| {
+        Scanner::new(
+            bridge().data_dir().join("library-index"),
+            Box::new(scan::read_tags),
+            Box::new(super::library_changed),
+        )
+    })
+}
+
+/// Whether the desktop's library is being scanned now.
+pub fn scanning() -> bool {
+    scanner().is_scanning()
+}
+
 impl Bridge for Desktop {
     fn query_audio(&self) -> Vec<tini_library::Track> {
-        Vec::new()
+        scanner().query(&crate::settings::get().folders)
     }
     fn permission(&self) -> Permission {
         Permission::Granted
     }
     fn request_permission(&self) {}
     fn open_app_settings(&self) {}
-    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
-        false
+    fn cover(&self, _: i64, track_uri: &str, _: u32, out: &Path) -> bool {
+        path_of_uri(track_uri).is_some_and(|p| cover::write_cover(&p, out))
     }
     fn cache_dir(&self) -> PathBuf {
         xdg_base("XDG_CACHE_HOME", ".cache").join("tini")
     }
     fn data_dir(&self) -> PathBuf {
         xdg_base("XDG_DATA_HOME", ".local/share").join("tini")
+    }
+    /// `<XDG Music>/Tını`, made if missing.
+    fn music_dir(&self) -> Option<PathBuf> {
+        let dir = xdg::music_dir_root().join("Tını");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+    fn open_track(&self, uri: &str, _write: bool) -> Option<TrackFile> {
+        path_of_uri(uri).filter(|p| p.is_file()).map(TrackFile::Path)
+    }
+    fn rescan(&self, uris: &[String]) {
+        let paths: Vec<PathBuf> = uris.iter().filter_map(|u| path_of_uri(u)).collect();
+        scanner().rescan(&paths);
     }
 }
 
@@ -47,9 +83,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_desktop_has_no_music_and_its_own_folders() {
+    fn the_desktop_has_its_own_folders() {
+        // (its music is the user's folders': `tests/desktop_scan.rs`, never the user's own)
         let b = bridge();
-        assert!(b.query_audio().is_empty());
         assert_eq!(b.permission(), Permission::Granted);
         assert!(b.cache_dir().ends_with("tini"));
         assert!(b.data_dir().ends_with("tini"));
