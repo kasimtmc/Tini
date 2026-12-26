@@ -5,18 +5,6 @@
 /android/local.properties
 /android/app/libs/
 
-# Editors and assistants' own folders
-/.superpowers/
-/.claude/
+# Editors
 /.idea/
 /.vscode/
-
-# The docs as written for the coding agents (plans, steps, checks): kept on this machine only
-/docs-local/
-
-# Handover notes for the coding agent: kept on this machine only
-/CLAUDE.local.md
-/handoff/
-
-# Each developer's own Cargo settings (a local KompozR through [patch], the kompoz alias)
-/.cargo/config.toml
