@@ -260,12 +260,16 @@ object TiniBridge {
         nativeSent((id ?: "").toByteArray(), (error ?: "").toByteArray())
     }
 
-    // ---- playlists: the .m3u / .m3u8 files of Music/Playlists, through MediaStore's Files collection ----
+    // ---- playlists: the .m3u / .m3u8 files of Music/Playlists, through MediaStore's playlist collection ----
+    // (its uris are what Rust passes back: they open for reading, and createWriteRequest / createTrashRequest take
+    // them, which they don't the Files collection's; a row there has the same _id as in Files)
 
     private const val CONSENT_REQUEST = 7302
     private const val PLAYLIST_DIR = "Music/Playlists/"
 
     private val filesUri: Uri get() = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+    @Suppress("DEPRECATION")
+    private val playlistsUri: Uri get() = MediaStore.Audio.Playlists.getContentUri(MediaStore.VOLUME_EXTERNAL)
 
     private fun ok(uri: Uri): ByteArray = "ok\t$uri".toByteArray()
     private val consent get() = "consent".toByteArray()
@@ -278,28 +282,27 @@ object TiniBridge {
     fun playlists(): ByteArray {
         val out = StringBuilder()
         val columns = arrayOf(
-            MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME,
-            MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME,
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
         )
-        val name = MediaStore.Files.FileColumns.DISPLAY_NAME
+        val name = MediaStore.MediaColumns.DISPLAY_NAME
         val args = Bundle().apply {
             putString(
                 ContentResolver.QUERY_ARG_SQL_SELECTION,
-                "lower(${MediaStore.Files.FileColumns.RELATIVE_PATH}) = ? AND " +
+                "lower(${MediaStore.MediaColumns.RELATIVE_PATH}) = ? AND " +
                     "(lower($name) LIKE '%.m3u' OR lower($name) LIKE '%.m3u8')",
             )
             putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(PLAYLIST_DIR.lowercase()))
         }
         try {
-            activity.contentResolver.query(filesUri, columns, args, null)?.use { cur ->
-                val id = cur.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            activity.contentResolver.query(playlistsUri, columns, args, null)?.use { cur ->
+                val id = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val display = cur.getColumnIndexOrThrow(name)
-                val owner = cur.getColumnIndexOrThrow(MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME)
+                val owner = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
                 while (cur.moveToNext()) {
                     val file = if (cur.isNull(display)) "" else cur.getString(display)
                     if (file.isEmpty()) continue
                     val own = !cur.isNull(owner) && cur.getString(owner) == activity.packageName
-                    out.append(ContentUris.withAppendedId(filesUri, cur.getLong(id))).append('\t')
+                    out.append(ContentUris.withAppendedId(playlistsUri, cur.getLong(id))).append('\t')
                         .append(clean(file)).append('\t')
                         .append(if (own) '1' else '0').append('\n')
                 }
@@ -340,7 +343,8 @@ object TiniBridge {
                 out.use { it.write(text) }
                 val done = ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }
                 if (resolver.update(made, done, null, null) == 0) throw java.io.IOException("not published")
-                ok(made)
+                // (made in Files, where a new file can be; answered as the playlist collection's, as playlists() lists it)
+                ok(ContentUris.withAppendedId(playlistsUri, ContentUris.parseId(made)))
             } catch (e: Exception) {
                 // (the half-made file of this app's own insert goes)
                 try { resolver.delete(made, null, null) } catch (e: Exception) {}
@@ -363,7 +367,11 @@ object TiniBridge {
     /** Renames the file to `name` (its whole new file name); answers as [writePlaylist]. */
     fun renamePlaylist(uri: ByteArray, name: ByteArray): ByteArray {
         val target = Uri.parse(String(uri))
-        val values = ContentValues().apply { put(MediaStore.Files.FileColumns.DISPLAY_NAME, String(name)) }
+        // (with the type: given only the name, MediaStore appends `.m3u` to a `.m3u8` one, the type's first extension)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, String(name))
+            put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-mpegurl")
+        }
         return update(target, values)
     }
 

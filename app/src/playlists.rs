@@ -104,11 +104,13 @@ fn entry_of(lib: &Library, item: &tini_library::M3uItem) -> Entry {
 pub fn load(lib: &Library) -> Vec<Playlist> {
     let b = bridge();
     let refused = lock(refused()).clone();
+    let mut readable = 0;
     let mut lists: Vec<Playlist> = b
         .playlists()
         .into_iter()
         .map(|f| {
             let read = b.read_playlist(&f.id);
+            readable += usize::from(read.is_some());
             let bytes = read.clone().unwrap_or_default();
             let text = decode(&bytes);
             // (unreadable: Tını can't tell what is in it, so it doesn't invite edits)
@@ -119,6 +121,7 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
             Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries }
         })
         .collect();
+    b.log(&format!("playlists: {readable} read"));
     lists.sort_by_key(|p| fold(&p.name));
     lists
 }
