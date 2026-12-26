@@ -29,6 +29,9 @@ struct Files {
     picks: usize,
     /// How many times a picture's bytes were read.
     image_reads: usize,
+    /// Names kept as the phone's storage keeps them: renames rename, and a name differing only in case from one
+    /// there is taken (a list's rename then answers done and changes nothing, a picture's fails).
+    case_insensitive: bool,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -88,7 +91,14 @@ impl Bridge for FakeBridge {
         }
     }
     fn rename_playlist(&self, id: &str, name: &str) -> Written {
-        files().lock().unwrap().renames.push((id.into(), name.into()));
+        let mut f = files().lock().unwrap();
+        f.renames.push((id.into(), name.into()));
+        if f.case_insensitive {
+            let taken = f.files.iter().any(|(p, _)| p.name != name && p.name.to_lowercase() == name.to_lowercase());
+            if !taken {
+                f.files.iter_mut().find(|(p, _)| p.id == id).unwrap().0.name = name.into();
+            }
+        }
         Written::Done(id.into())
     }
     fn trash_playlist(&self, id: &str) -> Written {
@@ -116,6 +126,9 @@ impl Bridge for FakeBridge {
     fn rename_image(&self, from: &str, to: &str) -> Written {
         let mut f = files().lock().unwrap();
         f.renamed_pictures.push((from.into(), to.into()));
+        if f.case_insensitive && f.pictures.iter().any(|(p, _)| p != to && p.to_lowercase() == to.to_lowercase()) {
+            return Written::Failed;
+        }
         if let Some(p) = f.pictures.iter_mut().find(|(p, _)| p == from) {
             p.0 = to.into();
         }
@@ -683,5 +696,21 @@ fn remove_cover_refused_tells_nothing_itself() {
         // (the menu that asked tells the refusal, once)
         assert_eq!(playlists::remove_cover(&id("RO.m3u")), Err(Refusal::ReadOnly));
         assert_eq!(tini::ui::shell::messages_told(), told);
+    });
+}
+
+#[test]
+fn a_rename_of_case_only_takes_the_list_and_its_picture() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes())]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        files().lock().unwrap().case_insensitive = true;
+        playlists::rename(&id("Yol.m3u8"), "yol").unwrap();
+        let f = files().lock().unwrap();
+        assert_eq!(f.files[0].0.name, "yol.m3u8");
+        assert_eq!(f.pictures, vec![("Pictures/Tını/Listeler/yol.jpg".to_string(), b"pic".to_vec())]);
+        drop(f);
+        assert_eq!(text_of("yol.m3u8"), "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/yol.jpg\n../A/1.flac\n");
+        assert_eq!(playlists::get(&id("Yol.m3u8")).unwrap().name, "yol");
     });
 }

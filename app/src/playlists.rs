@@ -312,7 +312,22 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
             let file = file.as_ref().ok_or(Refusal::Failed)?;
             let target = target_name(name, Some(id), list_name_ext(&file.name))?;
             renamed_to = target.clone();
-            b.rename_playlist(id, &target)
+            if case_only(&file.name, &target) {
+                // (through a name of its own: the phone's storage takes `yol` for `Yol`, and leaves the name as it was)
+                let tmp = format!("{}.tini{}", list_name(&target), list_name_ext(&target));
+                match b.rename_playlist(id, &tmp) {
+                    Written::Done(tmp_id) => match b.rename_playlist(&tmp_id, &target) {
+                        Written::Done(new_id) => Written::Done(new_id),
+                        _ => {
+                            b.rename_playlist(&tmp_id, &file.name);
+                            Written::Failed
+                        }
+                    },
+                    other => other,
+                }
+            } else {
+                b.rename_playlist(id, &target)
+            }
         }
         Op::Trash => b.trash_playlist(id),
         _ => {
@@ -392,7 +407,18 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     let Some(old) = own else { return };
     let b = bridge();
     let new = format!("{COVER_DIR}/{}.jpg", list_name(file_name));
-    if new == old || !matches!(rename_image(&old, &new), Written::Done(_)) {
+    let moved = if case_only(&old, &new) {
+        // (through a name of its own, as the list's: the phone's storage calls `yol.jpg` taken by `Yol.jpg`)
+        let tmp = format!("{COVER_DIR}/{}.tini.jpg", list_name(file_name));
+        matches!(rename_image(&old, &tmp), Written::Done(_))
+            && (matches!(rename_image(&tmp, &new), Written::Done(_)) || {
+                rename_image(&tmp, &old);
+                false
+            })
+    } else {
+        new != old && matches!(rename_image(&old, &new), Written::Done(_))
+    };
+    if !moved {
         return;
     }
     let linked = (|| {
@@ -450,6 +476,11 @@ pub fn consented(granted: bool) {
 
 fn file_of(id: &str) -> Option<PlaylistFile> {
     bridge().playlists().into_iter().find(|f| f.id == id)
+}
+
+/// Whether `a` and `b` differ only in case (one name to storage that ignores case).
+fn case_only(a: &str, b: &str) -> bool {
+    a != b && a.to_lowercase() == b.to_lowercase()
 }
 
 /// The extension of a list's file name (with its dot), empty when it has none of the known ones.
