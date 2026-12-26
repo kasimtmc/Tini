@@ -198,6 +198,14 @@ impl Queue {
         self.repeat = r;
     }
 
+    pub fn shuffle(&self) -> bool {
+        self.shuffle
+    }
+
+    pub fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
     /// Drops ids that no longer exist. If the current track is gone, the next
     /// surviving one becomes current.
     pub fn retain(&mut self, exists: impl Fn(i64) -> bool) {
@@ -326,6 +334,17 @@ mod tests {
         assert_eq!(q.current(), Some(1));
         assert_eq!(q.current_id(), Some(20));
         assert_eq!(Queue::new().current(), None);
+    }
+
+    #[test]
+    fn shuffle_and_repeat_are_readable() {
+        let mut q = q(&[1, 2, 3], 0);
+        assert!(!q.shuffle());
+        assert_eq!(q.repeat(), Repeat::Off);
+        q.set_shuffle(true, 7);
+        q.set_repeat(Repeat::One);
+        assert!(q.shuffle());
+        assert_eq!(q.repeat(), Repeat::One);
     }
 
     #[test]
