@@ -4,11 +4,11 @@
 
 use crate::Res;
 use crate::library::{library, local_catalog};
-use crate::playlists::{self, Entry, Playlist};
+use crate::playlists::{self, Entry, Playlist, Refusal};
 use crate::ui::detail::DetailHeader;
 use crate::ui::lists::{Cover, ListHeader, ROW_COVER_PX, RoundIcon, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
-use crate::ui::shell::{BackBar, Screen, WIDE_FROM_DP, page_bottom, push, window_width_dp};
+use crate::ui::shell::{BackBar, Screen, WIDE_FROM_DP, page_bottom, pop, push, window_width_dp};
 use kompoz::prelude::*;
 use std::rc::Rc;
 
@@ -74,6 +74,125 @@ fn line_keys(entries: &[Entry]) -> Vec<String> {
         .collect()
 }
 
+/// The dialog the page's menu asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Asking {
+    Nothing,
+    Rename,
+    Delete,
+}
+
+/// The page's overflow menu (Rename, Delete) and the dialog it opens.
+#[kompozable]
+fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<Asking>) {
+    let (shut, to_rename, to_delete) = (open.clone(), open.clone(), open.clone());
+    let (rename_dialog, delete_dialog) = (asking.clone(), asking.clone());
+    Box(content = move || {
+        let (shut, to_rename, to_delete) = (shut.clone(), to_rename.clone(), to_delete.clone());
+        let (rename_dialog, delete_dialog) = (rename_dialog.clone(), delete_dialog.clone());
+        let opener = open.clone();
+        IconButton(modifier = Modifier.test_tag("playlist_menu"), on_click = move || opener.set(true), content = || {
+            VectorIcon(Icons::Filled::MoreVert(), Some(string_resource(Res::string::more_options())));
+        });
+        DropdownMenu(expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
+            let (a, b, ra, da) = (to_rename.clone(), to_delete.clone(), rename_dialog.clone(), delete_dialog.clone());
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::rename())),
+                on_click = move || {
+                    a.set(false);
+                    ra.set(Asking::Rename);
+                },
+            );
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::delete())),
+                on_click = move || {
+                    b.set(false);
+                    da.set(Asking::Delete);
+                },
+            );
+        });
+    });
+    match asking.get() {
+        Asking::Nothing => {}
+        Asking::Rename => RenameDialog(list, asking),
+        Asking::Delete => DeleteDialog(list, asking),
+    }
+}
+
+#[kompozable]
+fn RenameDialog(list: Rc<Playlist>, asking: MutableState<Asking>) {
+    let field = remember_text_field_state(initial_text = list.name.clone());
+    let (typed, tapped, shut, cancel) = (field.clone(), field.clone(), asking.clone(), asking.clone());
+    AlertDialog(
+        on_dismiss_request = move || shut.set(Asking::Nothing),
+        confirm_button = move || {
+            let (typed, asking, list) = (typed.clone(), asking.clone(), list.clone());
+            TextButton(
+                on_click = move || {
+                    let before: Vec<String> = playlists::all().iter().map(|p| p.id.clone()).collect();
+                    match playlists::rename(&list.id, &typed.text()) {
+                        Ok(()) => {
+                            asking.set(Asking::Nothing);
+                            // (the file may have a new id: the page goes to the list by it)
+                            let moved = playlists::all().iter().find(|p| !before.contains(&p.id)).map(|p| p.id.clone());
+                            if let Some(new) = moved {
+                                pop();
+                                push(Screen::Playlist(new));
+                            }
+                        }
+                        // (waiting for the system's consent: its dialog is up, the retry renames)
+                        Err(Refusal::Pending) => asking.set(Asking::Nothing),
+                        Err(e) => playlists::tell(e),
+                    }
+                },
+                content = || Text(string_resource(Res::string::rename())),
+            );
+        },
+        dismiss_button = Some(Rc::new(move || {
+            let cancel = cancel.clone();
+            TextButton(on_click = move || cancel.set(Asking::Nothing), content = || Text(string_resource(Res::string::cancel())))
+        }) as Rc<dyn Fn()>),
+        text = Some(Rc::new(move || {
+            OutlinedTextField(
+                tapped.clone(),
+                modifier = Modifier.fill_max_width().test_tag("playlist_name"),
+                line_limits = TextFieldLineLimits::SingleLine,
+            );
+        }) as Rc<dyn Fn()>),
+    );
+}
+
+#[kompozable]
+fn DeleteDialog(list: Rc<Playlist>, asking: MutableState<Asking>) {
+    let (shut, cancel) = (asking.clone(), asking.clone());
+    let question = string_resource(Res::string::delete_playlist_question()).replace("%1$s", &list.name);
+    AlertDialog(
+        on_dismiss_request = move || shut.set(Asking::Nothing),
+        confirm_button = move || {
+            let (asking, list) = (asking.clone(), list.clone());
+            TextButton(
+                on_click = move || {
+                    asking.set(Asking::Nothing);
+                    match playlists::delete(&list.id) {
+                        Ok(()) => {
+                            pop();
+                        }
+                        // (the system's trash dialog is up: the page goes when the list does)
+                        Err(Refusal::Pending) => {}
+                        Err(e) => playlists::tell(e),
+                    }
+                },
+                content = || Text(string_resource(Res::string::delete())),
+            );
+        },
+        dismiss_button = Some(Rc::new(move || {
+            let cancel = cancel.clone();
+            TextButton(on_click = move || cancel.set(Asking::Nothing), content = || Text(string_resource(Res::string::cancel())))
+        }) as Rc<dyn Fn()>),
+        text = Some(Rc::new(move || Text(question.clone())) as Rc<dyn Fn()>),
+    );
+}
+
 /// A list's page. One gone (trashed, or its file removed) shows only its bar.
 #[kompozable]
 pub fn PlaylistPage(id: String) {
@@ -99,12 +218,20 @@ pub fn PlaylistPage(id: String) {
         },
     );
     let bad = known_bad();
+    // (the overflow menu's state: whether it is open, and the dialog it asked for)
+    let menu = remember(|| mutable_state_of(false));
+    let asking = remember(|| mutable_state_of(Asking::Nothing));
     Column(modifier = Modifier.fill_max_size(), content = move || {
-        let send: Option<Rc<dyn Fn()>> = (!ids.is_empty()).then(|| {
-            let ids = ids.clone();
-            Rc::new(move || crate::ui::send::SendButton(ids.clone())) as Rc<dyn Fn()>
+        let (send_ids, menu, asking, list) = (ids.clone(), menu.clone(), asking.clone(), list.clone());
+        let actions: Rc<dyn Fn()> = Rc::new(move || {
+            if !send_ids.is_empty() {
+                crate::ui::send::SendButton(send_ids.clone());
+            }
+            if list.editable {
+                PageMenu(list.clone(), menu.clone(), asking.clone());
+            }
         });
-        BackBar(list.name.clone(), actions = send);
+        BackBar(list.name.clone(), actions = Some(actions));
         let (list, ids, keys, reorder, bad, id) =
             (list.clone(), ids.clone(), keys.clone(), reorder.clone(), bad.clone(), id.clone());
         LazyColumn(

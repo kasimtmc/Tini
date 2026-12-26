@@ -23,6 +23,9 @@ use tini_library::{Library, Track};
 #[derive(Default)]
 struct Files {
     files: Vec<(PlaylistFile, Vec<u8>)>,
+    /// The renames asked (id, new file name) and the files moved to the trash.
+    renamed: Vec<(String, String)>,
+    trashed: Vec<String>,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -71,10 +74,18 @@ impl Bridge for FakeBridge {
             }
         }
     }
-    fn rename_playlist(&self, id: &str, _: &str) -> Written {
-        Written::Done(id.into())
+    fn rename_playlist(&self, id: &str, name: &str) -> Written {
+        let mut f = files().lock().unwrap();
+        f.renamed.push((id.into(), name.into()));
+        let slot = f.files.iter_mut().find(|(p, _)| p.id == id).unwrap();
+        slot.0.name = name.into();
+        slot.0.id = format!("content://files/{name}");
+        Written::Done(slot.0.id.clone())
     }
     fn trash_playlist(&self, id: &str) -> Written {
+        let mut f = files().lock().unwrap();
+        f.trashed.push(id.into());
+        f.files.retain(|(p, _)| p.id != id);
         Written::Done(id.into())
     }
     fn ask_consent(&self, _: &str, _: bool) {}
@@ -140,6 +151,8 @@ thread_local! {
 fn setup(lists: Vec<(&str, bool, &[u8])>) -> Fake {
     install_bridge(Box::leak(Box::new(FakeBridge)));
     *files().lock().unwrap() = Files {
+        renamed: Vec::new(),
+        trashed: Vec::new(),
         files: lists
             .into_iter()
             .map(|(name, own, bytes)| {
@@ -433,5 +446,61 @@ fn existing_name_keeps_the_dialog_open() {
         wait_for_text(&rule, &text(Res::string::playlist_exists()));
         rule.on_node_with_tag("playlist_name").assert_exists();
         assert_eq!(files().lock().unwrap().files.len(), 1);
+    });
+}
+
+/// Opens the page of `Yol.m3u8` and its overflow menu.
+fn open_page_menu(rule: &KompozTestRule) {
+    wait_for_text(rule, "Sia");
+    push(Screen::Playlist(id("Yol.m3u8")));
+    wait_for(rule, "the menu button", || !rule.on_all_nodes_with_tag("playlist_menu").is_empty());
+    rule.on_node_with_tag("playlist_menu").perform_click();
+}
+
+#[test]
+fn rename_from_the_page() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        open_page_menu(&rule);
+        wait_for_text(&rule, &text(Res::string::rename()));
+        rule.on_node_with_text(&text(Res::string::rename())).perform_click();
+        wait_for(&rule, "the name field", || !rule.on_all_nodes_with_tag("playlist_name").is_empty());
+        rule.on_node_with_tag("playlist_name").perform_text_replacement("Yeni");
+        rule.on_node_with_text(&text(Res::string::rename())).perform_click();
+        wait_for(&rule, "the file renamed", || files().lock().unwrap().renamed.len() == 1);
+        assert_eq!(files().lock().unwrap().renamed, vec![(id("Yol.m3u8"), "Yeni.m3u8".to_string())]);
+        wait_for(&rule, "the dialog gone", || rule.on_all_nodes_with_tag("playlist_name").is_empty());
+        // (the page follows the list to its new name)
+        wait_for_text(&rule, "Yeni");
+        rule.on_node_with_text(&text(Res::string::play())).assert_exists();
+        assert!(rule.on_all_nodes_with_text("Yol").is_empty());
+    });
+}
+
+#[test]
+fn delete_asks_then_trashes_and_goes_back() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        open_page_menu(&rule);
+        wait_for_text(&rule, &text(Res::string::delete()));
+        rule.on_node_with_text(&text(Res::string::delete())).perform_click();
+        let ask = text(Res::string::delete_playlist_question()).replace("%1$s", "Yol");
+        wait_for_text(&rule, &ask);
+        // (cancelling leaves the file)
+        rule.on_node_with_text(&text(Res::string::cancel())).perform_click();
+        wait_for(&rule, "the question gone", || rule.on_all_nodes_with_text(&ask).is_empty());
+        assert!(files().lock().unwrap().trashed.is_empty());
+        rule.on_node_with_tag("playlist_menu").perform_click();
+        wait_for_text(&rule, &text(Res::string::delete()));
+        rule.on_node_with_text(&text(Res::string::delete())).perform_click();
+        wait_for_text(&rule, &ask);
+        rule.on_node_with_text(&text(Res::string::delete())).perform_click();
+        wait_for(&rule, "the file trashed", || files().lock().unwrap().trashed.len() == 1);
+        assert_eq!(files().lock().unwrap().trashed, vec![id("Yol.m3u8")]);
+        // (back at the tabs)
+        wait_for_text(&rule, "Sia");
+        assert!(rule.on_all_nodes_with_tag("playlist_menu").is_empty());
     });
 }
