@@ -369,3 +369,40 @@ fn seek_after_a_failure_stop_does_not_skip_again() {
     assert!(matches!(p.take_notice(), Some(Notice::SkippedUnplayable { .. })));
     assert_eq!(p.take_notice(), None);
 }
+
+#[test]
+fn run_clears_after_a_track_plays_to_its_end() {
+    let (p, fake, _, _) = player_with("run-end", vec![flac(1), flac(2), flac(3)]);
+    fake.fail(1);
+    fake.fail(3);
+    p.play_list(vec![1, 2, 3], 0);
+    ticks(&p, 2);
+    assert!(matches!(p.take_notice(), Some(Notice::SkippedUnplayable { .. })));
+    // Track 2 plays to its end without a tick seeing it past 2 s; track 3 then fails: a new run, a new notice.
+    fake.set(BackendState::Paused, LENGTH);
+    ticks(&p, 3);
+    assert_eq!(fake.opens(), vec![uri(1), uri(2), uri(3)]);
+    assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Track 3".into() }));
+}
+
+#[test]
+fn run_clears_after_two_seconds_of_play() {
+    let (p, fake, _, _) = player_with("run-2s", vec![flac(1), flac(2), flac(3)]);
+    fake.fail(1);
+    p.play_list(vec![1, 2, 3], 0);
+    ticks(&p, 2);
+    assert!(matches!(p.take_notice(), Some(Notice::SkippedUnplayable { .. })));
+    // Track 2 plays past 2 s, then fails: a new run, a new notice, and track 3 plays.
+    fake.set(BackendState::Playing, 2_500);
+    p.tick();
+    fake.set(BackendState::Failed("decode".into()), 2_600);
+    ticks(&p, 2);
+    assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Track 2".into() }));
+    assert_eq!(fake.opens(), vec![uri(1), uri(2), uri(3)]);
+    // Under 2 s it stays one run: track 3 failing early says nothing more.
+    fake.set(BackendState::Playing, 500);
+    p.tick();
+    fake.set(BackendState::Failed("decode".into()), 600);
+    ticks(&p, 2);
+    assert_eq!(p.take_notice(), None);
+}

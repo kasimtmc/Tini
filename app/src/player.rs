@@ -559,7 +559,12 @@ impl Player {
     }
 
     fn ended(&self) {
-        let next = self.inner.borrow_mut().queue.advance();
+        // (a track that played to its end has really played: a run of failures is over)
+        let next = {
+            let mut i = self.inner.borrow_mut();
+            i.run.clear();
+            i.queue.advance()
+        };
         match next {
             Some(id) => self.load(id, true, None),
             None => self.halt(),
@@ -619,16 +624,27 @@ pub fn install_player(p: Player) {
     PLAYER.with(|cell| cell.set(Some(Box::leak(Box::new(p)))));
 }
 
+/// How often the player is ticked while it plays (the position moves without a state change).
+const TICK_MS: u64 = 500;
+
 /// Drives the app's player while it has a queue: [`Player::tick`] each time the backend's state or the queue
-/// changes (KompozR's player states are snapshot states, so reading them here recomposes as they change).
+/// changes (KompozR's player states are snapshot states, so reading them here recomposes as they change), and every
+/// 500 ms while it plays (a run of failures ends 2 s into a track; an end the state change alone missed is seen).
 #[kompozable]
 pub fn PlayerTicker() {
     let p = player();
     let active = p.has_queue();
     let key = (active, p.revision.get(), p.backend.state());
     LaunchedEffect(key, async move {
-        if active {
+        if !active {
+            return;
+        }
+        loop {
             player().tick();
+            if player().backend.state() != BackendState::Playing {
+                break;
+            }
+            delay_ms(TICK_MS).await;
         }
     });
 }
