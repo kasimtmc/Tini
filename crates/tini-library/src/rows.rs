@@ -14,12 +14,19 @@ fn parse_row(line: &str) -> Option<Track> {
     if f.len() != ROW_FIELDS {
         return None;
     }
+    let id: i64 = num(f[0]);
+    if id <= 0 || f[1].trim().is_empty() {
+        return None;
+    }
     let name = f[3].to_string();
-    let title = if f[7].is_empty() { stem(&name).to_string() } else { f[7].to_string() };
+    let title = match f[7].trim() {
+        "" => stem(&name).to_string(),
+        t => t.to_string(),
+    };
     let raw_track: u32 = num(f[12]);
     let disc_field: u32 = num(f[13]);
     Some(Track {
-        id: num(f[0]),
+        id,
         uri: f[1].to_string(),
         path: f[2].to_string(),
         name,
@@ -49,7 +56,7 @@ fn num<T: std::str::FromStr + Default>(s: &str) -> T {
 /// Empty and MediaStore's `<unknown>` mean the tag is missing.
 fn text_opt(s: &str) -> Option<String> {
     let t = s.trim();
-    if t.is_empty() || t == "<unknown>" { None } else { Some(s.to_string()) }
+    if t.is_empty() || t == "<unknown>" { None } else { Some(t.to_string()) }
 }
 
 fn stem(name: &str) -> &str {
@@ -149,6 +156,21 @@ mod tests {
 
         assert!(tracks_from_rows("").is_empty());
         assert!(tracks_from_rows("\n\n").is_empty());
+    }
+
+    #[test]
+    fn rows_without_id_or_uri_are_skipped() {
+        for (i, v) in [(0, ""), (0, "abc"), (0, "0"), (0, "-3"), (1, ""), (1, "  ")] {
+            let mut f = full();
+            f[i] = v;
+            assert!(tracks_from_rows(&row(f)).is_empty(), "field {i} = {v:?}");
+        }
+        let mut f = full();
+        f[7] = "  ";
+        f[8] = " Artist ";
+        let t = &tracks_from_rows(&row(f))[0];
+        assert_eq!(t.title, "01 Song");
+        assert_eq!(t.artist.as_deref(), Some("Artist"));
     }
 
     #[test]
