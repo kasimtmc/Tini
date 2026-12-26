@@ -24,6 +24,4 @@ kompoz = { workspace = true, features = ["test"] }
 name = "Tını"
 id = "com.plyg.tini"
 summary = "Your music, played on the device"
-# The .deb's, .rpm's and AUR package's maintainer (Debian's tools want an address)
-maintainer = "Kasim Atmaca <kasim.atmaca@proton.me>"
 categories = ["Audio", "AudioVideo", "Player"]

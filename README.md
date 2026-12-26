@@ -16,8 +16,8 @@ Version 0.1.0 is the first release, for Android (11 or newer, arm64).
 - Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen.
 - Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.
 - No background playback yet: the music plays while Tını is open.
-- Background playback and its notification, gapless playback, a tag reader, the formats above and hi-res output wait for KompozR's stage 21.
-- [Konrul](https://github.com/kasimtmc/Konrul) features (other devices' music, streaming, sending) come in Plan 2.
+- Background playback and its notification, gapless playback, a tag reader, ALAC, AIFF, DSD, WavPack and APE support, and hi-res output wait for KompozR's stage 21.
+- [Konrul](https://github.com/kasimtmc/Konrul) features (other devices' music, streaming, sending) come in a later release.
 
 ## Building
 

@@ -10,8 +10,8 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# KompozR from its tagged release; a local KompozR is used instead through a `[patch."https://github.com/kasimtmc/KompozR"]`
-# in `.cargo/config.toml` (not in the repository).
+# KompozR from its tagged release; a local KompozR checkout can be used instead through Cargo's `[patch]` in the
+# developer's own Cargo configuration, kept out of the repository.
 kompoz = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.4.0" }
 
 # Android's library (cargo-ndk's build, `android/`): optimized as a release build, its line tables kept for the

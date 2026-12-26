@@ -16,8 +16,8 @@ English: [README.md](README.md).
 - FLAC, MP3, Opus, Vorbis, WAV ve AAC çalar. Müziğin sanatçı, albüm, parça ve klasör olarak gösterilir; arama, çalma sırası, mini oynatıcı ve çalan parça ekranı vardır.
 - ALAC, AIFF, DSD, WavPack ve APE dosyaları "henüz desteklenmiyor" diye gösterilir ve çalınmaz.
 - Arka planda çalma henüz yok: müzik Tını açıkken çalar.
-- Arka planda çalma ve bildirimi, boşluksuz çalma, etiket okuyucu, yukarıdaki biçimler ve yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
-- [Konrul](https://github.com/kasimtmc/Konrul) özellikleri (öteki cihazların müziği, akış, gönderme) Plan 2'de gelecek.
+- Arka planda çalma ve bildirimi, boşluksuz çalma, etiket okuyucu, ALAC, AIFF, DSD, WavPack ve APE desteği ve yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
+- [Konrul](https://github.com/kasimtmc/Konrul) özellikleri (öteki cihazların müziği, akış, gönderme) sonraki bir sürümde gelecek.
 
 ## Derleme
 
