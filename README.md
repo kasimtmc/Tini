@@ -11,15 +11,24 @@ Türkçesi: [README.tr.md](README.tr.md).
 
 ## Status
 
-Tını is in planning: there is no code yet.
+Version 0.1.0 is the first release, for Android (11 or newer, arm64).
 
-## What it will do
+- Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen.
+- Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.
+- No background playback yet: the music plays while Tını is open.
+- Background playback and its notification, gapless playback, a tag reader, the formats above and hi-res output wait for KompozR's stage 21.
+- [Konrul](https://github.com/kasimtmc/Konrul) features (other devices' music, streaming, sending) come in Plan 2.
 
-- Play the common formats as well as lossless and hi-res audio: FLAC, ALAC, WAV, AIFF, DSD and others.
-- A library of artists, albums and tracks; now playing; a queue.
-- With [Konrul](https://github.com/kasimtmc/Konrul):
-  - browse and stream the music on your other devices;
-  - send what is playing to another device.
+## Building
+
+You need Rust (with the `aarch64-linux-android` target), [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), the Android SDK with NDK 29.0.14206865, and JDK 21 or newer.
+
+```bash
+cd android
+./gradlew assembleRelease
+```
+
+The APK is left in `android/app/build/outputs/apk/release/`. It is unsigned unless `TINI_KEYSTORE`, `TINI_KEYSTORE_PASSWORD`, `TINI_KEY_ALIAS` and `TINI_KEY_PASSWORD` are set. How releases are made: [docs/releasing.md](docs/releasing.md).
 
 ## License
 
