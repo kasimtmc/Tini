@@ -17,6 +17,10 @@ serde_json = "1"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 kompoz = { workspace = true, features = ["single-instance", "filekit"] }
 
+# Linux's: the user's folders watched (inotify; KompozR's own is not public).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # KompozR's test host: screens composed headless, the platform's answers played by the test.
 kompoz = { workspace = true, features = ["test"] }

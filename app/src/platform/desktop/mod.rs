@@ -1,15 +1,17 @@
 //! The desktop's side: the music of the user's folders ([`scan`], remembered in an [`index`], covers from [`cover`]),
-//! the permission granted, XDG's cache and data folders; the user's XDG folders ([`xdg`]).
+//! watched for changes ([`watch`]), the permission granted, XDG's cache and data folders; the user's XDG folders
+//! ([`xdg`]).
 
 pub mod cover;
 pub mod index;
 pub mod scan;
+pub mod watch;
 pub mod xdg;
 
 use super::{Bridge, Permission, TrackFile};
 use scan::{Scanner, path_of_uri};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 struct Desktop;
 
@@ -26,6 +28,23 @@ fn scanner() -> &'static Arc<Scanner> {
     })
 }
 
+/// `folders` watched (the watch rebuilt when they changed, none when there are none): a change in them asks the
+/// library for a scan on one of KompozR's workers, which tells the app if what it holds changed.
+fn watch(folders: &[PathBuf]) {
+    static WATCHED: Mutex<Option<(Vec<PathBuf>, watch::Watcher)>> = Mutex::new(None);
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    if watched.as_ref().map_or(folders.is_empty(), |(f, _)| f == folders) {
+        return;
+    }
+    // (the old watch stopped before the new one starts)
+    *watched = None;
+    if folders.is_empty() {
+        return;
+    }
+    let on_change = Box::new(|| kompoz::coroutines::run_in_background(|| scanner().rescan(&[])));
+    *watched = Some((folders.to_vec(), watch::Watcher::new(folders, on_change)));
+}
+
 /// Whether the desktop's library is being scanned now.
 pub fn scanning() -> bool {
     scanner().is_scanning()
@@ -33,7 +52,9 @@ pub fn scanning() -> bool {
 
 impl Bridge for Desktop {
     fn query_audio(&self) -> Vec<tini_library::Track> {
-        scanner().query(&crate::settings::get().folders)
+        let folders = crate::settings::get().folders;
+        watch(&folders);
+        scanner().query(&folders)
     }
     fn permission(&self) -> Permission {
         Permission::Granted

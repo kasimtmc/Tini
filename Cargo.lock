@@ -1770,6 +1770,7 @@ name = "tini"
 version = "0.2.0"
 dependencies = [
  "kompoz",
+ "libc",
  "serde_json",
  "tini-konrul",
  "tini-library",

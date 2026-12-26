@@ -14,6 +14,7 @@ use kompoz::graphics::{decode_to_image_bitmap, encode_jpeg, encode_png};
 use tini::platform::desktop::index::{Entry, Index, Tags};
 use tini::platform::desktop::scan::{Scanner, read_tags, scan, track_of};
 use tini::platform::desktop::bridge;
+use tini::platform::desktop::watch::Watcher;
 use tini::tags::{self, Edit};
 use tini_library::Track;
 
@@ -428,3 +429,93 @@ fn the_desktop_downloads_into_music_tini() {
 }
 
 static ENV: Mutex<()> = Mutex::new(());
+
+// ---- the folders watched ----
+
+/// A watcher of `folders` counting its changes.
+fn watcher(folders: &[PathBuf]) -> (Watcher, Arc<AtomicUsize>) {
+    let changes = Arc::new(AtomicUsize::new(0));
+    let told = changes.clone();
+    let w = Watcher::new(
+        folders,
+        Box::new(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    (w, changes)
+}
+
+#[test]
+fn adding_a_file_triggers_one_change() {
+    let dir = folder("watch-add");
+    std::fs::create_dir_all(dir.join("w")).unwrap();
+    let (w, changes) = watcher(&[dir.join("w")]);
+    put("tone.flac", &dir.join("w/x.flac"));
+    put("tone-v24.mp3", &dir.join("w/y.mp3"));
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(changes.load(Ordering::SeqCst), 1);
+    // (a removal too; nothing once stopped)
+    std::fs::remove_file(dir.join("w/x.flac")).unwrap();
+    wait_for(|| changes.load(Ordering::SeqCst) == 2);
+    drop(w);
+    put("tone.flac", &dir.join("w/z.flac"));
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(changes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn new_sub_folder_is_watched() {
+    let dir = folder("watch-sub");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    let (_w, changes) = watcher(&[dir.join("a")]);
+    std::fs::create_dir_all(dir.join("a/new")).unwrap();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &dir.join("a/new/x.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    // (and one made with its own sub-folder at once: the inner one watched as well)
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    std::fs::create_dir_all(dir.join("a/two/deep")).unwrap();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &dir.join("a/two/deep/y.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn own_tag_save_rereads_once() {
+    let dir = folder("watch-own-save");
+    let x = put("tone.flac", &dir.join("m/x.flac"));
+    put("tone-v24.mp3", &dir.join("m/y.mp3"));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (s, _) = scanner(&dir, slow(0, reads.clone()));
+    s.query(&[dir.join("m")]);
+    s.settle();
+    assert_eq!(reads.swap(0, Ordering::SeqCst), 2);
+    // (the watcher asks the library for a scan, as the bridge's does)
+    let fired = Arc::new(AtomicUsize::new(0));
+    let w = {
+        let (s, fired) = (s.clone(), fired.clone());
+        Watcher::new(
+            &[dir.join("m")],
+            Box::new(move || {
+                s.rescan(&[]);
+                fired.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    };
+    // (a save as the tags' is: the file written, then rescanned through the bridge)
+    edit(&x, &Edit { title: Some(Some("Yeni".into())), ..Edit::default() });
+    s.rescan(&[x.clone()]);
+    wait_for(|| fired.load(Ordering::SeqCst) >= 1);
+    s.settle();
+    drop(w);
+    assert!(s.known().iter().any(|t| t.title == "Yeni"), "{:?}", titles(&s.known()));
+    assert_eq!(reads.swap(0, Ordering::SeqCst), 1, "the saved file read once");
+    s.query(&[dir.join("m")]);
+    s.settle();
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "a second scan reads nothing");
+}
