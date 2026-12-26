@@ -14,7 +14,6 @@ use crate::ui::icons;
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
 use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
 use kompoz::prelude::*;
-use kompoz::ui::draw::DrawScope;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -295,7 +294,7 @@ pub fn Shell() {
     let modifier = if ground {
         Modifier.fill_max_size().background(colors.background)
     } else {
-        Modifier.fill_max_size().draw_behind(glow(&colors))
+        Modifier.fill_max_size().background(glass_tint(&colors, LocalWindowBackdrop.current().is_blurred()))
     };
     Box(modifier = modifier, content = move || {
         if ground {
@@ -511,6 +510,26 @@ pub fn BackBar(title: String, #[default(None)] actions: Option<Rc<dyn Fn()>>) {
 
 static IMAGE_GROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "android"));
 
+/// The colour laid over the desktop window's frosted glass (Yurt's design line): a little white in a light theme, a
+/// little black in a dark one, the theme's background where its colours come from the wallpaper; at 75 % (light) or
+/// 65 % (dark) while the system blurs behind the window, 92 % where it doesn't.
+pub fn glass_tint(colors: &ColorScheme, blurred: bool) -> Color {
+    let dark = ground_is_night(colors.background);
+    let base = if crate::settings::get().system_colors {
+        colors.background
+    } else if dark {
+        Color::Black
+    } else {
+        Color::White
+    };
+    let alpha = match (blurred, dark) {
+        (false, _) => 0.92,
+        (true, false) => 0.75,
+        (true, true) => 0.65,
+    };
+    named_args!(base.copy(alpha = alpha))
+}
+
 /// Whether the pages rest on the plyGround images (Android's, and what a test asks for with [`set_image_ground`]);
 /// the desktop keeps the painted ground until its window's frosted glass replaces it.
 pub fn image_ground() -> bool {
@@ -543,34 +562,3 @@ fn Ground(background: Color) {
     Box(modifier = Modifier.fill_max_size().background(background.copy(alpha = 0.3)).test_tag("ground_veil"), content = || {});
 }
 
-/// The painted ground (Sergi's before its images): the theme's background with soft glows of its colours spread over it, so the glass of the
-/// pill has something to show through.
-fn glow(colors: &ColorScheme) -> impl Fn(&mut DrawScope<'_>) + 'static {
-    let base = colors.background;
-    // (where each glow sits, as fractions of the screen, how far it reaches, its colour and strength)
-    let lights = [
-        (0.70, 0.12, 0.55, colors.primary, 0.45),
-        (0.05, 0.05, 0.45, colors.tertiary, 0.40),
-        (0.20, 0.60, 0.55, colors.secondary, 0.30),
-        (0.95, 0.90, 0.50, colors.tertiary_container, 0.35),
-    ];
-    move |s: &mut DrawScope<'_>| {
-        s.draw_rect(base);
-        let size = s.size();
-        let reach = size.width.max(size.height);
-        for (x, y, r, color, strength) in lights {
-            let center = Offset::new(size.width * x, size.height * y);
-            let brush = Brush::radial_gradient_stops(
-                &[
-                    (0.0, named_args!(color.copy(alpha = strength))),
-                    (0.45, named_args!(color.copy(alpha = strength * 0.45))),
-                    (1.0, named_args!(color.copy(alpha = 0.0))),
-                ],
-                center,
-                reach * r,
-                TileMode::Clamp,
-            );
-            named_args!(s.draw_rect(brush, size = size));
-        }
-    }
-}
