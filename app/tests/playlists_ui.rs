@@ -281,3 +281,35 @@ fn tab_pill_has_six_tabs() {
         assert_eq!(rule.on_node_with_tag("tab_pill").on_children().len(), 6);
     });
 }
+
+/// Swipes away the first line of `$bytes`' list; the file keeps the rest and the line that took its place shows.
+macro_rules! swipe_first_leaves_twin {
+    ($bytes:expr, $after:expr) => {
+        on_the_ui_thread(|| {
+            setup(vec![("Yol.m3u8", true, $bytes)]);
+            let rule = KompozTestRule::new(tini::App);
+            wait_for_text(&rule, "Sia");
+            push(Screen::Playlist(id("Yol.m3u8")));
+            wait_for_text(&rule, "Two");
+            rule.on_node_with_tag("playlist_row_0").perform_touch_input(|s| s.swipe_left());
+            wait_for(&rule, "the line gone", || file_text("Yol.m3u8") == $after);
+            rule.wait_for_idle();
+            rule.on_node_with_tag("playlist_row_0").assert_is_displayed();
+            let left = rule.on_node_with_tag("playlist_row_0").get_bounds_in_root().left;
+            assert!(left >= 0.0, "the twin was left swiped away: {left}");
+        })
+    };
+}
+
+#[test]
+fn swiping_a_copy_leaves_its_twin_in_place() {
+    swipe_first_leaves_twin!(b"#EXTM3U\n../A/1.flac\n../A/1.flac\n../B/2.flac\n", "#EXTM3U\n../A/1.flac\n../B/2.flac\n");
+}
+
+#[test]
+fn swiping_a_missing_line_leaves_its_twin_in_place() {
+    swipe_first_leaves_twin!(
+        b"#EXTM3U\n#EXTINF:1,Gone\n../G/x.mp3\n#EXTINF:1,Gone\n../H/y.mp3\n../B/2.flac\n",
+        "#EXTM3U\n#EXTINF:1,Gone\n../H/y.mp3\n../B/2.flac\n"
+    );
+}

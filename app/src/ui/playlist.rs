@@ -135,16 +135,16 @@ pub fn PlaylistPage(id: String) {
                     key = Some(Rc::new(move |i: i32| LazyKey::from(k[i as usize].clone()))),
                     item_content = move |i: i32| {
                         let i = i as usize;
-                        let (entry, editable) = (rows.entries[i].clone(), rows.editable);
+                        let (entry, editable, len) = (rows.entries[i].clone(), rows.editable, rows.entries.len());
                         // (where among the playable lines this one is: what a tap plays from)
                         let at = rows.entries[..i].iter().filter(|e| e.track.is_some()).count();
                         let (ids, bad, id, key, reorder) = (ids.clone(), bad.clone(), id.clone(), keys[i].clone(), reorder.clone());
                         if editable {
                             ReorderableItem(reorder, LazyKey::from(key), content = move |dragging: bool| {
-                                LineRow(id.clone(), i, entry.clone(), at, ids.clone(), bad.clone(), true, dragging);
+                                LineRow(id.clone(), i, entry.clone(), at, ids.clone(), bad.clone(), true, dragging, len);
                             });
                         } else {
-                            LineRow(id, i, entry, at, ids, bad, false, false);
+                            LineRow(id, i, entry, at, ids, bad, false, false, len);
                         }
                     },
                 );
@@ -156,7 +156,7 @@ pub fn PlaylistPage(id: String) {
 /// A line: the track it resolves to (its cover, title and artist), or its label dimmed with "Not found". Swiped
 /// away it leaves the file; the handle moves it.
 #[kompozable]
-fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>>, bad: Rc<std::collections::HashSet<i64>>, editable: bool, dragging: bool) {
+fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>>, bad: Rc<std::collections::HashSet<i64>>, editable: bool, dragging: bool, len: usize) {
     let colors = MaterialTheme::color_scheme();
     let track = entry.track.and_then(|t| library().get(t).cloned());
     let (title, subtitle, why) = match &track {
@@ -238,6 +238,8 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
         row();
         return;
     }
+    // (a removed line shifts the copies after it under the keys: a swipe state is kept only while the list is as long)
+    key(&format!("swipe{len}"), move || {
     let swipe = remember_swipe_to_dismiss_box_state();
     SwipeToDismissBox(
         state = swipe,
@@ -261,4 +263,5 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
         },
         content = row,
     );
+    });
 }
