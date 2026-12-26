@@ -76,6 +76,9 @@ impl Bridge for FakeBridge {
         Written::Done(id.into())
     }
     fn trash_playlist(&self, id: &str) -> Written {
+        if files().lock().unwrap().locked.iter().any(|l| l == id) {
+            return Written::NeedsConsent;
+        }
         files().lock().unwrap().trashed.push(id.into());
         Written::Done(id.into())
     }
@@ -222,7 +225,7 @@ fn consent_then_retry() {
             ("B.m3u8", false, b"#EXTM3U\n../A/1.flac\n"),
         ]);
         files().lock().unwrap().locked = vec![id("A.m3u8"), id("B.m3u8")];
-        assert_eq!(playlists::add(&id("A.m3u8"), &[2]), Ok(()));
+        assert_eq!(playlists::add(&id("A.m3u8"), &[2]), Err(Refusal::Pending));
         assert_eq!(files().lock().unwrap().consents, vec![(id("A.m3u8"), false)]);
         assert_eq!(text_of("A.m3u8"), "#EXTM3U\n../A/1.flac\n");
         files().lock().unwrap().locked.clear();
@@ -231,7 +234,7 @@ fn consent_then_retry() {
         assert_eq!(tracks_of("A.m3u8"), vec![Some(1), Some(2)]);
 
         files().lock().unwrap().locked = vec![id("B.m3u8")];
-        assert_eq!(playlists::add(&id("B.m3u8"), &[2]), Ok(()));
+        assert_eq!(playlists::add(&id("B.m3u8"), &[2]), Err(Refusal::Pending));
         playlists::consented(false);
         assert!(!playlists::get(&id("B.m3u8")).unwrap().editable);
         assert_eq!(playlists::add(&id("B.m3u8"), &[2]), Err(Refusal::ReadOnly));
@@ -250,5 +253,95 @@ fn rename_and_delete() {
         assert_eq!(playlists::rename(&id("Eski.m3u8"), "diğer"), Err(Refusal::Exists));
         playlists::delete(&id("Eski.m3u8")).unwrap();
         assert_eq!(files().lock().unwrap().trashed, vec![id("Eski.m3u8")]);
+    });
+}
+
+#[test]
+fn consent_retry_runs_on_the_file_as_it_is() {
+    on_the_ui_thread(|| {
+        setup(vec![("C1.m3u8", false, b"#EXTM3U\n../A/1.flac\n")]);
+        files().lock().unwrap().locked = vec![id("C1.m3u8")];
+        assert_eq!(playlists::add(&id("C1.m3u8"), &[2]), Err(Refusal::Pending));
+        // another app changed the file while the dialog was up
+        files().lock().unwrap().files[0].1 = b"#EXTM3U\n#PLAYLIST:x\n../A/1.flac\n../A/1.flac\n".to_vec();
+        files().lock().unwrap().locked.clear();
+        playlists::consented(true);
+        assert_eq!(
+            text_of("C1.m3u8"),
+            "#EXTM3U\n#PLAYLIST:x\n../A/1.flac\n../A/1.flac\n#EXTINF:61,Two\n../B/2.mp3\n"
+        );
+    });
+}
+
+#[test]
+fn a_second_edit_does_not_replace_a_pending_one() {
+    on_the_ui_thread(|| {
+        setup(vec![
+            ("D1.m3u8", false, b"#EXTM3U\n"),
+            ("D2.m3u8", false, b"#EXTM3U\n"),
+        ]);
+        files().lock().unwrap().locked = vec![id("D1.m3u8"), id("D2.m3u8")];
+        assert_eq!(playlists::add(&id("D1.m3u8"), &[1]), Err(Refusal::Pending));
+        assert_eq!(playlists::add(&id("D2.m3u8"), &[1]), Err(Refusal::Pending));
+        assert_eq!(files().lock().unwrap().consents, vec![(id("D1.m3u8"), false)]);
+        files().lock().unwrap().locked.clear();
+        playlists::consented(true);
+        assert!(text_of("D1.m3u8").contains("../A/1.flac"));
+        assert_eq!(text_of("D2.m3u8"), "#EXTM3U\n");
+    });
+}
+
+#[test]
+fn consent_asked_again_after_a_grant_is_read_only() {
+    on_the_ui_thread(|| {
+        setup(vec![("E1.m3u8", false, b"#EXTM3U\n")]);
+        files().lock().unwrap().locked = vec![id("E1.m3u8")];
+        assert_eq!(playlists::add(&id("E1.m3u8"), &[1]), Err(Refusal::Pending));
+        playlists::consented(true);
+        assert!(!playlists::get(&id("E1.m3u8")).unwrap().editable);
+        assert_eq!(text_of("E1.m3u8"), "#EXTM3U\n");
+    });
+}
+
+#[test]
+fn trash_consent_only_reloads() {
+    on_the_ui_thread(|| {
+        setup(vec![("F1.m3u8", false, b"#EXTM3U\n")]);
+        files().lock().unwrap().locked = vec![id("F1.m3u8")];
+        assert_eq!(playlists::delete(&id("F1.m3u8")), Err(Refusal::Pending));
+        assert_eq!(files().lock().unwrap().consents, vec![(id("F1.m3u8"), true)]);
+        // (the system's request trashed it)
+        files().lock().unwrap().files.clear();
+        playlists::consented(true);
+        assert!(files().lock().unwrap().trashed.is_empty());
+        assert!(playlists::all().is_empty());
+    });
+}
+
+#[test]
+fn read_only_lists_refuse_rename_and_delete() {
+    on_the_ui_thread(|| {
+        setup(vec![
+            ("G1.m3u", false, b"#EXTM3U\nM\xfcrekkep.mp3\n"),
+            ("G2.m3u8", false, b"#EXTM3U\n"),
+        ]);
+        assert_eq!(playlists::rename(&id("G1.m3u"), "Yeni"), Err(Refusal::ReadOnly));
+        assert_eq!(playlists::delete(&id("G1.m3u")), Err(Refusal::ReadOnly));
+        files().lock().unwrap().locked = vec![id("G2.m3u8")];
+        assert_eq!(playlists::add(&id("G2.m3u8"), &[1]), Err(Refusal::Pending));
+        playlists::consented(false);
+        assert_eq!(playlists::rename(&id("G2.m3u8"), "Yeni"), Err(Refusal::ReadOnly));
+        assert_eq!(playlists::delete(&id("G2.m3u8")), Err(Refusal::ReadOnly));
+        assert!(files().lock().unwrap().renames.is_empty());
+        assert!(files().lock().unwrap().trashed.is_empty());
+    });
+}
+
+#[test]
+fn rename_keeps_the_extension() {
+    on_the_ui_thread(|| {
+        setup(vec![("H1.m3u", true, b"#EXTM3U\n")]);
+        playlists::rename(&id("H1.m3u"), "A/B").unwrap();
+        assert_eq!(files().lock().unwrap().renames, vec![(id("H1.m3u"), "A_B.m3u".to_string())]);
     });
 }

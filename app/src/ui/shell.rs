@@ -192,7 +192,7 @@ fn message_text(m: Message) -> String {
         Message::SavedInKonrul => string_resource(Res::string::saved_in_konrul()),
         Message::TransferFailed(why) if why.is_empty() => string_resource(Res::string::transfer_failed_unknown()),
         Message::TransferFailed(why) => string_resource_formatted(Res::string::transfer_failed(), &[&why]),
-        Message::Playlist(r) => string_resource(crate::playlists::refusal_text(r)),
+        Message::Playlist(r) => crate::playlists::refusal_text(r).map(string_resource).unwrap_or_default(),
         Message::AddedTo(name) => string_resource_formatted(Res::string::playlist_added(), &[&name]),
     }
 }

@@ -6,10 +6,8 @@
 use crate::library::library;
 use crate::platform::{PlaylistFile, Written, bridge};
 use kompoz::prelude::*;
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tini_library::{Library, M3u, PLAYLIST_DIR, decode, extinf, file_name, fold, list_name, relative, resolve};
 
 use crate::Res;
@@ -45,39 +43,37 @@ pub enum Refusal {
     /// The file is not what the screen showed; it was read again.
     Changed,
     Failed,
+    /// The edit waits for the user's consent (the system's dialog is up), or another one still does.
+    Pending,
 }
 
-/// The snackbar's text of a refusal.
-pub fn refusal_text(r: Refusal) -> kompoz::resources::StringResource {
-    match r {
+/// The snackbar's text of a refusal (`None`: nothing to say, the system's dialog is up).
+pub fn refusal_text(r: Refusal) -> Option<kompoz::resources::StringResource> {
+    Some(match r {
         Refusal::Blank => Res::string::playlist_blank(),
         Refusal::Exists => Res::string::playlist_exists(),
         Refusal::ReadOnly => Res::string::playlist_read_only(),
         Refusal::Changed => Res::string::playlist_changed(),
         Refusal::Failed => Res::string::playlist_failed(),
-    }
+        Refusal::Pending => return None,
+    })
 }
 
 /// Tells the user of a refusal.
 pub fn tell(r: Refusal) {
-    crate::ui::shell::notify(crate::ui::shell::Message::Playlist(r));
+    if r != Refusal::Pending {
+        crate::ui::shell::notify(crate::ui::shell::Message::Playlist(r));
+    }
 }
 
-/// One more on each change of the lists (a state: what reads [`all`] follows it).
-fn revision() -> &'static MutableState<u64> {
-    static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
-    STATE.get_or_init(|| mutable_state_of(0))
+fn state() -> &'static MutableState<Arc<Vec<Playlist>>> {
+    static STATE: OnceLock<MutableState<Arc<Vec<Playlist>>>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(Arc::new(Vec::new())))
 }
 
-thread_local! {
-    /// The lists, on the UI thread (the one that sets and reads them).
-    static LISTS: RefCell<Rc<Vec<Playlist>>> = RefCell::new(Rc::new(Vec::new()));
-}
-
-/// The lists, by name (read in a composition, it runs again when they change).
-pub fn all() -> Rc<Vec<Playlist>> {
-    let _ = revision().get();
-    LISTS.with(|l| l.borrow().clone())
+/// The lists, by name (a state: the UI follows it).
+pub fn all() -> Arc<Vec<Playlist>> {
+    state().get()
 }
 
 pub fn get(id: &str) -> Option<Playlist> {
@@ -125,11 +121,9 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
     lists
 }
 
-/// Takes `lists` as the current ones (the UI thread).
+/// Takes `lists` as the current ones.
 pub fn set(lists: Vec<Playlist>) {
-    LISTS.with(|l| *l.borrow_mut() = Rc::new(lists));
-    let r = revision();
-    r.set(r.peek().wrapping_add(1));
+    state().set(Arc::new(lists));
 }
 
 /// Reads the lists again.
@@ -137,20 +131,20 @@ pub fn reload() {
     set(load(&library()));
 }
 
-/// An edit waiting for the user's consent.
+/// What an edit does to a list.
 #[derive(Clone)]
-enum Pending {
-    Write { id: String, name: String, text: String },
-    Rename { id: String, name: String },
-    Trash { id: String },
+enum Op {
+    Add(Vec<i64>),
+    Remove { index: usize, shown: Vec<Entry> },
+    Move { from: usize, to: usize, shown: Vec<Entry> },
+    Rename(String),
+    Trash,
 }
 
-impl Pending {
-    fn id(&self) -> &str {
-        match self {
-            Pending::Write { id, .. } | Pending::Rename { id, .. } | Pending::Trash { id } => id,
-        }
-    }
+/// An edit waiting for the user's consent: made again on the file as it is once the user agrees.
+struct Pending {
+    id: String,
+    op: Op,
 }
 
 fn pending() -> &'static Mutex<Option<Pending>> {
@@ -158,59 +152,117 @@ fn pending() -> &'static Mutex<Option<Pending>> {
     PENDING.get_or_init(|| Mutex::new(None))
 }
 
-/// Runs `p` against the platform: done (reloaded), waiting for consent (asked), or failed.
-fn run(p: Pending) -> Result<(), Refusal> {
+/// The edit's refusal when the platform wants the user's consent: asked, or (another one waits) refused.
+fn needs_consent(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
+    if retry {
+        // (a second ask for the same edit means the consent didn't take)
+        lock(refused()).insert(id.to_string());
+        reload();
+        return Err(Refusal::ReadOnly);
+    }
+    let trash = matches!(op, Op::Trash);
+    {
+        let mut p = lock(pending());
+        if p.is_some() {
+            return Err(Refusal::Pending);
+        }
+        *p = Some(Pending { id: id.to_string(), op });
+    }
+    bridge().ask_consent(id, trash);
+    Err(Refusal::Pending)
+}
+
+/// Makes the edit on the list's file as it is now: read fresh, checked, changed, written, the lists read again.
+fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     let b = bridge();
-    let written = match &p {
-        Pending::Write { id, name, text } => b.write_playlist(Some(id), name, text),
-        Pending::Rename { id, name } => b.rename_playlist(id, name),
-        Pending::Trash { id } => b.trash_playlist(id),
+    if lock(refused()).contains(id) {
+        return Err(Refusal::ReadOnly);
+    }
+    let bytes = b.read_playlist(id);
+    // (a list that isn't UTF-8 is never changed, nor renamed, nor trashed)
+    if bytes.as_deref().is_some_and(|x| decode(x).is_none()) {
+        return Err(Refusal::ReadOnly);
+    }
+    let written = match &op {
+        Op::Rename(name) => {
+            let file = file_of(id).ok_or(Refusal::Failed)?;
+            let target = target_name(name, Some(id), list_name_ext(&file.name))?;
+            b.rename_playlist(id, &target)
+        }
+        Op::Trash => b.trash_playlist(id),
+        _ => {
+            let text = decode(&bytes.ok_or(Refusal::Failed)?).ok_or(Refusal::ReadOnly)?;
+            let mut m = M3u::parse(&text);
+            let lib = library();
+            let changed = match &op {
+                Op::Add(ids) => {
+                    for &t in ids {
+                        if let Some((path, info)) = item_for(&lib, t) {
+                            m.push(path, Some(info));
+                        }
+                    }
+                    Ok(())
+                }
+                Op::Remove { index, shown } => {
+                    if same(&lib, &m, shown, *index) {
+                        m.remove(*index);
+                        Ok(())
+                    } else {
+                        Err(Refusal::Changed)
+                    }
+                }
+                Op::Move { from, to, shown } => {
+                    if same(&lib, &m, shown, *from) && *to < m.items().len() {
+                        m.move_item(*from, *to);
+                        Ok(())
+                    } else {
+                        Err(Refusal::Changed)
+                    }
+                }
+                _ => Ok(()),
+            };
+            if let Err(r) = changed {
+                reload();
+                return Err(r);
+            }
+            let name = file_of(id).map(|f| f.name).unwrap_or_default();
+            b.write_playlist(Some(id), &name, &m.to_text())
+        }
     };
     match written {
         Written::Done(_) => {
             reload();
             Ok(())
         }
-        Written::NeedsConsent => {
-            let trash = matches!(p, Pending::Trash { .. });
-            let id = p.id().to_string();
-            *lock(pending()) = Some(p);
-            b.ask_consent(&id, trash);
-            Ok(())
-        }
+        Written::NeedsConsent => needs_consent(id, op, retry),
         Written::Failed => Err(Refusal::Failed),
     }
 }
 
-/// The user's answer to the system's consent dialog. Granted: the waiting edit is made (a trash was made by the
-/// system's own request: the lists are read again). Refused: the list is read-only for this run.
+/// The user's answer to the system's consent dialog. Granted: the waiting edit is made again on the file as it is
+/// (a trash was made by the system's own request: the lists are read again). Refused: the list is read-only for
+/// this run.
 pub fn consented(granted: bool) {
     let Some(p) = lock(pending()).take() else { return };
     if !granted {
-        lock(refused()).insert(p.id().to_string());
+        lock(refused()).insert(p.id);
         reload();
         tell(Refusal::ReadOnly);
         return;
     }
-    if matches!(p, Pending::Trash { .. }) {
+    if matches!(p.op, Op::Trash) {
         reload();
         return;
     }
-    // (once: a second ask for the same edit means the consent didn't take)
-    let b = bridge();
-    let written = match &p {
-        Pending::Write { id, name, text } => b.write_playlist(Some(id), name, text),
-        Pending::Rename { id, name } => b.rename_playlist(id, name),
-        Pending::Trash { .. } => return,
-    };
-    match written {
-        Written::Done(_) => reload(),
-        Written::NeedsConsent => {
-            lock(refused()).insert(p.id().to_string());
-            reload();
-            tell(Refusal::ReadOnly);
+    let added = matches!(p.op, Op::Add(_));
+    match apply(&p.id, p.op, true) {
+        Ok(()) if added => {
+            if let Some(l) = get(&p.id) {
+                crate::ui::shell::notify(crate::ui::shell::Message::AddedTo(l.name));
+            }
         }
-        Written::Failed => tell(Refusal::Failed),
+        Ok(()) => {}
+        Err(r) => tell(r),
     }
 }
 
@@ -218,15 +270,25 @@ fn file_of(id: &str) -> Option<PlaylistFile> {
     bridge().playlists().into_iter().find(|f| f.id == id)
 }
 
-/// A list's file as `name` asks it, refused when blank or when another file has the name (any case).
-fn target_name(name: &str, except: Option<&str>) -> Result<String, Refusal> {
+/// The extension of a list's file name (with its dot), empty when it has none of the known ones.
+fn list_name_ext(file: &str) -> &str {
+    &file[list_name(file).len()..]
+}
+
+/// A list's file as `name` asks it (keeping `ext`, `.m3u8` if empty), refused when blank or when another file has
+/// the name (any case).
+fn target_name(name: &str, except: Option<&str>, ext: &str) -> Result<String, Refusal> {
     let file = file_name(name).ok_or(Refusal::Blank)?;
-    let key = list_name(&file).to_lowercase();
+    let stem = list_name(&file).to_string();
+    let key = stem.to_lowercase();
     let taken = bridge()
         .playlists()
         .iter()
         .any(|f| Some(f.id.as_str()) != except && list_name(&f.name).to_lowercase() == key);
-    if taken { Err(Refusal::Exists) } else { Ok(file) }
+    if taken {
+        return Err(Refusal::Exists);
+    }
+    Ok(format!("{stem}{}", if ext.is_empty() { ".m3u8" } else { ext }))
 }
 
 fn item_for(lib: &Library, id: i64) -> Option<(String, (u64, String))> {
@@ -236,7 +298,7 @@ fn item_for(lib: &Library, id: i64) -> Option<(String, (u64, String))> {
 
 /// Makes a list `name` of the library tracks among `ids`; its id.
 pub fn create(name: &str, ids: &[i64]) -> Result<String, Refusal> {
-    let file = target_name(name, None)?;
+    let file = target_name(name, None, "")?;
     let lib = library();
     let mut m = M3u::new();
     for &id in ids {
@@ -253,25 +315,6 @@ pub fn create(name: &str, ids: &[i64]) -> Result<String, Refusal> {
     }
 }
 
-/// Reads the list fresh and applies `change` to it; written back (or waiting for consent).
-fn edit(id: &str, change: impl FnOnce(&mut M3u, &Library) -> Result<(), Refusal>) -> Result<(), Refusal> {
-    if lock(refused()).contains(id) {
-        return Err(Refusal::ReadOnly);
-    }
-    let bytes = bridge().read_playlist(id).ok_or(Refusal::Failed)?;
-    let text = decode(&bytes).ok_or(Refusal::ReadOnly)?;
-    let mut m = M3u::parse(&text);
-    let lib = library();
-    if let Err(r) = change(&mut m, &lib) {
-        if r == Refusal::Changed {
-            reload();
-        }
-        return Err(r);
-    }
-    let name = file_of(id).map(|f| f.name).unwrap_or_default();
-    run(Pending::Write { id: id.to_string(), name, text: m.to_text() })
-}
-
 /// Whether the fresh item at `index` is the entry the screen showed.
 fn same(lib: &Library, m: &M3u, shown: &[Entry], index: usize) -> bool {
     match (m.items().get(index), shown.get(index)) {
@@ -286,48 +329,31 @@ fn same(lib: &Library, m: &M3u, shown: &[Entry], index: usize) -> bool {
     }
 }
 
+fn shown_of(id: &str) -> Vec<Entry> {
+    get(id).map(|p| p.entries).unwrap_or_default()
+}
+
 /// Adds the library tracks among `ids` at the end.
 pub fn add(id: &str, ids: &[i64]) -> Result<(), Refusal> {
-    edit(id, |m, lib| {
-        for &t in ids {
-            if let Some((path, info)) = item_for(lib, t) {
-                m.push(path, Some(info));
-            }
-        }
-        Ok(())
-    })
+    apply(id, Op::Add(ids.to_vec()), false)
 }
 
 /// Takes out the entry at `index` of the list as shown.
 pub fn remove(id: &str, index: usize) -> Result<(), Refusal> {
-    let shown = get(id).map(|p| p.entries).unwrap_or_default();
-    edit(id, |m, lib| {
-        if !same(lib, m, &shown, index) {
-            return Err(Refusal::Changed);
-        }
-        m.remove(index);
-        Ok(())
-    })
+    apply(id, Op::Remove { index, shown: shown_of(id) }, false)
 }
 
 /// Moves the entry at `from` of the list as shown, to end at `to`.
 pub fn move_entry(id: &str, from: usize, to: usize) -> Result<(), Refusal> {
-    let shown = get(id).map(|p| p.entries).unwrap_or_default();
-    edit(id, |m, lib| {
-        if !same(lib, m, &shown, from) || to >= m.items().len() {
-            return Err(Refusal::Changed);
-        }
-        m.move_item(from, to);
-        Ok(())
-    })
+    apply(id, Op::Move { from, to, shown: shown_of(id) }, false)
 }
 
+/// Renames the list's file, keeping its extension.
 pub fn rename(id: &str, name: &str) -> Result<(), Refusal> {
-    let file = target_name(name, Some(id))?;
-    run(Pending::Rename { id: id.to_string(), name: file })
+    apply(id, Op::Rename(name.to_string()), false)
 }
 
 /// Moves the list's file to the trash.
 pub fn delete(id: &str) -> Result<(), Refusal> {
-    run(Pending::Trash { id: id.to_string() })
+    apply(id, Op::Trash, false)
 }
