@@ -50,13 +50,20 @@ fn EmptyLibrary() {
     Text(string_resource(Res::string::library_empty()), text_align = TextAlign::Center);
 }
 
-/// An empty library: the computer's, with no folder added (a button to add one), or none of its folders has songs.
+/// An empty library: the computer's, with no folder added (a button to add one), or none of its folders has songs
+/// (its folders listed, to add or take out one).
 #[cfg(not(target_os = "android"))]
 #[kompozable]
 fn EmptyLibrary() {
-    if crate::settings::get().folders.is_empty() {
+    let folders = crate::settings::get().folders;
+    if folders.is_empty() {
         crate::ui::folders::AddSoundsButton();
     } else {
         Text(string_resource(Res::string::folders_empty()), text_align = TextAlign::Center);
+        // (the folders, to fix here: the settings are behind this screen)
+        Spacer(modifier = Modifier.height(16.dp()));
+        Column(modifier = Modifier.width_in(max = 560.dp()), content = move || {
+            crate::ui::folders::MyFolders(folders.clone());
+        });
     }
 }

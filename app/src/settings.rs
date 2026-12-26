@@ -5,7 +5,7 @@
 use crate::platform::bridge;
 use kompoz::prelude::*;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,37 +110,63 @@ pub fn get() -> Settings {
 
 /// Changes the settings, kept at once.
 pub fn change(f: impl FnOnce(&mut Settings)) {
-    let mut s = get();
-    f(&mut s);
+    change_if(|s| {
+        f(s);
+        true
+    });
+}
+
+/// One change at a time (the UI's, the folder picker's thread): none read before another one's write.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Changes the settings if `f` says it changed them (kept at once); whether it did.
+fn change_if(f: impl FnOnce(&mut Settings) -> bool) -> bool {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = state().peek();
+    if !f(&mut s) {
+        return false;
+    }
     let dir = bridge().data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    // (written whole or not at all: a crash mid-write never loses the folders)
-    let tmp = dir.join("settings.txt.tmp");
+    // (written whole or not at all: a crash mid-write never loses the folders; the process's own temporary file)
+    let tmp = dir.join(format!("settings.txt.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, s.text()).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join("settings.txt"));
     }
     state().set(s);
+    true
 }
 
 /// Adds a folder whose music the desktop reads (kept at once, the library told); false if it is there already, or
 /// its path can't be kept (not UTF-8, or with a line break).
 pub fn add_folder(path: PathBuf) -> bool {
     let keepable = path.to_str().is_some_and(|p| !p.is_empty() && !p.contains(['\n', '\r']));
-    if !keepable || get().folders.contains(&path) {
+    if !keepable {
         return false;
     }
-    change(|s| s.folders.push(path));
-    crate::platform::library_changed();
-    true
+    let added = change_if(|s| {
+        if s.folders.contains(&path) {
+            return false;
+        }
+        s.folders.push(path);
+        true
+    });
+    if added {
+        crate::platform::library_changed();
+    }
+    added
 }
 
 /// Takes a folder out of the list (its files stay where they are); kept at once, the library told.
 pub fn remove_folder(path: &Path) {
-    if !get().folders.iter().any(|f| f == path) {
-        return;
+    let removed = change_if(|s| {
+        let before = s.folders.len();
+        s.folders.retain(|f| f != path);
+        s.folders.len() != before
+    });
+    if removed {
+        crate::platform::library_changed();
     }
-    change(|s| s.folders.retain(|f| f != path));
-    crate::platform::library_changed();
 }
 
 /// The system's colours, dark or light: the desktop's own first (Android 12's, KDE's accent), else the wallpaper's

@@ -185,12 +185,21 @@ fn settings_lists_folders_with_remove() {
         assert_eq!(settings::get().folders, vec![here.clone()]);
         rule.on_node_with_text(&gone_text).assert_does_not_exist();
         rule.on_node_with_text(&text(Res::string::folder_missing())).assert_does_not_exist();
-        // "+" adds what the picker gives (the dialog itself replaced here).
-        let picked = dir.join("picked");
-        let p = picked.clone();
-        tini::ui::folders::set_picker(move || Some(p.clone()));
+        // "+" adds what the picker gives (the dialog itself replaced here), the portal's address read as a path.
+        let picked = dir.join("Müzik dir");
+        let uri = format!("file://{}/M%C3%BCzik%20dir", dir.display());
+        tini::ui::folders::set_picker(move || Some(uri.clone()));
         rule.on_node_with_content_description(&text(Res::string::add_folder())).perform_click();
         wait(&rule, "the picked folder added", || settings::get().folders.len() == 2);
         assert_eq!(settings::get().folders, vec![here, picked]);
     });
+}
+
+#[test]
+fn picked_addresses_are_read_as_paths() {
+    use tini::ui::folders::picked_folder;
+    assert_eq!(picked_folder("file:///home/u/M%C3%BCzik"), PathBuf::from("/home/u/Müzik"));
+    assert_eq!(picked_folder("file:///home/u/a%20b"), PathBuf::from("/home/u/a b"));
+    // (zenity's and kdialog's: plain paths, as they are)
+    assert_eq!(picked_folder("/home/u/Müzik 50%"), PathBuf::from("/home/u/Müzik 50%"));
 }

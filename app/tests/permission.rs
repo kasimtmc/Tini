@@ -134,7 +134,7 @@ fn no_folders_shows_add_sounds() {
         tini::settings::change(|s| s.folders.clear());
         let picked = std::env::temp_dir().join(format!("tini-permission-picked-{}", std::process::id()));
         let p = picked.clone();
-        tini::ui::folders::set_picker(move || Some(p.clone()));
+        tini::ui::folders::set_picker(move || Some(p.display().to_string()));
         let rule = KompozTestRule::new(tini::App);
         let add = text(Res::string::add_sounds());
         wait_for_text(&rule, &add);
@@ -160,7 +160,13 @@ fn folders_without_tracks_say_so() {
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, &text(Res::string::folders_empty()));
         rule.on_node_with_text(&text(Res::string::add_sounds())).assert_does_not_exist();
-        tini::settings::change(|s| s.folders.clear());
+        // The folders listed there to fix: the missing one says so, its "×" takes it out, the button comes back.
+        rule.on_node_with_text("/nowhere/music").assert_exists();
+        rule.on_node_with_text(&text(Res::string::folder_missing())).assert_exists();
+        rule.on_node_with_content_description(&text(Res::string::add_folder())).assert_exists();
+        rule.on_node_with_content_description(&text(Res::string::remove_folder())).perform_click();
+        wait_for_text(&rule, &text(Res::string::add_sounds()));
+        assert!(tini::settings::get().folders.is_empty());
     });
 }
 

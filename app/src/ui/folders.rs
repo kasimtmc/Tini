@@ -13,7 +13,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-type Picker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// A picker: what the dialog gave (a path, or the portal's `file://` address), none if closed without a choice.
+type Picker = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// A test's picker in place of the system's dialog ([`set_picker`]).
 static PICKER: RwLock<Option<Picker>> = RwLock::new(None);
@@ -23,8 +24,30 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Makes `f` the picker (a test's: the system's dialog isn't shown), called off the UI thread.
 #[doc(hidden)]
-pub fn set_picker(f: impl Fn() -> Option<PathBuf> + Send + Sync + 'static) {
+pub fn set_picker(f: impl Fn() -> Option<String> + Send + Sync + 'static) {
     *PICKER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+}
+
+/// The folder a picker gave: the portal's `file:///home/u/M%C3%BCzik` as `/home/u/Müzik`; zenity's and kdialog's
+/// plain paths as they are.
+#[cfg(not(target_os = "android"))]
+pub fn picked_folder(picked: &str) -> PathBuf {
+    PathBuf::from(kompoz::filekit::PlatformFile::new(picked).path())
+}
+
+/// The folder a picker gave (Android's pickers are the system's: no folders picked there).
+#[cfg(target_os = "android")]
+pub fn picked_folder(picked: &str) -> PathBuf {
+    PathBuf::from(picked)
+}
+
+/// Lets the next picker open once this one is done, even if it panicked.
+struct Closed;
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Opens the folder picker (on no window); the folder chosen is added to the settings.
@@ -42,10 +65,10 @@ fn pick_folder_over(parent: String) {
     let picker = PICKER.read().unwrap_or_else(|e| e.into_inner()).clone();
     let picker = picker.unwrap_or_else(|| system_picker(parent));
     let spawned = std::thread::Builder::new().name("tini-folder-picker".into()).spawn(move || {
-        if let Some(folder) = picker() {
-            settings::add_folder(folder);
+        let _closed = Closed;
+        if let Some(picked) = picker() {
+            settings::add_folder(picked_folder(&picked));
         }
-        OPEN.store(false, Ordering::SeqCst);
     });
     if spawned.is_err() {
         bridge().log("folders: no thread for the folder picker");
@@ -70,7 +93,7 @@ fn system_picker(parent: String) -> Picker {
         if result.error.is_some() {
             bridge().log("folders: the folder picker couldn't be shown");
         }
-        result.files.into_iter().next().map(PathBuf::from)
+        result.files.into_iter().next()
     })
 }
 
