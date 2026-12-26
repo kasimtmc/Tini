@@ -23,7 +23,7 @@ pub enum Tab {
     Albums,
     Tracks,
     Folders,
-    /// Another device's music (Konrul): not in this version, shown disabled.
+    /// The devices Konrul has paired.
     Devices,
 }
 
@@ -45,10 +45,6 @@ impl Tab {
         }
     }
 
-    /// Whether it can be picked (Devices can't yet: a tap says it is coming).
-    pub fn enabled(self) -> bool {
-        self != Tab::Devices
-    }
 }
 
 #[kompozable]
@@ -70,6 +66,8 @@ pub enum Screen {
     Artist(Option<String>),
     Album(i64),
     Folder(String),
+    /// A paired device's page (by its Konrul id).
+    Device(String),
     Search,
     Settings,
     NowPlaying,
@@ -119,13 +117,9 @@ pub fn tab() -> Tab {
     tab_state().get()
 }
 
-/// Picks a tab (Devices: only says it is coming).
+/// Picks a tab.
 pub fn set_tab(t: Tab) {
-    if t.enabled() {
-        tab_state().set(t);
-    } else {
-        notify(Message::DevicesComing);
-    }
+    tab_state().set(t);
 }
 
 // ---- messages ----
@@ -137,7 +131,6 @@ pub enum Message {
     NotSupported(Option<&'static str>),
     /// A track that failed was skipped.
     Skipped(String),
-    DevicesComing,
 }
 
 /// The message to show, numbered (the same message twice shows twice); none once it has shown.
@@ -177,7 +170,6 @@ fn message_text(m: Message) -> String {
     match m {
         Message::NotSupported(label) => crate::ui::lists::not_supported_text(label),
         Message::Skipped(title) => string_resource_formatted(Res::string::skipped_unplayable(), &[&title]),
-        Message::DevicesComing => string_resource(Res::string::devices_coming()),
     }
 }
 
@@ -232,6 +224,10 @@ pub fn Shell() {
         pop();
     });
     NoticeDrain();
+    // (Konrul's devices kept fresh while they or a device's page show)
+    if matches!(top, Screen::Device(_)) || (top == Screen::Tabs && tab() == Tab::Devices) {
+        crate::ui::devices::KonrulWatcher();
+    }
     let wide = window_width_dp() >= WIDE_FROM_DP;
     // (the lists' places, kept while a page is over them)
     let places = Places {
@@ -250,6 +246,7 @@ pub fn Shell() {
             s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => {
                 key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), wide))
             }
+            Screen::Device(id) => crate::ui::devices::DevicePage(id),
             Screen::Search => crate::ui::search::SearchScreen(),
             Screen::Settings => crate::ui::settings::SettingsScreen(),
             Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
@@ -295,7 +292,7 @@ fn Home(wide: bool, places: Places, queued: bool) {
                 Tab::Albums => AlbumGrid(places.albums.clone(), wide, bottom),
                 Tab::Tracks => TrackList(places.tracks.clone(), bottom),
                 Tab::Folders => FolderList(places.folders.clone(), bottom),
-                Tab::Devices => {}
+                Tab::Devices => crate::ui::devices::DevicesTab(bottom),
             });
             TopActions(Modifier.align(Alignment::TopEnd));
             Column(
@@ -349,13 +346,7 @@ fn TabPill(now: Tab) {
         content = move || {
             for each in TABS {
                 let on = now == each;
-                let alpha = if on {
-                    1.0
-                } else if each.enabled() {
-                    0.6
-                } else {
-                    0.3
-                };
+                let alpha = if on { 1.0 } else { 0.6 };
                 IconButton(
                     on_click = move || set_tab(each),
                     content = move || {

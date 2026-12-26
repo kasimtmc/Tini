@@ -52,7 +52,7 @@ pub fn set_konrul_state(s: KonrulState) {
 }
 
 /// Asks Konrul for the devices once the platform is there, and says how many came (a count only: no names). In the
-/// app's root; the devices tab's own reads come with it later.
+/// app's root, once; the Devices tab and a device's page keep it fresh after (`KonrulWatcher`).
 #[kompozable]
 pub fn KonrulLoader() {
     let ready = crate::library::status().checked;

@@ -277,8 +277,9 @@ fn snackbar_shows_once() {
         setup();
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, "Ayla");
-        let coming = text(Res::string::devices_coming());
-        open_tab(&rule, Res::string::tab_devices());
+        // (a message from the player's side: a track skipped)
+        let coming = text(Res::string::skipped_unplayable()).replace("%1$s", "Song 9");
+        tini::ui::shell::notify(tini::ui::shell::Message::Skipped("Song 9".into()));
         wait_for_text(&rule, &coming);
         // Gone in its time...
         rule.advance_time_by(10_000);

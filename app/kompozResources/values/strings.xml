@@ -10,7 +10,12 @@
     <string name="tab_tracks">Tracks</string>
     <string name="tab_folders">Folders</string>
     <string name="tab_devices">Devices</string>
-    <string name="devices_coming">Playing music from your other devices is coming soon.</string>
+    <string name="konrul_missing">Tını uses Konrul to reach your other devices. Install Konrul to see them here.</string>
+    <string name="konrul_no_devices">No paired devices. Pair a device in Konrul first.</string>
+    <string name="konrul_not_allowed">Konrul hasn't allowed Tını.</string>
+    <string name="konrul_not_ready">Konrul isn't ready yet.</string>
+    <string name="device_online">Online</string>
+    <string name="device_offline">Offline</string>
     <string name="search">Search</string>
     <string name="settings">Settings</string>
     <string name="back">Back</string>

@@ -202,6 +202,9 @@ object TiniBridge {
                 return back?.getString("response")?.toByteArray() ?: ByteArray(0)
             } catch (e: IllegalArgumentException) {
                 // (no such provider: the next authority)
+            } catch (e: SecurityException) {
+                // (Konrul is there, and hasn't granted AIRLINK_API: not the same as Konrul missing)
+                return """{"id":null,"error":{"code":"not_allowed"}}""".toByteArray()
             } catch (e: Exception) {
                 return ByteArray(0)
             }

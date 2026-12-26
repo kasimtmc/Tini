@@ -1,6 +1,7 @@
 //! Tını's screens.
 
 pub mod detail;
+pub mod devices;
 pub mod lists;
 pub mod mini_player;
 pub mod now_playing;
