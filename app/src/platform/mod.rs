@@ -121,7 +121,7 @@ pub trait Bridge: Send + Sync {
         Written::Failed
     }
     /// Shows the system's photo picker; the answer comes as `crate::playlists::picked` (JPEG bytes scaled by the
-    /// platform, `None` if cancelled).
+    /// platform; a cancel and a picture it couldn't read told apart: `crate::playlists::Picked`).
     fn pick_image(&self) {}
     /// Shows the system's dialog for the user's consent to change (or `trash`) another app's file; the answer
     /// comes as `crate::playlists::consented`.

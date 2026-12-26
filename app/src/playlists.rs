@@ -555,12 +555,28 @@ pub fn choose_cover(id: &str) {
     bridge().pick_image();
 }
 
-/// The picker's answer: the JPEG saved as Tını's picture of the list and linked from its file (`None`: cancelled).
-pub fn picked(jpeg: Option<Vec<u8>>) {
+/// The photo picker's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// The user went back without a picture.
+    Cancelled,
+    /// A picture the platform couldn't read (a format it can't decode, a broken file) or a picker that didn't open.
+    Failed,
+    /// The picture, scaled, as a JPEG.
+    Jpeg(Vec<u8>),
+}
+
+/// The picker's answer: the JPEG saved as Tını's picture of the list and linked from its file; a picture that
+/// couldn't be read is told, a cancel isn't.
+pub fn picked(answer: Picked) {
     let Some(id) = lock(choosing()).take() else {
         return;
     };
-    let Some(jpeg) = jpeg else { return };
+    let jpeg = match answer {
+        Picked::Cancelled => return,
+        Picked::Failed => return tell(Refusal::Failed),
+        Picked::Jpeg(jpeg) => jpeg,
+    };
     let Some(file) = file_of(&id) else { return };
     // (nothing is saved for an edit that can't be made now)
     if lock(pending()).is_some() {

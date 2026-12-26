@@ -5,7 +5,7 @@ use kompoz::test::on_the_ui_thread;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tini::platform::{Bridge, Permission, PlaylistFile, Written, install_bridge};
-use tini::playlists::{self, Refusal};
+use tini::playlists::{self, Picked, Refusal};
 use tini_library::{Library, Track};
 
 #[derive(Default)]
@@ -454,7 +454,7 @@ fn picked_picture_is_saved_and_linked() {
         setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
         playlists::choose_cover(&id("Yol.m3u8"));
         assert_eq!(files().lock().unwrap().picks, 1);
-        playlists::picked(Some(b"jpegbytes".to_vec()));
+        playlists::picked(Picked::Jpeg(b"jpegbytes".to_vec()));
         let f = files().lock().unwrap();
         assert_eq!(f.pictures, vec![("Pictures/Tını/Listeler/Yol.jpg".to_string(), b"jpegbytes".to_vec())]);
         drop(f);
@@ -554,7 +554,22 @@ fn picked_none_changes_nothing() {
     on_the_ui_thread(|| {
         setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
         playlists::choose_cover(&id("Yol.m3u8"));
-        playlists::picked(None);
+        let told = tini::ui::shell::messages_told();
+        playlists::picked(Picked::Cancelled);
+        assert_eq!(tini::ui::shell::messages_told(), told, "a cancel says nothing");
+        let f = files().lock().unwrap();
+        assert!(f.saved_pictures.is_empty() && f.writes.is_empty());
+    });
+}
+
+#[test]
+fn an_unreadable_pick_is_told() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        playlists::choose_cover(&id("Yol.m3u8"));
+        let told = tini::ui::shell::messages_told();
+        playlists::picked(Picked::Failed);
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
         let f = files().lock().unwrap();
         assert!(f.saved_pictures.is_empty() && f.writes.is_empty());
     });
@@ -566,7 +581,7 @@ fn refused_consent_takes_the_chosen_picture_back() {
         setup(vec![("Rf.m3u8", false, b"#EXTM3U\n../A/1.flac\n")]);
         files().lock().unwrap().locked.push(id("Rf.m3u8"));
         playlists::choose_cover(&id("Rf.m3u8"));
-        playlists::picked(Some(b"jpg".to_vec()));
+        playlists::picked(Picked::Jpeg(b"jpg".to_vec()));
         assert_eq!(files().lock().unwrap().saved_pictures.len(), 1);
         playlists::consented(false);
         let f = files().lock().unwrap();
@@ -585,7 +600,7 @@ fn nothing_is_saved_while_another_consent_waits() {
         files().lock().unwrap().locked.push(id("PA.m3u8"));
         assert_eq!(playlists::add(&id("PA.m3u8"), &[1]), Err(Refusal::Pending));
         playlists::choose_cover(&id("PB.m3u8"));
-        playlists::picked(Some(b"jpg".to_vec()));
+        playlists::picked(Picked::Jpeg(b"jpg".to_vec()));
         let f = files().lock().unwrap();
         assert!(f.saved_pictures.is_empty() && f.pictures.is_empty());
         drop(f);
@@ -650,7 +665,7 @@ fn edits_do_not_read_the_pictures_again() {
         assert!(matches!(cover_of("Ev.m3u8"), playlists::Cover::Picture(_)));
         // (a picture Tını changes itself is read again)
         playlists::choose_cover(&id("Yol.m3u8"));
-        playlists::picked(Some(b"new".to_vec()));
+        playlists::picked(Picked::Jpeg(b"new".to_vec()));
         let playlists::Cover::Picture(p) = cover_of("Yol.m3u8") else { panic!("not a picture") };
         assert_eq!(std::fs::read(p).unwrap(), b"new");
     });

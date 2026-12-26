@@ -559,18 +559,18 @@ object TiniBridge {
             try {
                 @Suppress("DEPRECATION") activity.startActivityForResult(intent, PICK_IMAGE_REQUEST)
             } catch (e: Exception) {
-                nativePicked(ByteArray(0))
+                nativePicked(ByteArray(0), true)
             }
         }
     }
 
     /**
      * The picked picture decoded, scaled so its longest side is at most 1024 px, as a JPEG (quality 90) to
-     * `nativePicked` on the main thread; empty for a cancel or a picture that can't be read.
+     * `nativePicked` on the main thread; empty for a cancel, empty and failed for a picture that can't be read.
      */
     private fun picked(uri: Uri?) {
         if (uri == null) {
-            nativePicked(ByteArray(0))
+            nativePicked(ByteArray(0), false)
             return
         }
         val resolver = activity.contentResolver
@@ -601,7 +601,7 @@ object TiniBridge {
             } catch (e: OutOfMemoryError) {
                 ByteArray(0)
             }
-            main.post { nativePicked(jpeg) }
+            main.post { nativePicked(jpeg, jpeg.isEmpty()) }
         }.start()
     }
 
@@ -646,5 +646,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeLibraryChanged()
     @JvmStatic private external fun nativeSent(transferId: ByteArray, error: ByteArray)
     @JvmStatic private external fun nativeConsent(granted: Boolean)
-    @JvmStatic private external fun nativePicked(jpeg: ByteArray)
+    @JvmStatic private external fun nativePicked(jpeg: ByteArray, failed: Boolean)
 }
