@@ -56,17 +56,23 @@ fn PlaylistRow(p: Playlist) {
         content = move || {
             let cover = cover.clone();
             RowBody(name.clone(), subtitle.clone(), move || {
-                PlaylistCover(cover.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp())
+                PlaylistCover(cover.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp(), None)
             });
         },
     );
 }
 
 /// A list's picture: the one it was given, a 2×2 collage of its first four albums' covers (one album's alone when
-/// there are fewer than four), or the list icon when no track of it is found.
+/// there are fewer than four), or the list icon when no track of it is found. `px`: the size an album's cover is
+/// asked in, the cells' too (a cell is shown smaller than the whole, so it is never upscaled, and it shares the
+/// album page's cached cover). `name`: what TalkBack reads for it (`None` where the row's text names the list).
 #[kompozable]
-pub fn PlaylistCover(cover: PlaylistCoverKind, px: u32, modifier: Modifier, corner: Dp) {
+pub fn PlaylistCover(cover: PlaylistCoverKind, px: u32, modifier: Modifier, corner: Dp, name: Option<String>) {
     let colors = MaterialTheme::color_scheme();
+    let modifier = match name {
+        Some(name) => modifier.semantics(move |c| c.set_content_description(name.clone())),
+        None => modifier,
+    };
     match cover {
         PlaylistCoverKind::Picture(path) => Box(
             modifier = modifier.clip(RoundedCornerShape(corner)).background(colors.surface_container_high),
@@ -84,9 +90,9 @@ pub fn PlaylistCover(cover: PlaylistCoverKind, px: u32, modifier: Modifier, corn
             content = move || {
                 for pair in albums.chunks(2) {
                     let pair = pair.to_vec();
-                    Row(modifier = Modifier.weight(1.0), content = move || {
+                    Row(modifier = Modifier.weight(1.0).fill_max_width(), content = move || {
                         for (album, uri) in pair.clone() {
-                            Cover(album, uri, (px / 2).max(1), Modifier.weight(1.0).fill_max_height().test_tag("playlist_cover_cell"), 0.dp());
+                            Cover(album, uri, px, Modifier.weight(1.0).fill_max_height().test_tag("playlist_cover_cell"), 0.dp());
                         }
                     });
                 }
@@ -321,10 +327,10 @@ pub fn PlaylistPage(id: String) {
                     Column(content = {
                         let (l, i2) = (l.clone(), i2.clone());
                         move || {
-                            let cover = l.cover.clone();
+                            let (cover, name) = (l.cover.clone(), l.name.clone());
                             let art: Rc<dyn Fn()> = Rc::new(move || {
                                 let side = if wide { 260.dp() } else { 220.dp() };
-                                PlaylistCover(cover.clone(), BIG_COVER_PX, Modifier.size(side), 16.dp());
+                                PlaylistCover(cover.clone(), BIG_COVER_PX, Modifier.size(side), 16.dp(), Some(name.clone()));
                             });
                             DetailHeaderArt(l.name.clone(), track_count(l.entries.len()), Some(art), i2.clone(), None);
                             if !l.editable {

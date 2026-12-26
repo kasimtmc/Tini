@@ -29,6 +29,8 @@ struct Files {
     /// The pictures (path, bytes) and how many times the platform's picker was asked for.
     pictures: Vec<(String, Vec<u8>)>,
     picks: u32,
+    /// The sizes album covers were asked in.
+    cover_sizes: Vec<u32>,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -51,7 +53,8 @@ impl Bridge for FakeBridge {
     }
     fn request_permission(&self) {}
     fn open_app_settings(&self) {}
-    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+    fn cover(&self, _: i64, _: &str, size: u32, _: &Path) -> bool {
+        files().lock().unwrap().cover_sizes.push(size);
         false
     }
     fn cache_dir(&self) -> PathBuf {
@@ -173,6 +176,7 @@ fn setup(lists: Vec<(&str, bool, &[u8])>) -> Fake {
         trashed: Vec::new(),
         pictures: Vec::new(),
         picks: 0,
+        cover_sizes: Vec::new(),
         files: lists
             .into_iter()
             .map(|(name, own, bytes)| {
@@ -644,6 +648,29 @@ fn tab_row_shows_a_collage() {
         wait_for(&rule, "4 covers", || {
             named_args!(rule.on_all_nodes_with_tag("playlist_cover_cell", use_unmerged_tree = true)).len() == 4
         });
+    });
+}
+
+#[test]
+fn page_collage_asks_album_page_sizes_and_is_named() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../C/10.flac\n../C/11.flac\n../C/12.flac\n../C/13.flac\n")]);
+        four_albums();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        wait_for(&rule, "4 covers", || {
+            named_args!(rule.on_all_nodes_with_tag("playlist_cover_cell", use_unmerged_tree = true)).len() == 4
+        });
+        // (the cells ask the album page's size, which they show without upscaling, as the lines ask the rows'; no
+        // size of their own)
+        let big = |s: &Vec<u32>| s.iter().filter(|&&x| x == tini::ui::lists::BIG_COVER_PX).count();
+        wait_for(&rule, "the cells' covers asked", || big(&files().lock().unwrap().cover_sizes) >= 4);
+        let sizes = files().lock().unwrap().cover_sizes.clone();
+        assert!(sizes.iter().all(|&s| s == tini::ui::lists::BIG_COVER_PX || s == tini::ui::lists::ROW_COVER_PX), "{sizes:?}");
+        // (TalkBack names the header's picture by the list)
+        named_args!(rule.on_node(has_content_description("Yol", false, false), use_unmerged_tree = true)).assert_exists();
     });
 }
 
