@@ -10,16 +10,10 @@ use crate::ui::shell::{BackBar, drain_notices};
 use kompoz::prelude::*;
 use std::rc::Rc;
 
-/// The rows' keys: a track's id, and which of its places in the queue (a track queued twice is two rows).
-pub fn row_keys(ids: &[i64]) -> Vec<String> {
-    let mut seen = std::collections::HashMap::<i64, u32>::new();
-    ids.iter()
-        .map(|id| {
-            let n = seen.entry(*id).or_default();
-            *n += 1;
-            format!("{id}#{n}")
-        })
-        .collect()
+/// Row `i`'s key: its queue entry's (kept while the queue changes around it; two copies of a track are two).
+fn row_key(keys: &[u64], i: usize) -> LazyKey {
+    // (the keys follow the queue; the index only if they ever didn't)
+    LazyKey::from(keys.get(i).map_or(-(i as i64) - 1, |k| *k as i64))
 }
 
 #[kompozable]
@@ -27,7 +21,7 @@ pub fn QueueScreen() {
     let p = player();
     let ids = Rc::new(p.queue_ids());
     let current = p.current_index();
-    let keys = Rc::new(row_keys(&ids));
+    let keys = Rc::new(p.queue_keys());
     let list = remember_lazy_list_state();
     let reorder = remember_reorderable_lazy_list_state(
         list.clone(),
@@ -47,13 +41,12 @@ pub fn QueueScreen() {
                 let (k, rows, keys, reorder) = (keys.clone(), ids.clone(), keys.clone(), reorder.clone());
                 this.items(
                     ids.len() as i32,
-                    key = Some(Rc::new(move |i: i32| LazyKey::from(k[i as usize].clone()))),
+                    key = Some(Rc::new(move |i: i32| row_key(&k, i as usize))),
                     item_content = move |i: i32| {
                         let i = i as usize;
-                        let key = keys[i].clone();
                         let id = rows[i];
                         let reorder = reorder.clone();
-                        ReorderableItem(reorder, LazyKey::from(key), content = move |dragging: bool| {
+                        ReorderableItem(reorder, row_key(&keys, i), content = move |dragging: bool| {
                             QueueRow(i, id, current == Some(i), dragging);
                         });
                     },

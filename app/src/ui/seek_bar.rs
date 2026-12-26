@@ -24,6 +24,12 @@ pub fn format_time(ms: u64) -> String {
 /// recomposes the composable it is called in: call it in a small one.
 #[kompozable]
 pub fn live_position() -> u64 {
+    position_state().get()
+}
+
+/// [`live_position`]'s state (a seek sets it at once, before the next read).
+#[kompozable]
+fn position_state() -> MutableState<u64> {
     let p = player();
     let playing = p.is_playing();
     let revision = p.revision();
@@ -38,7 +44,7 @@ pub fn live_position() -> u64 {
             delay_ms(POSITION_MS).await;
         }
     });
-    shown.get()
+    shown
 }
 
 /// How far `position` is into `duration`, 0 to 1.
@@ -58,7 +64,8 @@ pub fn tabular(style: TextStyle) -> TextStyle {
 #[kompozable]
 pub fn SeekBar(modifier: Modifier) {
     let duration = player().duration_ms();
-    let position = live_position();
+    let shown = position_state();
+    let position = shown.get();
     // (where the finger has the thumb, while dragging)
     let drag = remember(|| mutable_state_of(None::<f32>));
     let value = drag.get().unwrap_or_else(|| fraction(position, duration));
@@ -67,7 +74,7 @@ pub fn SeekBar(modifier: Modifier) {
         None => position,
     };
     let colors = MaterialTheme::color_scheme();
-    let (moving, letting_go) = (drag.clone(), drag.clone());
+    let (moving, letting_go, sought) = (drag.clone(), drag.clone(), shown.clone());
     Column(modifier = modifier, content = move || {
         let state = remember(|| SliderState::new(value, 0, 0.0..=1.0));
         state.set_value(value);
@@ -94,7 +101,7 @@ pub fn SeekBar(modifier: Modifier) {
                 ));
             });
         });
-        let (moving, letting_go) = (moving.clone(), letting_go.clone());
+        let (moving, letting_go, sought) = (moving.clone(), letting_go.clone(), sought.clone());
         StateSlider(
             state = state,
             on_value_change = move |v: f32| moving.set(Some(v)),
@@ -102,7 +109,10 @@ pub fn SeekBar(modifier: Modifier) {
             on_value_change_finished = Some(Rc::new(move || {
                 if let Some(f) = letting_go.peek() {
                     let p = player();
-                    p.seek((f as f64 * p.duration_ms() as f64) as u64);
+                    let ms = (f as f64 * p.duration_ms() as f64) as u64;
+                    p.seek(ms);
+                    // (the thumb stays where it was let go, not back at the old position until the next read)
+                    sought.set(ms);
                 }
                 letting_go.set(None);
             }) as Rc<dyn Fn()>),

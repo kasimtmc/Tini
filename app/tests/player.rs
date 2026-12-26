@@ -406,3 +406,24 @@ fn run_clears_after_two_seconds_of_play() {
     ticks(&p, 2);
     assert_eq!(p.take_notice(), None);
 }
+
+#[test]
+fn queue_entries_keep_their_keys() {
+    let (p, _, _, _) = player_with("keys", vec![flac(1), flac(2), flac(3)]);
+    p.play_list(vec![1, 2, 3], 0);
+    p.add(&[3]);
+    let k = p.queue_keys();
+    assert_eq!(k.len(), 4);
+    assert_eq!(k.iter().collect::<HashSet<_>>().len(), 4);
+    // The first copy of track 3 removed: the second keeps its own key.
+    p.remove(2);
+    assert_eq!(p.queue_ids(), vec![1, 2, 3]);
+    assert_eq!(p.queue_keys(), vec![k[0], k[1], k[3]]);
+    // Moved: the key goes with its entry.
+    p.move_item(2, 0);
+    assert_eq!(p.queue_keys(), vec![k[3], k[0], k[1]]);
+    // Shuffled and back: each entry keeps its key.
+    p.set_shuffle(true);
+    p.set_shuffle(false);
+    assert_eq!(p.queue_keys(), vec![k[3], k[0], k[1]]);
+}

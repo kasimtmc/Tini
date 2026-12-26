@@ -21,7 +21,7 @@ use kompoz::audio_player::{AudioPlayer, AudioPlayerState};
 use kompoz::media_engine::{AudioMode, CacheConfig};
 use kompoz::prelude::*;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -103,6 +103,35 @@ struct Inner {
     notices: VecDeque<Notice>,
     /// `unplayable.txt`, read on first use.
     unplayable: Option<HashSet<i64>>,
+    /// Each queue entry's key, in the queue's order: the same entry keeps it as the queue changes (a track queued
+    /// twice is two entries), so the UI's rows keep theirs.
+    entries: Vec<u64>,
+    /// The last key given.
+    last_entry: u64,
+}
+
+impl Inner {
+    /// The entries' keys again after the queue's order changed from `old`: a track still there keeps a key it had
+    /// (its first ones first), a new one gets a new key.
+    fn rekey(&mut self, old: &[i64]) {
+        let mut free: HashMap<i64, VecDeque<u64>> = HashMap::new();
+        for (id, key) in old.iter().zip(&self.entries) {
+            free.entry(*id).or_default().push_back(*key);
+        }
+        let mut last = self.last_entry;
+        self.entries = self
+            .queue
+            .items()
+            .iter()
+            .map(|id| {
+                free.get_mut(id).and_then(VecDeque::pop_front).unwrap_or_else(|| {
+                    last += 1;
+                    last
+                })
+            })
+            .collect();
+        self.last_entry = last;
+    }
 }
 
 /// A seed for the shuffle, fresh each time it is turned on.
@@ -217,6 +246,7 @@ impl Player {
         let at = ids[..start.min(ids.len())].iter().filter(|id| ok(id)).count().min(kept.len() - 1);
         let id = {
             let mut i = self.inner.borrow_mut();
+            let old = i.queue.items().to_vec();
             let shuffled = i.queue.shuffle();
             if shuffled {
                 i.queue.set_shuffle(false, 0);
@@ -225,6 +255,7 @@ impl Player {
             if shuffled {
                 i.queue.set_shuffle(true, fresh_seed());
             }
+            i.rekey(&old);
             i.run.clear();
             i.queue.current_id()
         };
@@ -251,11 +282,13 @@ impl Player {
         }
         let start = {
             let mut i = self.inner.borrow_mut();
+            let old = i.queue.items().to_vec();
             if next {
                 i.queue.play_next(&ids);
             } else {
                 i.queue.add(&ids);
             }
+            i.rekey(&old);
             if i.queue.current().is_none() {
                 let at = if next { 0 } else { i.queue.items().len() - ids.len() };
                 i.queue.jump(at)
@@ -365,7 +398,16 @@ impl Player {
     }
 
     pub fn move_item(&self, from: usize, to: usize) {
-        self.inner.borrow_mut().queue.move_item(from, to);
+        {
+            let mut i = self.inner.borrow_mut();
+            let len = i.queue.items().len();
+            i.queue.move_item(from, to);
+            // (the entry moves with its track)
+            if from < len && to < len && i.entries.len() == len {
+                let key = i.entries.remove(from);
+                i.entries.insert(to, key);
+            }
+        }
         self.save();
         self.bump();
     }
@@ -374,7 +416,12 @@ impl Player {
     pub fn remove(&self, index: usize) {
         let play = {
             let mut i = self.inner.borrow_mut();
+            let len = i.queue.items().len();
             i.queue.remove(index);
+            // (that entry's key goes, not another copy's of the same track)
+            if index < len && i.entries.len() == len {
+                i.entries.remove(index);
+            }
             i.want_playing
         };
         self.follow_current(play);
@@ -383,7 +430,12 @@ impl Player {
     }
 
     pub fn set_shuffle(&self, on: bool) {
-        self.inner.borrow_mut().queue.set_shuffle(on, fresh_seed());
+        {
+            let mut i = self.inner.borrow_mut();
+            let old = i.queue.items().to_vec();
+            i.queue.set_shuffle(on, fresh_seed());
+            i.rekey(&old);
+        }
         self.save();
         self.bump();
     }
@@ -413,6 +465,13 @@ impl Player {
     pub fn queue_ids(&self) -> Vec<i64> {
         self.revision.get();
         self.inner.borrow().queue.items().to_vec()
+    }
+
+    /// Each queue entry's key, in the queue's order ([`queue_ids`](Player::queue_ids)'s): kept by an entry while
+    /// the queue changes around it, two copies of a track told apart.
+    pub fn queue_keys(&self) -> Vec<u64> {
+        self.revision.get();
+        self.inner.borrow().entries.clone()
     }
 
     pub fn current_index(&self) -> Option<usize> {
@@ -486,7 +545,9 @@ impl Player {
         let (play, restored_seek) = {
             let mut i = self.inner.borrow_mut();
             let before = i.queue.current_id();
+            let old = i.queue.items().to_vec();
             i.queue.retain(|id| lib.get(id).is_some());
+            i.rekey(&old);
             i.lib = lib;
             // (the same current track never opened: a queue restored before the library came, opened paused)
             let restored = before.is_some() && before == i.queue.current_id() && i.loaded.is_none();
@@ -518,6 +579,7 @@ impl Player {
         let id = {
             let mut i = self.inner.borrow_mut();
             i.queue = queue;
+            i.rekey(&[]);
             i.want_playing = false;
             i.loaded = None;
             i.run.clear();

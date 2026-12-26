@@ -146,6 +146,8 @@ fn setup(queued: bool) -> Fake {
         p.play_list(vec![1, 2, 3], 0);
     }
     install_player(p);
+    // (the queue as the test set it: not the saved one restored on the binary's first read of the library)
+    tini::library::skip_restore();
     while tini::ui::shell::pop() {}
     tini::ui::shell::set_tab(tini::ui::shell::Tab::Artists);
     fake
@@ -324,10 +326,6 @@ fn elapsed_time_follows_playback() {
     on_the_ui_thread(|| {
         let fake = setup(true);
         let rule = app_at(Screen::NowPlaying);
-        // (the app's first read of the library restored the kept queue, paused)
-        if !player().is_playing() {
-            player().toggle();
-        }
         wait_for_text(&rule, "0:00");
         // The position moves without any change of the player: read again within half a second.
         fake.0.borrow_mut().position = 42_000;
@@ -362,5 +360,22 @@ fn queue_handle_drag_moves_row() {
         // The current track moved with its row.
         assert_eq!(player().current().map(|t| t.id), Some(1));
         assert_eq!(player().current_index(), Some(2));
+    });
+}
+
+#[test]
+fn swiping_one_copy_keeps_the_other() {
+    on_the_ui_thread(|| {
+        setup(true);
+        // Track 3 twice: two rows.
+        player().add(&[3]);
+        let rule = app_at(Screen::Queue);
+        wait_for(&rule, "two copies", || rule.on_all_nodes_with_tag("queue_3").len() == 2);
+        rule.on_all_nodes_with_tag("queue_3").get(0).perform_touch_input(|s| s.swipe_left());
+        wait_for(&rule, "one copy gone", || player().queue_ids() == vec![1, 2, 3]);
+        rule.wait_for_idle();
+        // The other copy shows where it belongs, not swiped off with the first.
+        let left = rule.on_node_with_tag("queue_3").assert_is_displayed().get_bounds_in_root().left;
+        assert!(left.abs() < 1.0, "{left}");
     });
 }

@@ -125,6 +125,13 @@ pub fn LibraryLoader() {
     });
 }
 
+/// Takes the player's queue as restored already (a test's: its own queue stays as it set it, whichever test reads the
+/// library first). On the thread that composes.
+#[doc(hidden)]
+pub fn skip_restore() {
+    RESTORED.with(|r| r.set(true));
+}
+
 /// Keeps the player's queue (the app leaving the front). Not before the saved one was restored: an empty queue
 /// would overwrite it.
 pub fn save_queue() {
