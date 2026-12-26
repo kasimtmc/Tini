@@ -87,7 +87,7 @@ impl M3u {
     /// Adds an entry at the end, with an `#EXTINF:<secs>,<label>` line when `info` is given.
     pub fn push(&mut self, path: String, info: Option<(u64, String)>) {
         let before = info
-            .map(|(secs, label)| format!("#EXTINF:{secs},{label}"))
+            .map(|(secs, label)| format!("#EXTINF:{secs},{}", one_line(&label)))
             .into_iter()
             .collect();
         self.items.push(M3uItem { before, path });
@@ -126,6 +126,11 @@ impl M3u {
     }
 }
 
+/// The text with every control character (a line break too) turned into a space, so it stays on one line.
+fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// The file's text when it is UTF-8 (a leading BOM dropped), else `None`.
 pub fn decode(bytes: &[u8]) -> Option<String> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -139,6 +144,9 @@ fn percent_decode(s: &str) -> Option<String> {
     while i < b.len() {
         if b[i] == b'%' {
             let hex = s.get(i + 1..i + 3)?;
+            if !hex.bytes().all(|h| h.is_ascii_hexdigit()) {
+                return None;
+            }
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -167,6 +175,9 @@ fn fold_path(base: &str, rel: &str) -> Option<String> {
 /// The entry as a library path (`Music/Album/01.flac`), or `None` when it points outside the phone's storage.
 pub fn resolve(list_dir: &str, entry: &str) -> Option<String> {
     let entry = entry.trim();
+    if entry.is_empty() {
+        return None;
+    }
     let entry = match entry.strip_prefix("file://") {
         Some(url) => percent_decode(url)?,
         None => entry.to_string(),
@@ -180,7 +191,9 @@ pub fn resolve(list_dir: &str, entry: &str) -> Option<String> {
     if entry.starts_with('/') || entry.as_bytes().get(1) == Some(&b':') {
         return None;
     }
-    fold_path(list_dir, &entry)
+    let path = fold_path(list_dir, &entry)?;
+    // An entry that is the list's own folder is no file.
+    (Some(path.as_str()) != fold_path(list_dir, "").as_deref()).then_some(path)
 }
 
 /// The library `path` as written in a list that lives in `list_dir`.
@@ -201,7 +214,7 @@ pub fn extinf(t: &Track) -> (u64, String) {
         Some(artist) => format!("{artist} - {}", t.title),
         None => t.title.clone(),
     };
-    (t.duration_ms / 1000, label)
+    (t.duration_ms / 1000, one_line(&label))
 }
 
 /// A valid file name for a list called `name`; `None` when the name is blank.
@@ -333,6 +346,31 @@ mod tests {
         );
         assert_eq!(relative(PLAYLIST_DIR, "Music/Playlists/x.mp3"), "x.mp3");
     }
+    #[test]
+    fn labels_stay_on_one_line() {
+        let t = Track { title: "A\nB".into(), artist: Some("X\r".into()), ..Default::default() };
+        let (secs, label) = extinf(&t);
+        assert_eq!(label, "X  - A B");
+        let mut m = M3u::new();
+        m.push("a.mp3".into(), Some((secs, label)));
+        m.push("b.mp3".into(), Some((1, "C\nD".into())));
+        assert_eq!(m.to_text(), "#EXTM3U\n#EXTINF:0,X  - A B\na.mp3\n#EXTINF:1,C D\nb.mp3\n");
+        assert_eq!(extinf(&Track { title: "A\nB".into(), ..Default::default() }).1, "A B");
+    }
+
+    #[test]
+    fn strict_percent_and_empty_entries() {
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/Music/M%C3%BCzik.mp3").as_deref(), Some("Music/Müzik.mp3"));
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%zz.mp3"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%2.mp3"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%+1.mp3"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, ""), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "   "), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "."), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "./"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "../A/../B/x.mp3").as_deref(), Some("Music/B/x.mp3"));
+    }
+
     #[test]
     fn extinf_and_names() {
         let t = Track {
