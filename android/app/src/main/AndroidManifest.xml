@@ -26,6 +26,14 @@
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
         tools:node="remove" />
+    <!-- Removed: the wake lock and network state permissions, which only Media3's ExoPlayer path needs (its wake
+         mode); KompozR's MediaCodec engine that Tını plays with uses neither. -->
+    <uses-permission
+        android:name="android.permission.WAKE_LOCK"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
 
     <application
         android:enableOnBackInvokedCallback="true"
@@ -58,6 +66,17 @@
             tools:node="remove" />
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"
+            tools:node="remove" />
+        <!-- Removed: the exported provider of artwork for a media session's notification and controllers; Tını has
+             no media session. -->
+        <provider
+            android:name="dev.kompozr.media.KompozArtworkProvider"
+            android:authorities="${applicationId}.kompozr.artwork"
+            tools:node="remove" />
+        <!-- Removed: Media3's exported activity answering Bluetooth's probe for media apps; Tını has no media
+             session for Bluetooth to control. -->
+        <activity
+            android:name="androidx.media3.session.BluetoothValidationActivity"
             tools:node="remove" />
     </application>
 </manifest>
