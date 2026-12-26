@@ -245,6 +245,32 @@ fn restore_is_paused_at_saved_position() {
 }
 
 #[test]
+fn restore_drops_tracks_gone_from_library() {
+    let (p, fake, data, cache) = player_with("restore-gone", vec![flac(1), flac(2), flac(3)]);
+    p.play_list(vec![1, 2, 3], 1);
+    p.seek(42_000);
+    assert_eq!(fake.0.borrow().seeks, vec![42_000]);
+    p.save();
+    drop(p);
+
+    // Track 2, the saved current one, was deleted between sessions: the next one is current, paused at its start.
+    let fake = Fake::default();
+    let p = Player::with_backend(Box::new(fake.clone()), data, cache);
+    p.library_reloaded(Arc::new(Library::new(vec![flac(1), flac(3)])));
+    p.restore();
+    assert_eq!(p.queue_ids(), vec![1, 3]);
+    assert_eq!(p.current().map(|t| t.id), Some(3));
+    assert!(!p.is_playing());
+    assert_eq!(fake.opens(), vec![uri(3)]);
+    ticks(&p, 2);
+    let s = fake.0.borrow();
+    assert!(s.seeks.is_empty());
+    assert_eq!(s.state, BackendState::Paused);
+    drop(s);
+    assert!(!p.is_playing());
+}
+
+#[test]
 fn failed_aac_is_remembered_unplayable() {
     let aac = track(2, "2.m4a", "audio/mp4");
     let (p, fake, data, cache) = player_with("aac", vec![flac(1), aac.clone(), flac(3)]);

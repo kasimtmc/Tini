@@ -572,18 +572,23 @@ impl Player {
         let _ = std::fs::write(dir.join("queue.txt"), text);
     }
 
-    /// The saved queue back, paused at its position (opened once its track is in the library).
+    /// The saved queue back, paused at its position, without the tracks no longer in the library.
     pub fn restore(&self) {
         let text = std::fs::read_to_string(self.data_dir().join("queue.txt")).unwrap_or_default();
         let Some((queue, position)) = Queue::from_text(&text) else { return };
         let id = {
             let mut i = self.inner.borrow_mut();
             i.queue = queue;
+            // (tracks deleted since it was saved leave it; a deleted current one: the next is current, at its start)
+            let saved = i.queue.current_id();
+            let lib = i.lib.clone();
+            i.queue.retain(|id| lib.get(id).is_some());
             i.rekey(&[]);
             i.want_playing = false;
             i.loaded = None;
             i.run.clear();
-            i.pending_seek = (position > 0).then_some(position);
+            let same = saved.is_some() && saved == i.queue.current_id();
+            i.pending_seek = (same && position > 0).then_some(position);
             i.queue.current_id().filter(|id| i.lib.get(*id).is_some())
         };
         match id {
