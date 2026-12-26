@@ -7,8 +7,11 @@ use crate::library::library;
 use crate::platform::{PlaylistFile, Written, bridge};
 use kompoz::prelude::*;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use tini_library::{Library, M3u, PLAYLIST_DIR, decode, extinf, file_name, fold, list_name, relative, resolve};
+use tini_library::{
+    COVER_DIR, Library, M3u, PLAYLIST_DIR, decode, extinf, file_name, fold, list_name, relative, resolve,
+};
 
 use crate::Res;
 
@@ -23,6 +26,16 @@ pub struct Playlist {
     /// False for a list that isn't UTF-8, or whose change the user refused.
     pub editable: bool,
     pub entries: Vec<Entry>,
+    pub cover: Cover,
+}
+
+/// What a list shows as its picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// A cached copy of the picture its `#EXTIMG` line names (shown by path).
+    Picture(PathBuf),
+    /// Up to four `(album_id, track uri)` of the first distinct albums among its found entries (empty: none).
+    Albums(Vec<(i64, String)>),
 }
 
 /// One line of a list.
@@ -100,6 +113,52 @@ fn entry_of(lib: &Library, item: &tini_library::M3uItem) -> Entry {
     Entry { track, label }
 }
 
+/// The library path of the picture a list's `#EXTIMG` line names.
+fn image_path(m: &M3u) -> Option<String> {
+    resolve(PLAYLIST_DIR, m.image()?)
+}
+
+/// Tını's own picture of the list file `file`: the path, when `image` is exactly that.
+fn own_picture(file: &str, image: Option<&str>) -> Option<String> {
+    let own = format!("{COVER_DIR}/{}.jpg", list_name(file));
+    (image == Some(own.as_str())).then_some(own)
+}
+
+/// The picture's bytes cached under the cache dir, named by their content so a changed picture is a new path.
+fn cached_picture(path: &str, bytes: &[u8]) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    bytes.hash(&mut h);
+    let dir = bridge().cache_dir().join("playlist-covers");
+    let file = dir.join(format!("{:016x}.jpg", h.finish()));
+    if !file.is_file() {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&file, bytes).ok()?;
+    }
+    Some(file)
+}
+
+fn cover_of(lib: &Library, m: &M3u, entries: &[Entry]) -> Cover {
+    let picture = image_path(m).and_then(|p| {
+        let bytes = bridge().read_image(&p)?;
+        cached_picture(&p, &bytes)
+    });
+    if let Some(p) = picture {
+        return Cover::Picture(p);
+    }
+    let mut albums: Vec<(i64, String)> = Vec::new();
+    for t in entries.iter().filter_map(|e| e.track).filter_map(|id| lib.get(id)) {
+        if albums.len() == 4 {
+            break;
+        }
+        if !albums.iter().any(|(a, _)| *a == t.album_id) {
+            albums.push((t.album_id, t.uri.clone()));
+        }
+    }
+    Cover::Albums(albums)
+}
+
 /// Reads every list through the platform (blocking: the loader's worker, or an edit's thread).
 pub fn load(lib: &Library) -> Vec<Playlist> {
     let b = bridge();
@@ -117,8 +176,10 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
             let editable = read.is_some() && text.is_some() && !refused.contains(&f.id);
             // (not UTF-8: read with every byte a char, so the paths that are ASCII still resolve)
             let text = text.unwrap_or_else(|| bytes.iter().map(|&c| c as char).collect());
-            let entries = M3u::parse(&text).items().iter().map(|i| entry_of(lib, i)).collect();
-            Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries }
+            let m = M3u::parse(&text);
+            let entries: Vec<Entry> = m.items().iter().map(|i| entry_of(lib, i)).collect();
+            let cover = cover_of(lib, &m, &entries);
+            Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries, cover }
         })
         .collect();
     b.log(&format!("playlists: {readable} read"));
@@ -144,12 +205,16 @@ enum Op {
     Move { from: usize, to: usize, shown: Vec<Entry> },
     Rename(String),
     Trash,
+    /// The `#EXTIMG` line: `Some(library path of the picture)`, or `None` to drop it.
+    Image(Option<String>),
 }
 
 /// An edit waiting for the user's consent: made again on the file as it is once the user agrees.
 struct Pending {
     id: String,
     op: Op,
+    /// Tını's own picture to trash with the list once the system has trashed it.
+    picture: Option<String>,
 }
 
 fn pending() -> &'static Mutex<Option<Pending>> {
@@ -158,7 +223,7 @@ fn pending() -> &'static Mutex<Option<Pending>> {
 }
 
 /// The edit's refusal when the platform wants the user's consent: asked, or (another one waits) refused.
-fn needs_consent(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
+fn needs_consent(id: &str, op: Op, retry: bool, picture: Option<String>) -> Result<(), Refusal> {
     if retry {
         // (a second ask for the same edit means the consent didn't take)
         lock(refused()).insert(id.to_string());
@@ -171,7 +236,7 @@ fn needs_consent(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
         if p.is_some() {
             return Err(Refusal::Pending);
         }
-        *p = Some(Pending { id: id.to_string(), op });
+        *p = Some(Pending { id: id.to_string(), op, picture });
     }
     bridge().ask_consent(id, trash);
     Err(Refusal::Pending)
@@ -188,10 +253,17 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     if bytes.as_deref().is_some_and(|x| decode(x).is_none()) {
         return Err(Refusal::ReadOnly);
     }
+    // (Tını's own picture of the list, which goes with it)
+    let own = file_of(id).and_then(|f| {
+        let m = M3u::parse(&decode(bytes.as_deref()?)?);
+        own_picture(&f.name, image_path(&m).as_deref())
+    });
+    let mut renamed_to = String::new();
     let written = match &op {
         Op::Rename(name) => {
             let file = file_of(id).ok_or(Refusal::Failed)?;
             let target = target_name(name, Some(id), list_name_ext(&file.name))?;
+            renamed_to = target.clone();
             b.rename_playlist(id, &target)
         }
         Op::Trash => b.trash_playlist(id),
@@ -226,6 +298,10 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                         Err(Refusal::Changed)
                     }
                 }
+                Op::Image(path) => {
+                    m.set_image(path.as_deref().map(|p| relative(PLAYLIST_DIR, p)));
+                    Ok(())
+                }
                 _ => Ok(()),
             };
             if let Err(r) = changed {
@@ -239,13 +315,46 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
         }
     };
     match written {
-        Written::Done(_) => {
+        Written::Done(new_id) => {
+            match &op {
+                Op::Rename(_) => move_picture(&new_id, &renamed_to, own),
+                Op::Trash => {
+                    if let Some(p) = own {
+                        b.trash_image(&p);
+                    }
+                }
+                Op::Image(None) => {
+                    if let Some(p) = own {
+                        b.trash_image(&p);
+                    }
+                }
+                _ => {}
+            }
             reload();
             Ok(())
         }
-        Written::NeedsConsent => needs_consent(id, op, retry),
+        Written::NeedsConsent => needs_consent(id, op, retry, own),
         Written::Failed => Err(Refusal::Failed),
     }
+}
+
+/// After a list's rename: Tını's own picture `own` takes the list's new name and the list's line follows it (a
+/// best effort: a picture that can't be moved stays where it is, its line unchanged).
+fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
+    let Some(old) = own else { return };
+    let b = bridge();
+    let new = format!("{COVER_DIR}/{}.jpg", list_name(file_name));
+    if new == old || !matches!(b.rename_image(&old, &new), Written::Done(_)) {
+        return;
+    }
+    let Some(bytes) = b.read_playlist(new_id) else {
+        return;
+    };
+    let Some(text) = decode(&bytes) else { return };
+    let mut m = M3u::parse(&text);
+    m.set_image(Some(relative(PLAYLIST_DIR, &new)));
+    let out = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
+    let _ = b.write_playlist(Some(new_id), file_name, &out);
 }
 
 /// The user's answer to the system's consent dialog. Granted: the waiting edit is made again on the file as it is
@@ -260,6 +369,9 @@ pub fn consented(granted: bool) {
         return;
     }
     if matches!(p.op, Op::Trash) {
+        if let Some(pic) = p.picture {
+            bridge().trash_image(&pic);
+        }
         reload();
         return;
     }
@@ -365,4 +477,44 @@ pub fn rename(id: &str, name: &str) -> Result<(), Refusal> {
 /// Moves the list's file to the trash.
 pub fn delete(id: &str) -> Result<(), Refusal> {
     apply(id, Op::Trash, false)
+}
+
+/// The list whose picture the photo picker is up for.
+fn choosing() -> &'static Mutex<Option<String>> {
+    static CHOOSING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    CHOOSING.get_or_init(|| Mutex::new(None))
+}
+
+/// Opens the system's photo picker for the list's picture (a read-only list is told so instead).
+pub fn choose_cover(id: &str) {
+    if !get(id).is_some_and(|p| p.editable) {
+        return tell(Refusal::ReadOnly);
+    }
+    *lock(choosing()) = Some(id.to_string());
+    bridge().pick_image();
+}
+
+/// The picker's answer: the JPEG saved as Tını's picture of the list and linked from its file (`None`: cancelled).
+pub fn picked(jpeg: Option<Vec<u8>>) {
+    let Some(id) = lock(choosing()).take() else {
+        return;
+    };
+    let Some(jpeg) = jpeg else { return };
+    let Some(file) = file_of(&id) else { return };
+    let path = format!("{COVER_DIR}/{}.jpg", list_name(&file.name));
+    if !matches!(bridge().save_image(&path, &jpeg), Written::Done(_)) {
+        return tell(Refusal::Failed);
+    }
+    if let Err(r) = apply(&id, Op::Image(Some(path)), false) {
+        tell(r);
+    }
+}
+
+/// Drops the list's picture line; Tını's own picture of it goes to the trash, another app's is left alone.
+pub fn remove_cover(id: &str) -> Result<(), Refusal> {
+    if !get(id).is_some_and(|p| p.editable) {
+        tell(Refusal::ReadOnly);
+        return Err(Refusal::ReadOnly);
+    }
+    apply(id, Op::Image(None), false)
 }

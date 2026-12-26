@@ -5,6 +5,9 @@ use crate::track::Track;
 /// The folder the playlist files live in.
 pub const PLAYLIST_DIR: &str = "Music/Playlists";
 
+/// The folder Tını's own list pictures live in (library-relative).
+pub const COVER_DIR: &str = "Pictures/Tını/Listeler";
+
 /// A playlist file: the lines before the first entry, the entries, the lines after the last one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct M3u {
@@ -77,6 +80,31 @@ impl M3u {
             head,
             items,
             tail: pending,
+        }
+    }
+
+    /// The value of the first `#EXTIMG:` line of the header, trimmed.
+    pub fn image(&self) -> Option<&str> {
+        self.head
+            .iter()
+            .find_map(|l| l.strip_prefix("#EXTIMG:"))
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    }
+
+    /// Sets the picture line: replaced in place, added after `#EXTM3U` when absent, removed for `None`.
+    pub fn set_image(&mut self, path: Option<String>) {
+        let at = self.head.iter().position(|l| l.starts_with("#EXTIMG:"));
+        match (at, path) {
+            (Some(i), Some(p)) => self.head[i] = format!("#EXTIMG:{}", one_line(&p)),
+            (Some(i), None) => {
+                self.head.remove(i);
+            }
+            (None, Some(p)) => {
+                let i = usize::from(self.head.first().is_some_and(|l| l.starts_with("#EXTM3U")));
+                self.head.insert(i, format!("#EXTIMG:{}", one_line(&p)));
+            }
+            (None, None) => {}
         }
     }
 
@@ -264,6 +292,20 @@ mod tests {
             "#EXTM3U\n#PLAYLIST:Yol\n#EXTINF:215,Fleetwood Mac - The Chain\n#EXTVLCOPT:x\n../Fleetwood/The Chain.flac\nunknown/thing.mp3\n#END\n"
         );
         assert_eq!(M3u::parse(&m.to_text()), m);
+    }
+    #[test]
+    fn image_line_read_set_replace_remove() {
+        let mut m = M3u::parse("#EXTM3U\n#PLAYLIST:x\n#EXTINF:1,a\na.mp3\n");
+        assert_eq!(m.image(), None);
+        m.set_image(Some("a.jpg".into()));
+        assert_eq!(m.image(), Some("a.jpg"));
+        assert_eq!(m.to_text(), "#EXTM3U\n#EXTIMG:a.jpg\n#PLAYLIST:x\n#EXTINF:1,a\na.mp3\n");
+        m.set_image(Some("b.jpg".into()));
+        assert_eq!(m.to_text(), "#EXTM3U\n#EXTIMG:b.jpg\n#PLAYLIST:x\n#EXTINF:1,a\na.mp3\n");
+        m.set_image(None);
+        assert_eq!(m.image(), None);
+        assert_eq!(m.to_text(), "#EXTM3U\n#PLAYLIST:x\n#EXTINF:1,a\na.mp3\n");
+        assert_eq!(M3u::parse("#EXTM3U\n#EXTIMG: p.jpg \n").image(), Some("p.jpg"));
     }
     #[test]
     fn new_list_is_a_header_and_push_writes_extinf() {

@@ -105,6 +105,24 @@ pub trait Bridge: Send + Sync {
     fn trash_playlist(&self, _id: &str) -> Written {
         Written::Failed
     }
+    /// A picture's bytes (`path`: library-relative, e.g. `Pictures/Tını/Listeler/Yol.jpg`); `None` if it can't be
+    /// read.
+    fn read_image(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Creates or overwrites Tını's own picture at `path`.
+    fn save_image(&self, _path: &str, _jpeg: &[u8]) -> Written {
+        Written::Failed
+    }
+    fn rename_image(&self, _from: &str, _to: &str) -> Written {
+        Written::Failed
+    }
+    fn trash_image(&self, _path: &str) -> Written {
+        Written::Failed
+    }
+    /// Shows the system's photo picker; the answer comes as `crate::playlists::picked` (JPEG bytes scaled by the
+    /// platform, `None` if cancelled).
+    fn pick_image(&self) {}
     /// Shows the system's dialog for the user's consent to change (or `trash`) another app's file; the answer
     /// comes as `crate::playlists::consented`.
     fn ask_consent(&self, _id: &str, _trash: bool) {}

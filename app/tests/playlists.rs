@@ -19,6 +19,14 @@ struct Files {
     locked: Vec<String>,
     /// Ids whose bytes can't be read.
     unreadable: Vec<String>,
+    /// The pictures, by library-relative path.
+    pictures: Vec<(String, Vec<u8>)>,
+    /// Pictures `read_image` can't read.
+    unreadable_pictures: Vec<String>,
+    saved_pictures: Vec<String>,
+    renamed_pictures: Vec<(String, String)>,
+    trashed_pictures: Vec<String>,
+    picks: usize,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -88,6 +96,37 @@ impl Bridge for FakeBridge {
         files().lock().unwrap().trashed.push(id.into());
         Written::Done(id.into())
     }
+    fn read_image(&self, path: &str) -> Option<Vec<u8>> {
+        let f = files().lock().unwrap();
+        if f.unreadable_pictures.iter().any(|u| u == path) {
+            return None;
+        }
+        f.pictures.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+    }
+    fn save_image(&self, path: &str, jpeg: &[u8]) -> Written {
+        let mut f = files().lock().unwrap();
+        f.saved_pictures.push(path.into());
+        f.pictures.retain(|(p, _)| p != path);
+        f.pictures.push((path.into(), jpeg.to_vec()));
+        Written::Done(path.into())
+    }
+    fn rename_image(&self, from: &str, to: &str) -> Written {
+        let mut f = files().lock().unwrap();
+        f.renamed_pictures.push((from.into(), to.into()));
+        if let Some(p) = f.pictures.iter_mut().find(|(p, _)| p == from) {
+            p.0 = to.into();
+        }
+        Written::Done(to.into())
+    }
+    fn trash_image(&self, path: &str) -> Written {
+        let mut f = files().lock().unwrap();
+        f.trashed_pictures.push(path.into());
+        f.pictures.retain(|(p, _)| p != path);
+        Written::Done(path.into())
+    }
+    fn pick_image(&self) {
+        files().lock().unwrap().picks += 1;
+    }
     fn ask_consent(&self, id: &str, trash: bool) {
         files().lock().unwrap().consents.push((id.into(), trash));
     }
@@ -96,6 +135,7 @@ impl Bridge for FakeBridge {
 fn track(id: i64, path: &str, title: &str, artist: Option<&str>) -> Track {
     Track {
         id,
+        album_id: id,
         uri: format!("content://media/external/audio/media/{id}"),
         path: path.into(),
         name: path.rsplit('/').next().unwrap().into(),
@@ -370,5 +410,148 @@ fn an_unreadable_list_is_not_editable() {
         files().lock().unwrap().unreadable.push(id("L.m3u8"));
         playlists::reload();
         assert!(!playlists::get(&id("L.m3u8")).unwrap().editable);
+    });
+}
+
+fn cover_of(name: &str) -> playlists::Cover {
+    playlists::get(&id(name)).unwrap().cover
+}
+
+fn add_picture(path: &str, bytes: &[u8]) {
+    files().lock().unwrap().pictures.push((path.into(), bytes.to_vec()));
+}
+
+#[test]
+fn collage_takes_first_four_distinct_albums() {
+    on_the_ui_thread(|| {
+        install_bridge(Box::leak(Box::new(FakeBridge)));
+        let t = |id: i64, album: i64| Track { album_id: album, ..track(id, &format!("Music/X/{id}.mp3"), "t", None) };
+        tini::library::install_library(Library::new(vec![t(1, 10), t(2, 10), t(3, 20), t(4, 30), t(5, 40), t(6, 50)]));
+        *files().lock().unwrap() = Files {
+            files: vec![(
+                PlaylistFile { id: id("C.m3u8"), name: "C.m3u8".into(), own: true },
+                b"#EXTM3U\n../X/1.mp3\n../X/2.mp3\n../Gone/g.mp3\n../X/3.mp3\n../X/4.mp3\n../X/5.mp3\n../X/6.mp3\n"
+                    .to_vec(),
+            )],
+            ..Files::default()
+        };
+        playlists::reload();
+        let uri = |i: i64| format!("content://media/external/audio/media/{i}");
+        assert_eq!(
+            cover_of("C.m3u8"),
+            playlists::Cover::Albums(vec![(10, uri(1)), (20, uri(3)), (30, uri(4)), (40, uri(5))])
+        );
+    });
+}
+
+#[test]
+fn picked_picture_is_saved_and_linked() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        playlists::choose_cover(&id("Yol.m3u8"));
+        assert_eq!(files().lock().unwrap().picks, 1);
+        playlists::picked(Some(b"jpegbytes".to_vec()));
+        let f = files().lock().unwrap();
+        assert_eq!(f.pictures, vec![("Pictures/Tını/Listeler/Yol.jpg".to_string(), b"jpegbytes".to_vec())]);
+        drop(f);
+        assert_eq!(text_of("Yol.m3u8"), "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n");
+        let playlists::Cover::Picture(p) = cover_of("Yol.m3u8") else { panic!("not a picture") };
+        assert_eq!(std::fs::read(p).unwrap(), b"jpegbytes");
+    });
+}
+
+#[test]
+fn unreadable_picture_falls_back_to_albums() {
+    on_the_ui_thread(|| {
+        setup(vec![(
+            "Yol.m3u8",
+            true,
+            "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes(),
+        )]);
+        assert!(matches!(cover_of("Yol.m3u8"), playlists::Cover::Albums(a) if a.len() == 1));
+        assert!(text_of("Yol.m3u8").contains("#EXTIMG:"));
+        // (and a readable one is used)
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        playlists::reload();
+        assert!(matches!(cover_of("Yol.m3u8"), playlists::Cover::Picture(_)));
+    });
+}
+
+#[test]
+fn remove_cover_drops_line_and_trashes_own_picture() {
+    on_the_ui_thread(|| {
+        setup(vec![(
+            "Yol.m3u8",
+            true,
+            "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes(),
+        )]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        playlists::remove_cover(&id("Yol.m3u8")).unwrap();
+        assert_eq!(text_of("Yol.m3u8"), "#EXTM3U\n../A/1.flac\n");
+        assert_eq!(files().lock().unwrap().trashed_pictures, vec!["Pictures/Tını/Listeler/Yol.jpg".to_string()]);
+        assert!(matches!(cover_of("Yol.m3u8"), playlists::Cover::Albums(_)));
+    });
+}
+
+#[test]
+fn rename_moves_the_picture() {
+    on_the_ui_thread(|| {
+        setup(vec![(
+            "Eski.m3u8",
+            true,
+            "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Eski.jpg\n../A/1.flac\n".as_bytes(),
+        )]);
+        add_picture("Pictures/Tını/Listeler/Eski.jpg", b"pic");
+        playlists::rename(&id("Eski.m3u8"), "Yeni").unwrap();
+        let f = files().lock().unwrap();
+        assert_eq!(
+            f.renamed_pictures,
+            vec![("Pictures/Tını/Listeler/Eski.jpg".to_string(), "Pictures/Tını/Listeler/Yeni.jpg".to_string())]
+        );
+        drop(f);
+        assert_eq!(text_of("Eski.m3u8"), "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yeni.jpg\n../A/1.flac\n");
+    });
+}
+
+#[test]
+fn delete_trashes_the_picture() {
+    on_the_ui_thread(|| {
+        setup(vec![(
+            "Yol.m3u8",
+            true,
+            "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes(),
+        )]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        playlists::delete(&id("Yol.m3u8")).unwrap();
+        assert_eq!(files().lock().unwrap().trashed_pictures, vec!["Pictures/Tını/Listeler/Yol.jpg".to_string()]);
+    });
+}
+
+#[test]
+fn foreign_picture_is_never_touched() {
+    on_the_ui_thread(|| {
+        let foreign = "#EXTM3U\n#EXTIMG:../../Pictures/other.jpg\n../A/1.flac\n".as_bytes();
+        setup(vec![("Yol.m3u8", true, foreign), ("Z.m3u8", true, foreign)]);
+        add_picture("Pictures/other.jpg", b"pic");
+        playlists::remove_cover(&id("Yol.m3u8")).unwrap();
+        assert_eq!(text_of("Yol.m3u8"), "#EXTM3U\n../A/1.flac\n");
+        assert!(files().lock().unwrap().trashed_pictures.is_empty());
+        // (nor renamed or trashed with the list)
+        playlists::rename(&id("Z.m3u8"), "Yeni").unwrap();
+        assert!(text_of("Z.m3u8").contains("#EXTIMG:../../Pictures/other.jpg"));
+        playlists::delete(&id("Z.m3u8")).unwrap();
+        let f = files().lock().unwrap();
+        assert!(f.trashed_pictures.is_empty() && f.renamed_pictures.is_empty());
+    });
+}
+
+#[test]
+fn picked_none_changes_nothing() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        playlists::choose_cover(&id("Yol.m3u8"));
+        playlists::picked(None);
+        let f = files().lock().unwrap();
+        assert!(f.saved_pictures.is_empty() && f.writes.is_empty());
     });
 }
