@@ -257,54 +257,62 @@ pub fn TagEditor(ids: Rc<Vec<i64>>) {
         BackBar(title.clone(), actions = Some(save));
         let (opened, start, typed, removed, picked) =
             (opened.clone(), start.clone(), typed.clone(), removed.clone(), picked.clone());
-        Column(
-            modifier = Modifier
-                .fill_max_width()
-                .weight(1.0)
-                .vertical_scroll(&scroll)
-                .window_insets_padding(WindowInsets::navigation_bars())
-                .padding_sides(start = 16.dp(), end = 16.dp(), bottom = 16.dp()),
-            horizontal_alignment = Alignment::CenterHorizontally,
-            content = move || {
-                let (opened, start, typed, removed, picked) =
-                    (opened.clone(), start.clone(), typed.clone(), removed.clone(), picked.clone());
-                Column(
-                    modifier = glass(
-                        Modifier.test_tag("tag_editor_glass").width_in(max = 560.dp()).fill_max_width(),
-                        RoundedCornerShape(28.dp()),
-                        OVERLAY_TINT,
-                    )
-                    .padding(20.dp()),
-                    horizontal_alignment = Alignment::CenterHorizontally,
-                    vertical_arrangement = Arrangement::spaced_by(12.dp()),
-                    content = move || {
-                        EditorCover(opened.clone(), removed.clone(), picked.clone(), album);
-                        let differ = string_resource(Res::string::different_values());
-                        if !album {
-                            Field(typed.title.clone(), Res::string::title(), "tag_title", false, None, false);
-                            Field(typed.artist.clone(), Res::string::artist(), "tag_artist", false, None, false);
-                        }
-                        let placeholder = |old: bool| (!old).then(|| differ.clone());
-                        Field(typed.album.clone(), Res::string::album(), "tag_album", false, placeholder(start.album.is_some()), false);
-                        Field(
-                            typed.album_artist.clone(),
-                            Res::string::album_artist(),
-                            "tag_album_artist",
-                            false,
-                            placeholder(start.album_artist.is_some()),
-                            false,
-                        );
-                        if !album {
-                            NumberPair(typed.track.clone(), typed.track_total.clone(), Res::string::track_no(), "tag_track", "tag_track_total");
-                            NumberPair(typed.disc.clone(), typed.disc_total.clone(), Res::string::disc_no(), "tag_disc", "tag_disc_total");
-                        }
-                        let year_bad = parse_year(&typed.year.text()).is_err();
-                        Field(typed.year.clone(), Res::string::year(), "tag_year", true, placeholder(start.year.is_some()), year_bad);
-                        Field(typed.genre.clone(), Res::string::genre(), "tag_genre", false, placeholder(start.genre.is_some()), false);
-                    },
-                );
-            },
-        );
+        // (the keyboard's room taken by a box around the scrolling, so the part that scrolls ends above it and a
+        // field focused is brought into view there; the navigation bar's inside, the fields scrolling behind it:
+        // with the keyboard up that room is already taken, not added again)
+        let scroll = scroll.clone();
+        Box(modifier = Modifier.fill_max_width().weight(1.0).ime_padding(), content = move || {
+            let (opened, start, typed, removed, picked) =
+                (opened.clone(), start.clone(), typed.clone(), removed.clone(), picked.clone());
+            Column(
+                modifier = Modifier
+                    .fill_max_size()
+                    .test_tag("tag_editor_scroll")
+                    .vertical_scroll(&scroll)
+                    .window_insets_padding(WindowInsets::navigation_bars())
+                    .padding_sides(start = 16.dp(), end = 16.dp(), bottom = 16.dp()),
+                horizontal_alignment = Alignment::CenterHorizontally,
+                content = move || {
+                    let (opened, start, typed, removed, picked) =
+                        (opened.clone(), start.clone(), typed.clone(), removed.clone(), picked.clone());
+                    Column(
+                        modifier = glass(
+                            Modifier.test_tag("tag_editor_glass").width_in(max = 560.dp()).fill_max_width(),
+                            RoundedCornerShape(28.dp()),
+                            OVERLAY_TINT,
+                        )
+                        .padding(20.dp()),
+                        horizontal_alignment = Alignment::CenterHorizontally,
+                        vertical_arrangement = Arrangement::spaced_by(12.dp()),
+                        content = move || {
+                            EditorCover(opened.clone(), removed.clone(), picked.clone(), album);
+                            let differ = string_resource(Res::string::different_values());
+                            if !album {
+                                Field(typed.title.clone(), Res::string::title(), "tag_title", false, None, false);
+                                Field(typed.artist.clone(), Res::string::artist(), "tag_artist", false, None, false);
+                            }
+                            let placeholder = |old: bool| (!old).then(|| differ.clone());
+                            Field(typed.album.clone(), Res::string::album(), "tag_album", false, placeholder(start.album.is_some()), false);
+                            Field(
+                                typed.album_artist.clone(),
+                                Res::string::album_artist(),
+                                "tag_album_artist",
+                                false,
+                                placeholder(start.album_artist.is_some()),
+                                false,
+                            );
+                            if !album {
+                                NumberPair(typed.track.clone(), typed.track_total.clone(), Res::string::track_no(), "tag_track", "tag_track_total");
+                                NumberPair(typed.disc.clone(), typed.disc_total.clone(), Res::string::disc_no(), "tag_disc", "tag_disc_total");
+                            }
+                            let year_bad = parse_year(&typed.year.text()).is_err();
+                            Field(typed.year.clone(), Res::string::year(), "tag_year", true, placeholder(start.year.is_some()), year_bad);
+                            Field(typed.genre.clone(), Res::string::genre(), "tag_genre", false, placeholder(start.genre.is_some()), false);
+                        },
+                    );
+                },
+            );
+        });
     });
 }
 

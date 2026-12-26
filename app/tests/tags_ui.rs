@@ -427,3 +427,38 @@ fn editor_whose_files_fail_goes_back_and_tells_once() {
         assert!(rule.on_all_nodes_with_tag("tag_album").is_empty());
     });
 }
+
+#[test]
+fn editor_fields_scroll_above_the_keyboard() {
+    use kompoz::ui::platform::{Insets, SystemInsets};
+    on_the_ui_thread(|| {
+        setup();
+        set_tab(Tab::Tracks);
+        let rule = KompozTestRule::new(tini::App);
+        open_track_editor(&rule);
+        let bottom = || named_args!(rule.on_node_with_tag("tag_editor_scroll", use_unmerged_tree = true)).get_bounds_in_root().bottom;
+        let field_bottom = |tag: &str| rule.on_node_with_tag(tag).get_unclipped_bounds_in_root().bottom;
+        // The navigation bar alone: the fields scroll behind it (its padding is the content's), the page to the
+        // window's bottom (800 px).
+        let bars = SystemInsets { navigation_bars: Insets::new(0, 0, 0, 48), ..Default::default() };
+        rule.host().set_system_insets(bars.clone());
+        rule.wait_for_idle();
+        assert_eq!(bottom(), 800.0);
+        // The keyboard up (300 px, over the bar): the scrolling part ends above it, the bar not added again.
+        rule.host().set_system_insets(SystemInsets {
+            ime: Insets::new(0, 0, 0, 300),
+            ime_visible: true,
+            ..bars
+        });
+        rule.wait_for_idle();
+        assert_eq!(bottom(), 500.0);
+        // The last field scrolls above it, and a field focused is brought into view.
+        rule.on_node_with_tag("tag_genre").perform_scroll_to();
+        assert!(field_bottom("tag_genre") <= 500.0);
+        rule.on_node_with_tag("tag_title").perform_scroll_to();
+        rule.on_node_with_tag("tag_genre").request_focus();
+        rule.wait_for_idle();
+        assert!(field_bottom("tag_genre") <= 500.0, "focused field at {}", field_bottom("tag_genre"));
+    });
+}
+
