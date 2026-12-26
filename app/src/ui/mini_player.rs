@@ -4,6 +4,7 @@
 use crate::Res;
 use crate::player::player;
 use crate::ui::glass::glass;
+use crate::ui::icons;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::seek_bar::ProgressLine;
 use crate::ui::shell::{Screen, drain_notices, push};
@@ -25,9 +26,9 @@ pub fn artist_or_unknown(artist: &Option<String>) -> String {
 #[kompozable]
 pub fn PlayPauseIcon(playing: bool, size: Dp) {
     let (icon, label) = if playing {
-        (Icons::Filled::Pause(), Res::string::pause())
+        (icons::pause(), Res::string::pause())
     } else {
-        (Icons::Filled::PlayArrow(), Res::string::play())
+        (icons::play(), Res::string::play())
     };
     VectorIcon(icon, Some(string_resource(label)), modifier = Modifier.size(size));
 }

@@ -3,6 +3,7 @@
 
 use crate::Res;
 use crate::playlists::{self, Refusal};
+use crate::ui::icons;
 use crate::ui::shell::{Message, notify};
 use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -100,7 +101,7 @@ fn ChooseDialog(ids: Vec<i64>) {
                     vertical_alignment = Alignment::CenterVertically,
                     horizontal_arrangement = Arrangement::spaced_by(16.dp()),
                     content = || {
-                        VectorIcon(Icons::Outlined::Add(), None);
+                        VectorIcon(icons::plus(), None);
                         Text(string_resource(Res::string::new_playlist()));
                     },
                 );
@@ -114,7 +115,7 @@ fn ChooseDialog(ids: Vec<i64>) {
                         vertical_alignment = Alignment::CenterVertically,
                         horizontal_arrangement = Arrangement::spaced_by(16.dp()),
                         content = move || {
-                            VectorIcon(Icons::AutoMirrored::Outlined::QueueMusic(), None);
+                            VectorIcon(icons::playlist(), None);
                             Text(shown.clone(), max_lines = 1, overflow = TextOverflow::Ellipsis);
                         },
                     );
@@ -160,6 +161,6 @@ fn NewListDialog(ids: Vec<i64>) {
 #[kompozable]
 pub fn AddAllButton(ids: Rc<Vec<i64>>) {
     IconButton(on_click = move || open_picker(ids.to_vec()), content = || {
-        VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), Some(string_resource(Res::string::add_all_to_playlist())));
+        VectorIcon(icons::list_plus(), Some(string_resource(Res::string::add_all_to_playlist())));
     });
 }

@@ -6,6 +6,7 @@ use crate::Res;
 use crate::konrul::{KonrulState, konrul_state};
 use crate::remote::{DeviceLoader, device_catalog, device_music, refresh};
 use crate::ui::detail::Detail;
+use crate::ui::icons;
 use crate::ui::lists::{AlbumGrid, ArtistList, TrackList};
 use crate::ui::shell::{BackBar, Screen};
 use kompoz::prelude::*;
@@ -82,7 +83,7 @@ pub fn DevicePage(id: String, wide: bool) {
             IconButton(
                 on_click = move || refresh(&again),
                 enabled = done,
-                content = || VectorIcon(Icons::Outlined::Refresh(), Some(string_resource(Res::string::refresh()))),
+                content = || VectorIcon(icons::reload(), Some(string_resource(Res::string::refresh()))),
             );
         });
         BackBar(name.clone(), actions = Some(actions));

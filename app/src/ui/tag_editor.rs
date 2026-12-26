@@ -6,6 +6,7 @@
 use crate::Res;
 use crate::tags::{self, Edit, Fields, Opened, TagsMessage};
 use crate::ui::glass::{OVERLAY_TINT, glass, menu_shape, overlay_glass};
+use crate::ui::icons;
 use crate::ui::lists::{BIG_COVER_PX, Cover};
 use crate::ui::shell::{BackBar, Message, Screen, messages_told, notify, pop, push};
 use kompoz::prelude::*;
@@ -348,7 +349,7 @@ fn EditorCover(opened: Opened, removed: MutableState<bool>, picked: Option<Vec<u
             content = move || match (shown.clone(), cached.clone()) {
                 (Some(bytes), _) => AsyncImage(bytes, None, modifier = Modifier.fill_max_size(), content_scale = ContentScale::Crop),
                 (None, Some((album_id, uri))) => Cover(album_id, uri, BIG_COVER_PX, Modifier.fill_max_size(), 0.dp()),
-                (None, None) => VectorIcon(Icons::Outlined::MusicNote(), None, tint = colors.on_surface_variant),
+                (None, None) => VectorIcon(icons::music_note(), None, tint = colors.on_surface_variant),
             },
         );
         let (shut, removed) = (menu.clone(), removed.clone());

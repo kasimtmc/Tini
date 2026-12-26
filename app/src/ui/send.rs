@@ -9,6 +9,7 @@ use crate::library::library;
 use crate::platform::bridge;
 use crate::player::player;
 use crate::transfers::{self, Kind};
+use crate::ui::icons;
 use crate::ui::shell::{Message, notify};
 use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -105,7 +106,7 @@ pub fn SendPicker() {
                         vertical_alignment = Alignment::CenterVertically,
                         horizontal_arrangement = Arrangement::spaced_by(16.dp()),
                         content = move || {
-                            VectorIcon(if phone { Icons::Outlined::Smartphone() } else { Icons::Outlined::Computer() }, None);
+                            VectorIcon(if phone { icons::mobile() } else { icons::desktop() }, None);
                             Text(name.clone(), max_lines = 1, overflow = TextOverflow::Ellipsis);
                         },
                     );
@@ -130,6 +131,6 @@ pub fn SendButton(ids: std::rc::Rc<Vec<i64>>) {
         return;
     }
     IconButton(on_click = move || send(ids.to_vec()), enabled = free(), content = || {
-        VectorIcon(Icons::AutoMirrored::Outlined::Send(), Some(string_resource(Res::string::send_to())));
+        VectorIcon(icons::paper_plane(), Some(string_resource(Res::string::send_to())));
     });
 }

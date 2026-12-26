@@ -4,6 +4,7 @@
 use crate::Res;
 use crate::player::player;
 use crate::remote::remote_tracks;
+use crate::ui::icons;
 use crate::ui::shell::drain_notices;
 use crate::ui::glass::{menu_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -28,7 +29,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
         let c = open.clone();
         DropdownMenuItem(
             text = || Text(string_resource(Res::string::play_next())),
-            leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::QueueMusic(), None)) as std::rc::Rc<dyn Fn()>),
+            leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::list_ordered(), None)) as std::rc::Rc<dyn Fn()>),
             on_click = move || {
                 a.set(false);
                 know(&d1, id);
@@ -38,7 +39,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
         );
         DropdownMenuItem(
             text = || Text(string_resource(Res::string::add_to_queue())),
-            leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), None)) as std::rc::Rc<dyn Fn()>),
+            leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::list_plus(), None)) as std::rc::Rc<dyn Fn()>),
             on_click = move || {
                 b.set(false);
                 know(&d2, id);
@@ -51,7 +52,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
             let f = open.clone();
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::add_to_playlist_menu())),
-                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), None)) as std::rc::Rc<dyn Fn()>),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::list_plus(), None)) as std::rc::Rc<dyn Fn()>),
                 on_click = move || {
                     f.set(false);
                     crate::ui::add_to_playlist::open_picker(vec![id]);
@@ -63,7 +64,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
             let e = open.clone();
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::send_to())),
-                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::Send(), None)) as std::rc::Rc<dyn Fn()>),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::paper_plane(), None)) as std::rc::Rc<dyn Fn()>),
                 // (one transfer at a time)
                 enabled = crate::transfers::running().is_none(),
                 on_click = move || {
@@ -77,7 +78,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
             let g = open.clone();
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::edit_info())),
-                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::Outlined::Edit(), None)) as std::rc::Rc<dyn Fn()>),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::pencil(), None)) as std::rc::Rc<dyn Fn()>),
                 on_click = move || {
                     g.set(false);
                     crate::ui::tag_editor::open_editor(vec![id]);
@@ -88,7 +89,7 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
         if let Some(d) = d3 {
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::download_here())),
-                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::Outlined::Download(), None)) as std::rc::Rc<dyn Fn()>),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(icons::download(), None)) as std::rc::Rc<dyn Fn()>),
                 // (one transfer at a time)
                 enabled = crate::transfers::running().is_none(),
                 on_click = move || {

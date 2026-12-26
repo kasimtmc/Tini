@@ -7,6 +7,7 @@
 
 use crate::Res;
 use crate::library::{library, status};
+use crate::ui::icons;
 use crate::ui::lists::{AlbumRow, ArtistRow, TrackRow, known_bad, tap_track};
 use crate::ui::shell::{Screen, pop, push};
 use kompoz::prelude::*;
@@ -99,14 +100,14 @@ fn SearchBar(field: TextFieldState, focus: FocusRequester) {
                     pop();
                 },
                 content = || {
-                    VectorIcon(Icons::AutoMirrored::Filled::ArrowBack(), Some(string_resource(Res::string::back())))
+                    VectorIcon(icons::arrow_left(), Some(string_resource(Res::string::back())))
                 },
             );
             TextField(
                 field.clone(),
                 modifier = Modifier.weight(1.0).padding_sides(end = 12.dp()).test_tag("search_field").focus_requester(&focus),
                 placeholder = Some(Rc::new(|| Text(string_resource(Res::string::search_hint()))) as Rc<dyn Fn()>),
-                leading_icon = Some(Rc::new(|| VectorIcon(Icons::Outlined::Search(), None)) as Rc<dyn Fn()>),
+                leading_icon = Some(Rc::new(|| VectorIcon(icons::search(), None)) as Rc<dyn Fn()>),
                 line_limits = TextFieldLineLimits::SingleLine,
                 shape = Arc::new(RoundedCornerShape(28.dp())),
                 colors = TextFieldDefaults.colors(

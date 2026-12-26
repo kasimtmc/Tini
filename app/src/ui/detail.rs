@@ -6,6 +6,7 @@ use crate::Res;
 use crate::library::Catalog;
 use crate::player::player;
 use crate::remote::remote_tracks;
+use crate::ui::icons;
 use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
 use crate::ui::glass::{menu_shape, overlay_glass};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
@@ -124,7 +125,7 @@ fn AlbumMenu(ids: Rc<Vec<i64>>) {
     Box(content = move || {
         let (opener, shut, menu, ids) = (open.clone(), open.clone(), open.clone(), ids.clone());
         IconButton(modifier = Modifier.test_tag("album_menu"), on_click = move || opener.set(true), content = || {
-            VectorIcon(Icons::Filled::MoreVert(), Some(string_resource(Res::string::more_options())));
+            VectorIcon(icons::more_vertical(), Some(string_resource(Res::string::more_options())));
         });
         DropdownMenu(
             container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
@@ -132,7 +133,7 @@ fn AlbumMenu(ids: Rc<Vec<i64>>) {
             let (menu, ids) = (menu.clone(), ids.clone());
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::edit_album())),
-                leading_icon = Some(Rc::new(|| VectorIcon(Icons::Outlined::Edit(), None)) as Rc<dyn Fn()>),
+                leading_icon = Some(Rc::new(|| VectorIcon(icons::pencil(), None)) as Rc<dyn Fn()>),
                 on_click = move || {
                     menu.set(false);
                     crate::ui::tag_editor::open_editor(ids.to_vec());
@@ -186,12 +187,12 @@ pub fn DetailHeaderArt(title: String, subtitle: String, art: Option<Rc<dyn Fn()>
                 let (a, b) = (a.clone(), b.clone());
                 let (da, db) = (device.clone(), device.clone());
                 Button(on_click = move || play_all(da.as_deref(), &a, false), content = || {
-                    VectorIcon(Icons::Filled::PlayArrow(), None, modifier = Modifier.size(20.dp()));
+                    VectorIcon(icons::play(), None, modifier = Modifier.size(20.dp()));
                     Spacer(modifier = Modifier.width(8.dp()));
                     Text(string_resource(Res::string::play()));
                 });
                 FilledTonalButton(on_click = move || play_all(db.as_deref(), &b, true), content = || {
-                    VectorIcon(Icons::Filled::Shuffle(), None, modifier = Modifier.size(20.dp()));
+                    VectorIcon(icons::shuffle(), None, modifier = Modifier.size(20.dp()));
                     Spacer(modifier = Modifier.width(8.dp()));
                     Text(string_resource(Res::string::shuffle()));
                 });

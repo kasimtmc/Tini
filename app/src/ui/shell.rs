@@ -10,6 +10,7 @@ use crate::Res;
 use crate::library::local_catalog;
 use crate::player::{Notice, player};
 use crate::ui::glass::glass;
+use crate::ui::icons;
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
 use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
 use kompoz::prelude::*;
@@ -34,20 +35,15 @@ pub enum Tab {
 pub const TABS: [Tab; 6] = [Tab::Artists, Tab::Albums, Tab::Tracks, Tab::Folders, Tab::Playlists, Tab::Devices];
 
 impl Tab {
-    pub fn icon(self, selected: bool) -> ImageVector {
-        match (self, selected) {
-            (Tab::Artists, true) => Icons::Filled::Person(),
-            (Tab::Artists, false) => Icons::Outlined::Person(),
-            (Tab::Albums, true) => Icons::Filled::Album(),
-            (Tab::Albums, false) => Icons::Outlined::Album(),
-            (Tab::Tracks, true) => Icons::Filled::MusicNote(),
-            (Tab::Tracks, false) => Icons::Outlined::MusicNote(),
-            (Tab::Folders, true) => Icons::Filled::Folder(),
-            (Tab::Folders, false) => Icons::Outlined::Folder(),
-            (Tab::Playlists, true) => Icons::AutoMirrored::Filled::QueueMusic(),
-            (Tab::Playlists, false) => Icons::AutoMirrored::Outlined::QueueMusic(),
-            (Tab::Devices, true) => Icons::Filled::Devices(),
-            (Tab::Devices, false) => Icons::Outlined::Devices(),
+    /// Its icon (the same selected or not: the selection shows in its color).
+    pub fn icon(self) -> ImageVector {
+        match self {
+            Tab::Artists => icons::user(),
+            Tab::Albums => icons::vinyl(),
+            Tab::Tracks => icons::music_note(),
+            Tab::Folders => icons::folder(),
+            Tab::Playlists => icons::playlist(),
+            Tab::Devices => icons::devices(),
         }
     }
 
@@ -445,11 +441,11 @@ fn TopActions(modifier: Modifier) {
     Row(modifier = modifier.window_insets_padding(WindowInsets::status_bars()).padding(8.dp()), content = || {
         IconButton(
             on_click = crate::ui::search::open,
-            content = || VectorIcon(Icons::Outlined::Search(), Some(string_resource(Res::string::search()))),
+            content = || VectorIcon(icons::search(), Some(string_resource(Res::string::search()))),
         );
         IconButton(
             on_click = || push(Screen::Settings),
-            content = || VectorIcon(Icons::Outlined::Settings(), Some(string_resource(Res::string::settings()))),
+            content = || VectorIcon(icons::settings(), Some(string_resource(Res::string::settings()))),
         );
     });
 }
@@ -474,7 +470,7 @@ fn TabPill(now: Tab) {
                     on_click = move || set_tab(each),
                     content = move || {
                         VectorIcon(
-                            each.icon(on),
+                            each.icon(),
                             Some(tab_name(each)),
                             tint = colors.on_surface.copy(alpha = alpha),
                             modifier = Modifier.size(26.dp()),
@@ -506,7 +502,7 @@ pub fn BackBar(title: String, #[default(None)] actions: Option<Rc<dyn Fn()>>) {
                     pop();
                 },
                 content = || {
-                    VectorIcon(Icons::AutoMirrored::Filled::ArrowBack(), Some(string_resource(Res::string::back())))
+                    VectorIcon(icons::arrow_left(), Some(string_resource(Res::string::back())))
                 },
             );
         },

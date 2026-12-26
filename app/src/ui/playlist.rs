@@ -6,6 +6,7 @@ use crate::Res;
 use crate::library::{library, local_catalog};
 use crate::playlists::{self, Cover as PlaylistCoverKind, Entry, Playlist, Refusal};
 use crate::ui::detail::DetailHeaderArt;
+use crate::ui::icons;
 use crate::ui::lists::{BIG_COVER_PX, Cover, ListHeader, ROW_COVER_PX, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::queue::{SwipedAway, swiping_tint};
@@ -105,7 +106,7 @@ pub fn PlaylistCover(cover: PlaylistCoverKind, px: u32, modifier: Modifier, corn
                 modifier = modifier.clip(RoundedCornerShape(corner)).background(colors.secondary_container),
                 content_alignment = Alignment::Center,
                 content = move || {
-                    VectorIcon(Icons::AutoMirrored::Outlined::QueueMusic(), None::<String>, tint = colors.on_secondary_container)
+                    VectorIcon(icons::playlist(), None::<String>, tint = colors.on_secondary_container)
                 },
             ),
         },
@@ -149,7 +150,7 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
         let (rename_dialog, delete_dialog) = (rename_dialog.clone(), delete_dialog.clone());
         let opener = open.clone();
         IconButton(modifier = Modifier.test_tag("playlist_menu"), on_click = move || opener.set(true), content = || {
-            VectorIcon(Icons::Filled::MoreVert(), Some(string_resource(Res::string::more_options())));
+            VectorIcon(icons::more_vertical(), Some(string_resource(Res::string::more_options())));
         });
         DropdownMenu(
             container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
@@ -428,7 +429,7 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
                                 modifier = Modifier.size(48.dp()).clip(RoundedCornerShape(8.dp())).background(colors.surface_container_high),
                                 content_alignment = Alignment::Center,
                                 content = move || {
-                                    VectorIcon(Icons::Outlined::MusicNote(), None, tint = colors.on_surface_variant)
+                                    VectorIcon(icons::music_note(), None, tint = colors.on_surface_variant)
                                 },
                             );
                         }
@@ -451,7 +452,7 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
                         content_alignment = Alignment::Center,
                         content = move || {
                             VectorIcon(
-                                Icons::Filled::DragHandle(),
+                                icons::drag_vertical(),
                                 Some(string_resource(Res::string::drag_to_reorder())),
                                 tint = colors.on_surface_variant,
                             )

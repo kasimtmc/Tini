@@ -34,3 +34,5 @@ The APK is left in `android/app/build/outputs/apk/release/`. It is unsigned unle
 ## License
 
 GPL-3.0-or-later (see [LICENSE](LICENSE)).
+
+The icons are coolicons' bulk-round set by Kryston Schwarze, under the MIT license ([LICENSES/coolicons.txt](LICENSES/coolicons.txt), also shipped in the APK).

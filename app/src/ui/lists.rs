@@ -8,6 +8,7 @@ use crate::Res;
 use crate::library::{Catalog, cover_path, library, status, views};
 use crate::player::player;
 use crate::remote::remote_tracks;
+use crate::ui::icons;
 use crate::ui::shell::{Message, Screen, drain_notices, notify, push};
 use kompoz::prelude::*;
 use std::collections::HashSet;
@@ -79,7 +80,7 @@ pub fn Cover(album_id: i64, uri: String, px: u32, modifier: Modifier, corner: Dp
                 modifier = Modifier.fill_max_size(),
                 content_scale = ContentScale::Crop,
             ),
-            None => VectorIcon(Icons::Outlined::MusicNote(), None, tint = colors.on_surface_variant),
+            None => VectorIcon(icons::music_note(), None, tint = colors.on_surface_variant),
         },
     );
 }
@@ -247,7 +248,7 @@ pub fn ArtistRow(a: Artist, device: Option<String>) {
         None => Screen::Artist(a.name.clone()),
     };
     Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(screen.clone())), content = move || {
-        RowBody(name.clone(), subtitle.clone(), || RoundIcon(Icons::Outlined::Person()));
+        RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::user()));
     });
 }
 
@@ -266,7 +267,7 @@ fn FolderRow(f: Folder) {
     let subtitle = track_count(f.track_ids.len());
     let path = f.path.clone();
     Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
-        RowBody(name.clone(), subtitle.clone(), || RoundIcon(Icons::Outlined::Folder()));
+        RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::folder()));
     });
 }
 

@@ -540,15 +540,12 @@ dependencies = [
  "kompoz-audio-tags",
  "kompoz-coil",
  "kompoz-coroutines",
- "kompoz-file-icons",
  "kompoz-foundation",
  "kompoz-gpu",
  "kompoz-graphics",
  "kompoz-kotlin-macro",
  "kompoz-lifecycle",
  "kompoz-macros",
- "kompoz-material-icons-core",
- "kompoz-material-icons-extended",
  "kompoz-material-ripple",
  "kompoz-material3",
  "kompoz-material3-ripple",
@@ -682,17 +679,6 @@ version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
 
 [[package]]
-name = "kompoz-file-icons"
-version = "0.4.0"
-source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
-dependencies = [
- "kompoz-material-icons-core",
- "kompoz-material-icons-extended",
- "kompoz-mime",
- "kompoz-runtime",
-]
-
-[[package]]
 name = "kompoz-flac"
 version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
@@ -789,23 +775,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "kompoz-material-icons-core"
-version = "0.4.0"
-source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
-dependencies = [
- "kompoz-graphics",
- "kompoz-runtime",
-]
-
-[[package]]
-name = "kompoz-material-icons-extended"
-version = "0.4.0"
-source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
-dependencies = [
- "kompoz-material-icons-core",
 ]
 
 [[package]]
@@ -1021,11 +990,6 @@ dependencies = [
  "kompoz-ui",
  "kompoz-video",
 ]
-
-[[package]]
-name = "kompoz-mime"
-version = "0.4.0"
-source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
 
 [[package]]
 name = "kompoz-mp3"

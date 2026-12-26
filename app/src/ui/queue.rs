@@ -3,6 +3,7 @@
 
 use crate::Res;
 use crate::player::player;
+use crate::ui::icons;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::shell::{BackBar, drain_notices};
@@ -34,7 +35,7 @@ pub fn QueueScreen() {
     let save_button: Rc<dyn Fn()> = Rc::new(move || {
         let local = local.clone();
         IconButton(on_click = move || crate::ui::add_to_playlist::open_new(local.to_vec()), enabled = !local.is_empty(), content = || {
-            VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), Some(string_resource(Res::string::save_queue_as_playlist())));
+            VectorIcon(icons::list_plus(), Some(string_resource(Res::string::save_queue_as_playlist())));
         });
     });
     Column(modifier = Modifier.fill_max_size(), content = move || {
@@ -92,7 +93,7 @@ pub fn SwipedAway(state: SwipeToDismissBoxState, description: String) {
                 // (24 dp in from the edge, 24 dp wide, 24 dp to spare)
                 if uncovered >= 72.dp() {
                     VectorIcon(
-                        Icons::Outlined::Delete(),
+                        icons::trash(),
                         Some(description.clone()),
                         tint = colors.on_error_container,
                         modifier = Modifier.padding_hv(24.dp(), 0.dp()),
@@ -160,14 +161,14 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
                         );
                     });
                     if current {
-                        VectorIcon(Icons::Filled::GraphicEq(), None, tint = colors.primary);
+                        VectorIcon(icons::waveform(), None, tint = colors.primary);
                     }
                     Box(
                         modifier = Modifier.size(48.dp()).draggable_handle(),
                         content_alignment = Alignment::Center,
                         content = move || {
                             VectorIcon(
-                                Icons::Filled::DragHandle(),
+                                icons::drag_vertical(),
                                 Some(string_resource(Res::string::drag_to_reorder())),
                                 tint = colors.on_surface_variant,
                             )

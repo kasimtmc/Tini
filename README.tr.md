@@ -34,3 +34,5 @@ APK `android/app/build/outputs/apk/release/` altında çıkar. `TINI_KEYSTORE`, 
 ## Lisans
 
 GPL-3.0-or-later (bkz. [LICENSE](LICENSE)).
+
+İkonlar Kryston Schwarze'nin coolicons setinin bulk-round stilidir, MIT lisanslı ([LICENSES/coolicons.txt](LICENSES/coolicons.txt), APK'nın içinde de taşınır).

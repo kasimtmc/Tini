@@ -17,7 +17,7 @@ pub fn Rail(now: Tab) {
                 NavigationRailItem(
                     selected = on,
                     on_click = move || set_tab(each),
-                    icon = move || VectorIcon(each.icon(on), None),
+                    icon = move || VectorIcon(each.icon(), None),
                     label = Some(Rc::new(move || Text(tab_name(each))) as Rc<dyn Fn()>),
                 );
             }

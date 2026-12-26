@@ -6,6 +6,7 @@ use crate::Res;
 use crate::konrul::{KonrulState, konrul_state};
 use crate::player::player;
 use crate::library::cover_path;
+use crate::ui::icons;
 use crate::ui::lists::{BIG_COVER_PX, Cover};
 use crate::ui::mini_player::{PlayPauseIcon, artist_or_unknown};
 use crate::ui::seek_bar::SeekBar;
@@ -72,7 +73,7 @@ fn Page(current: Option<Track>, wide: bool) {
             IconButton(
                 on_click = || push(Screen::Queue),
                 content = || {
-                    VectorIcon(Icons::AutoMirrored::Filled::QueueMusic(), Some(string_resource(Res::string::queue())))
+                    VectorIcon(icons::list_ordered(), Some(string_resource(Res::string::queue())))
                 },
             );
         });
@@ -176,21 +177,21 @@ fn Controls() {
         vertical_alignment = Alignment::CenterVertically,
         content = move || {
             IconToggleButton(checked = shuffle, on_checked_change = |on: bool| act(|p| p.set_shuffle(on)), content = move || {
-                VectorIcon(Icons::Filled::Shuffle(), Some(string_resource(Res::string::shuffle())), tint = tint(shuffle));
+                VectorIcon(icons::shuffle(), Some(string_resource(Res::string::shuffle())), tint = tint(shuffle));
             });
             IconButton(on_click = || act(|p| p.previous()), modifier = Modifier.size(56.dp()), content = || {
-                VectorIcon(Icons::Filled::SkipPrevious(), Some(string_resource(Res::string::previous())), modifier = Modifier.size(36.dp()));
+                VectorIcon(icons::skip_back(), Some(string_resource(Res::string::previous())), modifier = Modifier.size(36.dp()));
             });
             FilledIconButton(on_click = || act(|p| p.toggle()), modifier = Modifier.size(72.dp()), content = move || {
                 PlayPauseIcon(playing, 36.dp());
             });
             IconButton(on_click = || act(|p| p.next()), modifier = Modifier.size(56.dp()), content = || {
-                VectorIcon(Icons::Filled::SkipNext(), Some(string_resource(Res::string::next())), modifier = Modifier.size(36.dp()));
+                VectorIcon(icons::skip_forward(), Some(string_resource(Res::string::next())), modifier = Modifier.size(36.dp()));
             });
             let (icon, label) = match repeat {
-                Repeat::Off => (Icons::Filled::Repeat(), Res::string::repeat_off()),
-                Repeat::All => (Icons::Filled::Repeat(), Res::string::repeat_all()),
-                Repeat::One => (Icons::Filled::RepeatOne(), Res::string::repeat_one()),
+                Repeat::Off => (icons::repeat(), Res::string::repeat_off()),
+                Repeat::All => (icons::repeat(), Res::string::repeat_all()),
+                Repeat::One => (icons::repeat_one(), Res::string::repeat_one()),
             };
             IconButton(
                 on_click = move || act(|p| p.set_repeat(next_repeat(p.repeat()))),

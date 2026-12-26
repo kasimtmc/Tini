@@ -3,6 +3,7 @@
 
 use crate::Res;
 use crate::konrul::{KonrulState, konrul_state, read_devices, set_konrul_state};
+use crate::ui::icons;
 use crate::ui::lists::ListHeader;
 use crate::ui::shell::{Screen, push};
 use kompoz::prelude::*;
@@ -78,7 +79,7 @@ fn Said(state: KonrulState) {
 fn DeviceRow(d: Device) {
     let colors = MaterialTheme::color_scheme();
     let status = string_resource(if d.online { Res::string::device_online() } else { Res::string::device_offline() });
-    let icon = if d.platform == "android" { Icons::Outlined::Smartphone() } else { Icons::Outlined::Computer() };
+    let icon = if d.platform == "android" { icons::mobile() } else { icons::desktop() };
     let id = d.id.clone();
     let name = d.name.clone();
     // (an offline device is dimmer, but still opens: its page says why there is nothing)
