@@ -158,8 +158,16 @@ pub fn skip_restore() {
 #[doc(hidden)]
 pub fn install_library(lib: Library) {
     let views = Views::new(&lib);
-    *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(lib);
+    let lib = Arc::new(lib);
+    *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = lib.clone();
     *VIEWS.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(views);
+    forget_saved_covers(&lib);
+}
+
+/// After a tags save, the covers of its tracks' old and new albums forgotten once the library was read again (the
+/// system's scan done: what was cached before it may be the old picture).
+fn forget_saved_covers(lib: &Library) {
+    forget_covers(&crate::tags::covers_to_forget(lib));
 }
 
 /// Keeps the player's queue (the app leaving the front). Not before the saved one was restored: an empty queue
@@ -180,6 +188,7 @@ fn read(permission: Permission, read: Option<(Arc<Library>, Arc<Views>)>) {
     };
     *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = lib.clone();
     *VIEWS.write().unwrap_or_else(|e| e.into_inner()) = views;
+    forget_saved_covers(&lib);
     let p = crate::player::player();
     p.library_reloaded(lib.clone());
     if !RESTORED.with(|r| r.replace(true)) {

@@ -4,16 +4,18 @@
 //! bridge.
 //!
 //! Saving: one consent for all the files of the save; then (on a worker: a file may be rewritten whole) each file
-//! written in order, stopping at the first that fails; the written files' albums' cached covers forgotten and the
-//! files rescanned (the library then reads them again); a refusal or a failure told once.
+//! written in order on one of KompozR's workers (never a thread of its own: one attached to the JVM by a bridge call
+//! must never end attached, ART aborts the app), stopping at the first that fails; the written files' albums' cached
+//! covers forgotten and the files rescanned; once the library has read them again, their old and new albums' covers
+//! forgotten again (redrawn before the system's scan, they were cached as they were); a refusal or a failure told
+//! once.
 
 use crate::picker::{PickFor, Picked};
 use crate::platform::{TrackFile, bridge};
 use crate::ui::shell::{Message, notify};
 use kompoz::audio_tags::{AudioTags, Picture, PictureType, TagError};
 use kompoz::prelude::*;
-use std::sync::{Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::{Condvar, Mutex, OnceLock};
 use tini_library::Track;
 
 /// The editable fields of one file, as read (none: the file has no such tag).
@@ -231,6 +233,9 @@ fn with_file<T>(
         #[cfg(unix)]
         TrackFile::Fd(fd) => {
             use std::os::fd::FromRawFd;
+            if fd < 0 {
+                return Err(TagError::Io("no descriptor".into()));
+            }
             // SAFETY: the descriptor is the platform's, handed over: owned here, closed when `owned` drops (the
             // crate's reads and saves work on duplicates of it).
             let owned = unsafe { std::fs::File::from_raw_fd(fd) };
@@ -245,10 +250,12 @@ fn with_file<T>(
 }
 
 /// The tracks' fields for the editor (and the first one's cover); `None` if any of them isn't the phone's, can't be
-/// opened or read, or is in a format whose tags Tını doesn't write. A cover picked for an earlier editor is dropped.
+/// opened or read, or is in a format whose tags Tını doesn't write, or while a save is written (its files may be
+/// half moved). A cover picked, or being picked, for an earlier editor is dropped.
 pub fn open(ids: &[i64]) -> Option<Opened> {
     picked_state().set(None);
-    if ids.is_empty() {
+    crate::picker::take(|w| *w == PickFor::TrackCover);
+    if ids.is_empty() || *lock(&busy().0) {
         return None;
     }
     let tracks: Vec<Track> = ids.iter().map(|&id| local_track(id)).collect::<Option<_>>()?;
@@ -268,8 +275,8 @@ pub fn open(ids: &[i64]) -> Option<Opened> {
 
 /// A save waiting for the user's consent.
 struct Pending {
-    /// The tracks' uris and album ids, in order.
-    tracks: Vec<(String, i64)>,
+    /// The tracks' ids, uris and album ids, in order.
+    tracks: Vec<(i64, String, i64)>,
     edit: Edit,
 }
 
@@ -278,25 +285,56 @@ fn pending() -> &'static Mutex<Option<Pending>> {
     PENDING.get_or_init(|| Mutex::new(None))
 }
 
-/// The save being written (its worker).
-fn saving() -> &'static Mutex<Option<JoinHandle<()>>> {
-    static SAVING: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
-    SAVING.get_or_init(|| Mutex::new(None))
+/// Whether a save is being written, and its end told.
+fn busy() -> &'static (Mutex<bool>, Condvar) {
+    static BUSY: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+    BUSY.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+/// Clears the busy flag when the save's work ends, however it ends.
+struct Busy;
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let (flag, ended) = busy();
+        *lock(flag) = false;
+        ended.notify_all();
+    }
+}
+
+/// The written tracks (ids) and their albums before the save, whose covers are forgotten again once the library has
+/// been read again after their rescan.
+fn to_refresh() -> &'static Mutex<Option<(Vec<i64>, Vec<i64>)>> {
+    static REFRESH: OnceLock<Mutex<Option<(Vec<i64>, Vec<i64>)>>> = OnceLock::new();
+    REFRESH.get_or_init(|| Mutex::new(None))
+}
+
+/// The albums whose covers are forgotten now that `lib` was read (once after a save): the written tracks' albums
+/// before it and in `lib`. Called by the library on each read.
+pub fn covers_to_forget(lib: &tini_library::Library) -> Vec<i64> {
+    let Some((ids, mut albums)) = lock(to_refresh()).take() else { return Vec::new() };
+    for id in ids {
+        if let Some(a) = lib.get(id).map(|t| t.album_id).filter(|a| !albums.contains(a)) {
+            albums.push(a);
+        }
+    }
+    albums
 }
 
 /// Writes `edit` into the tracks' files once the user agrees (one consent for all of them). A track that isn't the
 /// phone's, or a save while another one waits or is written, is told as a failure.
 pub fn save(ids: &[i64], edit: Edit) {
-    let Some(tracks) = ids.iter().map(|&id| local_track(id).map(|t| (t.uri, t.album_id))).collect::<Option<Vec<_>>>()
+    let Some(tracks) =
+        ids.iter().map(|&id| local_track(id).map(|t| (id, t.uri, t.album_id))).collect::<Option<Vec<_>>>()
     else {
         return tell(TagsMessage::Failed);
     };
     if tracks.is_empty() {
         return;
     }
-    let uris: Vec<String> = tracks.iter().map(|(u, _)| u.clone()).collect();
+    let uris: Vec<String> = tracks.iter().map(|(_, u, _)| u.clone()).collect();
     {
-        let busy = lock(saving()).as_ref().is_some_and(|h| !h.is_finished());
+        let busy = *lock(&busy().0);
         let mut p = lock(pending());
         if p.is_some() || busy {
             return tell(TagsMessage::Failed);
@@ -316,40 +354,49 @@ fn write(uri: &str, edit: &Edit) -> Result<(), TagError> {
 }
 
 /// The user's answer to the consent dialog. Refused: nothing is written, the user is told. Granted: the files are
-/// written in order on a worker, up to the first that fails; what was written has its albums' covers forgotten and
-/// is rescanned; a failure is told.
+/// written in order on a worker, up to the first that fails (or panics); what was written has its albums' covers
+/// forgotten (and again after the library's next read) and is rescanned; a failure is told.
 pub fn consented(granted: bool) {
     let Some(p) = lock(pending()).take() else { return };
     if !granted {
         return tell(TagsMessage::Refused);
     }
-    let worker = std::thread::Builder::new().name("tini-tags".into()).spawn(move || {
-        let mut written = Vec::new();
-        let mut albums = Vec::new();
-        let mut failed = false;
-        for (uri, album) in &p.tracks {
-            if let Err(e) = write(uri, &p.edit) {
-                bridge().log(&format!("tags: a save failed ({})", kind(&e)));
-                failed = true;
-                break;
+    *lock(&busy().0) = true;
+    kompoz::coroutines::run_in_background(move || {
+        let _busy = Busy;
+        let mut written: Vec<(i64, String, i64)> = Vec::new();
+        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for t in &p.tracks {
+                if let Err(e) = write(&t.1, &p.edit) {
+                    bridge().log(&format!("tags: a save failed ({})", kind(&e)));
+                    return false;
+                }
+                written.push(t.clone());
             }
-            written.push(uri.clone());
-            if !albums.contains(album) {
-                albums.push(*album);
+            true
+        }));
+        let failed = !matches!(finished, Ok(true));
+        if finished.is_err() {
+            bridge().log("tags: a save panicked");
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !written.is_empty() {
+                let mut albums = Vec::new();
+                for (_, _, a) in &written {
+                    if !albums.contains(a) {
+                        albums.push(*a);
+                    }
+                }
+                let ids = written.iter().map(|(id, _, _)| *id).collect();
+                *lock(to_refresh()) = Some((ids, albums.clone()));
+                crate::library::forget_covers(&albums);
+                bridge().rescan(&written.iter().map(|(_, u, _)| u.clone()).collect::<Vec<_>>());
             }
-        }
-        if !written.is_empty() {
-            crate::library::forget_covers(&albums);
-            bridge().rescan(&written);
-        }
+        }));
         if failed {
             tell(TagsMessage::Failed);
         }
     });
-    match worker {
-        Ok(h) => *lock(saving()) = Some(h),
-        Err(_) => tell(TagsMessage::Failed),
-    }
 }
 
 /// A save's error for the log: its kind only (an I/O error's words may name the file).
@@ -363,9 +410,10 @@ fn kind(e: &TagError) -> &'static str {
 /// Waits for the save being written, if any (a test's).
 #[doc(hidden)]
 pub fn wait_saved() {
-    let h = lock(saving()).take();
-    if let Some(h) = h {
-        let _ = h.join();
+    let (flag, ended) = busy();
+    let mut b = lock(flag);
+    while *b {
+        b = ended.wait(b).unwrap_or_else(|e| e.into_inner());
     }
 }
 

@@ -34,7 +34,8 @@ pub fn take(want: impl Fn(&PickFor) -> bool) -> Option<PickFor> {
     if s.as_ref().is_some_and(want) { s.take() } else { None }
 }
 
-/// The platform's answer, handed to the owner the picker was shown for (none: nothing asked, it is dropped).
+/// The platform's answer, handed to the owner the picker was shown for (none: nothing asked, it is dropped). On the
+/// main thread, as the asks are: the slot is read here and taken by its owner.
 pub fn picked(answer: Picked) {
     let what = lock().clone();
     match what {

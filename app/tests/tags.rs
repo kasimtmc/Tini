@@ -212,7 +212,17 @@ struct Platform {
     /// The playlist files (for the picker's routing) and the pictures saved.
     lists: Vec<(PlaylistFile, Vec<u8>)>,
     pictures: Vec<(String, Vec<u8>)>,
+    /// The covers asked of the platform, by album id (each answered with a picture).
+    covers_asked: Vec<i64>,
+    /// Files handed over as descriptors instead of paths; `bad_fd`: a descriptor that isn't one (-1).
+    use_fds: bool,
+    bad_fd: bool,
+    /// An open for writing of this uri panics.
+    panic_on: Option<String>,
 }
+
+/// While set, an open for writing waits (a save kept busy).
+static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn platform() -> &'static Mutex<Platform> {
     static P: OnceLock<Mutex<Platform>> = OnceLock::new();
@@ -234,8 +244,9 @@ impl Bridge for FakeBridge {
     }
     fn request_permission(&self) {}
     fn open_app_settings(&self) {}
-    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
-        false
+    fn cover(&self, album_id: i64, _: &str, _: u32, out: &Path) -> bool {
+        platform().lock().unwrap().covers_asked.push(album_id);
+        std::fs::write(out, b"art").is_ok()
     }
     fn cache_dir(&self) -> PathBuf {
         cache()
@@ -244,9 +255,25 @@ impl Bridge for FakeBridge {
         cache()
     }
     fn open_track(&self, uri: &str, write: bool) -> Option<TrackFile> {
+        while write && HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let mut p = platform().lock().unwrap();
         p.opened.push((uri.to_string(), write));
-        p.files.iter().find(|(u, _)| u == uri).map(|(_, path)| TrackFile::Path(path.clone()))
+        if write && p.panic_on.as_deref() == Some(uri) {
+            drop(p);
+            panic!("the platform broke");
+        }
+        if p.bad_fd {
+            return Some(TrackFile::Fd(-1));
+        }
+        let path = p.files.iter().find(|(u, _)| u == uri).map(|(_, path)| path.clone())?;
+        if p.use_fds {
+            use std::os::fd::IntoRawFd;
+            let f = std::fs::OpenOptions::new().read(true).write(write).open(&path).ok()?;
+            return Some(TrackFile::Fd(f.into_raw_fd()));
+        }
+        Some(TrackFile::Path(path))
     }
     fn ask_tags_consent(&self, uris: &[String]) {
         let deny = {
@@ -487,6 +514,125 @@ fn picker_routes_to_tags_or_playlists() {
         picker::picked(Picked::Jpeg(b"late".to_vec()));
         assert_eq!(tags::picked_cover(), Some(jpeg()));
         tags::open(&[1]).expect("opened");
+        assert_eq!(tags::picked_cover(), None);
+    });
+}
+
+/// Waits (up to 5 s) for `done`.
+fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..500 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn covers_forgotten_again_after_the_reload() {
+    on_the_ui_thread(|| {
+        setup("covers-reload");
+        let dir = cache().join("covers");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("11-300.jpg"), b"other album's art").unwrap();
+        assert!(tini::library::cover_path(11, &uri(3), 300).is_some());
+        tags::save(&[1], Edit { album: Some(Some("Yeni".into())), cover: Some(Some(jpeg())), ..Edit::default() });
+        tags::wait_saved();
+        // (redrawn before the system's scan: the old art is cached again)
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_none());
+        assert!(eventually(|| dir.join("10-300.jpg").exists()));
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_some());
+        let asked = platform().lock().unwrap().covers_asked.iter().filter(|&&a| a == 10).count();
+
+        // (the scan's reload: track 1 now in album 11, which had a cover cached)
+        tini::library::install_library(Library::new(vec![local(1, 11, "tone.flac"), local(2, 10, "tone-v24.mp3")]));
+        assert!(!dir.join("10-300.jpg").exists());
+        assert!(!dir.join("11-300.jpg").exists());
+        assert!(tini::library::cover_path(10, &uri(2), 300).is_none());
+        assert!(eventually(|| platform().lock().unwrap().covers_asked.iter().filter(|&&a| a == 10).count() > asked));
+        assert!(tini::library::cover_path(11, &uri(1), 300).is_none());
+        assert!(eventually(|| platform().lock().unwrap().covers_asked.contains(&11)));
+
+        // (once: a later reload doesn't forget them again)
+        assert!(eventually(|| dir.join("11-300.jpg").exists()));
+        tini::library::install_library(Library::new(vec![local(1, 11, "tone.flac")]));
+        assert!(dir.join("11-300.jpg").exists());
+    });
+}
+
+#[test]
+fn a_save_while_one_is_written_is_refused() {
+    on_the_ui_thread(|| {
+        let paths = setup("busy");
+        HOLD.store(true, std::sync::atomic::Ordering::SeqCst);
+        tags::save(&[1], pop());
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[3], pop());
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Failed)));
+        // (nor can the editor read a file being written)
+        assert!(tags::open(&[1]).is_none());
+        HOLD.store(false, std::sync::atomic::Ordering::SeqCst);
+        tags::wait_saved();
+        assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));
+        assert_ne!(genre(&paths[2]).as_deref(), Some("Pop"));
+        assert_eq!(platform().lock().unwrap().consents, vec![vec![uri(1)]]);
+        // (and once written, the next one goes)
+        tags::save(&[3], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[2]).as_deref(), Some("Pop"));
+    });
+}
+
+#[test]
+fn a_panic_midway_is_told_and_the_written_rescanned() {
+    on_the_ui_thread(|| {
+        let paths = setup("panic");
+        platform().lock().unwrap().panic_on = Some(uri(2));
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[1, 2, 3], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));
+        assert_ne!(genre(&paths[2]).as_deref(), Some("Pop"));
+        assert_eq!(platform().lock().unwrap().rescans, vec![vec![uri(1)]]);
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Failed)));
+        // (not left busy)
+        platform().lock().unwrap().panic_on = None;
+        tags::save(&[3], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[2]).as_deref(), Some("Pop"));
+    });
+}
+
+#[test]
+fn descriptors_read_and_written() {
+    on_the_ui_thread(|| {
+        let paths = setup("fds");
+        platform().lock().unwrap().use_fds = true;
+        let opened = tags::open(&[1, 2]).expect("opened");
+        assert_eq!(opened.fields[0].genre.as_deref(), Some("Türk Sanat Müziği"));
+        tags::save(&[1, 2], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));
+        assert_eq!(genre(&paths[1]).as_deref(), Some("Pop"));
+        // (a descriptor that isn't one: not opened, no panic)
+        platform().lock().unwrap().bad_fd = true;
+        assert!(tags::open(&[1]).is_none());
+    });
+}
+
+#[test]
+fn a_fresh_editor_ignores_an_earlier_pick() {
+    on_the_ui_thread(|| {
+        setup("stale-pick");
+        tags::open(&[1]).expect("opened");
+        tags::choose_cover();
+        // (the editor closed, another opened before the picker answered)
+        tags::open(&[3]).expect("opened");
+        picker::picked(Picked::Jpeg(jpeg()));
         assert_eq!(tags::picked_cover(), None);
     });
 }
