@@ -117,6 +117,12 @@ pub fn remote_tracks(device: &str, ids: &[i64]) -> Vec<RemoteTrack> {
     ids.iter().filter_map(|id| by_id.get(id).map(|t| (*t).clone())).collect()
 }
 
+/// The address `device`'s file at `path` plays from (Konrul's `files.stream`, blocking), or the error code.
+pub fn stream_url(device: &str, path: &str) -> Result<String, String> {
+    let v = call("files.stream", json!({ "device": device, "path": path }))?;
+    v.get("url").and_then(serde_json::Value::as_str).map(str::to_string).ok_or_else(|| "bad_answer".to_string())
+}
+
 /// The devices whose pages are being asked now (one loading per device at a time).
 fn loading() -> &'static Mutex<HashSet<String>> {
     static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();

@@ -13,6 +13,14 @@
 //! `cache_dir()/unplayable.txt` (one id a line) and it is never queued again ([`Player::known_unplayable`]).
 //!
 //! The queue is kept in `data_dir()/queue.txt` on every track change and by [`Player::save`].
+//!
+//! Another device's tracks ([`Player::know`]) have negative ids and `konrul:` uris: the player finds a track in the
+//! library, else among the remote tracks it knows. Such a track isn't opened at once: the player asks for its stream
+//! URL ([`Player::pending_stream`]), which [`StreamResolver`] gets from Konrul's `files.stream` on a worker and hands
+//! back ([`Player::stream_ready`]); only the latest request's answer counts. A URL that fails once opened (Konrul
+//! restarted) is asked for again, once, before the track counts as failed. A track whose device can't be reached
+//! fails as any other while it should play; paused (a restored queue), it stays current, and play asks again. The
+//! remote tracks in the queue are kept with it, in `data_dir()/remote.txt` (one `RemoteTrack` row a line).
 
 #![allow(non_snake_case)]
 
@@ -25,6 +33,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tini_konrul::{RemoteTrack, is_remote_uri};
 use tini_library::{Format, Library, Queue, Repeat, Track};
 
 /// Within this of its duration, a track paused by the engine (not by the user) has ended.
@@ -74,6 +83,14 @@ pub enum Notice {
     NotSupportedYet { format: &'static str },
 }
 
+/// A remote track's stream URL to ask Konrul for (`files.stream`), for the request `generation`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamRequest {
+    pub generation: u64,
+    pub device: String,
+    pub path: String,
+}
+
 /// The queue and the backend playing it. One per app ([`player`]); a test makes its own ([`Player::with_backend`]).
 pub struct Player {
     backend: Box<dyn Backend>,
@@ -108,9 +125,39 @@ struct Inner {
     entries: Vec<u64>,
     /// The last key given.
     last_entry: u64,
+    /// The remote tracks the queue may hold, by id (with their library track).
+    remote: HashMap<i64, (RemoteTrack, Track)>,
+    /// The loaded track (a remote one) isn't open in the backend: its URL is being asked for, or couldn't be had.
+    unopened: bool,
+    /// The stream URL being asked for (the loaded track's).
+    asking: Option<StreamRequest>,
+    /// The last request's generation.
+    generation: u64,
+    /// The loaded remote track's URL was asked for again already (it went stale once).
+    retried: bool,
 }
 
 impl Inner {
+    /// Track `id`: the library's, else a known remote one.
+    fn track(&self, id: i64) -> Option<&Track> {
+        self.lib.get(id).or_else(|| self.remote.get(&id).map(|r| &r.1))
+    }
+
+    /// Whether `id` is a track the player can find.
+    fn has(&self, id: i64) -> bool {
+        self.track(id).is_some()
+    }
+
+    /// Asks for remote track `id`'s stream URL (a new generation); the track isn't open meanwhile.
+    fn ask(&mut self, id: i64) -> bool {
+        let Some((r, _)) = self.remote.get(&id) else { return false };
+        let (device, path) = (r.device.clone(), r.path.clone());
+        self.generation += 1;
+        self.asking = Some(StreamRequest { generation: self.generation, device, path });
+        self.unopened = true;
+        true
+    }
+
     /// The entries' keys again after the queue's order changed from `old`: a track still there keeps a key it had
     /// (its first ones first), a new one gets a new key.
     fn rekey(&mut self, old: &[i64]) {
@@ -179,17 +226,39 @@ impl Player {
 
     /// Whether `id` can be queued: in the library, a playable format, not known to fail.
     fn queueable(&self) -> impl Fn(&i64) -> bool + use<> {
-        let lib = self.inner.borrow().lib.clone();
+        let (lib, remote) = {
+            let i = self.inner.borrow();
+            let remote: HashMap<i64, bool> = i.remote.iter().map(|(id, (_, t))| (*id, t.playable())).collect();
+            (i.lib.clone(), remote)
+        };
         let bad = self.known_unplayable();
-        move |id| lib.get(*id).is_some_and(|t| t.playable() && !bad.contains(id))
+        move |id| match lib.get(*id) {
+            Some(t) => t.playable() && !bad.contains(id),
+            None => remote.get(id).copied().unwrap_or(false),
+        }
     }
 
-    /// Opens `id`, playing or paused, a seek waiting for it if any; kept as a track change.
+    /// Opens `id`, playing or paused, a seek waiting for it if any; kept as a track change. A remote track: its
+    /// stream URL asked for (the track opened as it comes, [`stream_ready`](Player::stream_ready)).
     fn load(&self, id: i64, play: bool, seek: Option<u64>) {
-        let Some(uri) = self.inner.borrow().lib.get(id).map(|t| t.uri.clone()) else { return };
-        self.backend.open(&uri);
-        if !play {
-            self.backend.pause();
+        let Some(uri) = self.inner.borrow().track(id).map(|t| t.uri.clone()) else { return };
+        if is_remote_uri(&uri) {
+            if !self.inner.borrow_mut().ask(id) {
+                return;
+            }
+            // (the track before it stops while the URL comes)
+            if matches!(self.backend.state(), BackendState::Playing | BackendState::Buffering) {
+                self.backend.pause();
+            }
+            self.inner.borrow_mut().retried = false;
+        } else {
+            self.backend.open(&uri);
+            if !play {
+                self.backend.pause();
+            }
+            let mut i = self.inner.borrow_mut();
+            i.asking = None;
+            i.unopened = false;
         }
         {
             let mut i = self.inner.borrow_mut();
@@ -239,7 +308,7 @@ impl Player {
         let kept: Vec<i64> = ids.iter().copied().filter(|id| ok(id)).collect();
         if kept.is_empty() {
             let mut i = self.inner.borrow_mut();
-            let format = ids.get(start).and_then(|id| i.lib.get(*id)).map_or(Format::Other, Track::format);
+            let format = ids.get(start).and_then(|id| i.track(*id)).map_or(Format::Other, Track::format);
             i.notices.push_back(Notice::NotSupportedYet { format: format.label() });
             return;
         }
@@ -318,9 +387,20 @@ impl Player {
             return;
         }
         let Some(id) = current else { return };
+        let (asking, unopened) = {
+            let i = self.inner.borrow();
+            (i.asking.is_some(), i.unopened)
+        };
+        if asking && loaded == Some(id) {
+            // (its URL is coming: it opens playing)
+            self.inner.borrow_mut().want_playing = true;
+            self.bump();
+            return;
+        }
         let broken = matches!(self.backend.state(), BackendState::Idle | BackendState::Failed(_));
-        if loaded != Some(id) || broken {
-            // (nothing open yet: restored before the library came; or it failed: tried again)
+        if loaded != Some(id) || broken || unopened {
+            // (nothing open yet: restored before the library came, or a device that couldn't be reached; or it
+            // failed: tried again)
             self.load(id, true, seek);
             return;
         }
@@ -371,7 +451,8 @@ impl Player {
     }
 
     pub fn seek(&self, ms: u64) {
-        let ready = matches!(self.backend.state(), BackendState::Playing | BackendState::Paused | BackendState::Ended);
+        let unopened = self.inner.borrow().unopened;
+        let ready = !unopened && matches!(self.backend.state(), BackendState::Playing | BackendState::Paused | BackendState::Ended);
         if ready {
             self.backend.seek(ms);
         }
@@ -459,7 +540,60 @@ impl Player {
     pub fn current(&self) -> Option<Track> {
         self.revision.get();
         let i = self.inner.borrow();
-        i.queue.current_id().and_then(|id| i.lib.get(id)).cloned()
+        i.queue.current_id().and_then(|id| i.track(id)).cloned()
+    }
+
+    /// The current track's device (its Konrul id), when it is another device's.
+    pub fn current_device(&self) -> Option<String> {
+        self.revision.get();
+        let i = self.inner.borrow();
+        i.queue.current_id().and_then(|id| i.remote.get(&id)).map(|(r, _)| r.device.clone())
+    }
+
+    /// Remote tracks the queue may hold (another device's, before they are played or queued).
+    pub fn know(&self, tracks: Vec<RemoteTrack>) {
+        let mut i = self.inner.borrow_mut();
+        for r in tracks {
+            let t = r.to_track();
+            i.remote.insert(t.id, (r, t));
+        }
+    }
+
+    /// The stream URL [`StreamResolver`] has to ask for, if any (a state: what reads it follows the player).
+    pub fn pending_stream(&self) -> Option<StreamRequest> {
+        self.revision.get();
+        self.inner.borrow().asking.clone()
+    }
+
+    /// The answer to the stream request `generation` (on the UI thread): its URL opened, or (an error code) the
+    /// track failed: skipped while it should play, else left current and unopened (play asks again). An answer to
+    /// an older request is ignored.
+    pub fn stream_ready(&self, generation: u64, result: Result<String, String>) {
+        let want = {
+            let mut i = self.inner.borrow_mut();
+            if i.asking.as_ref().is_none_or(|r| r.generation != generation) {
+                return;
+            }
+            i.asking = None;
+            i.want_playing
+        };
+        match result {
+            Ok(url) => {
+                self.backend.open(&url);
+                if !want {
+                    self.backend.pause();
+                }
+                let mut i = self.inner.borrow_mut();
+                i.unopened = false;
+                i.handled = false;
+            }
+            Err(_) if want => {
+                self.inner.borrow_mut().handled = true;
+                self.skip_failed();
+            }
+            Err(_) => {}
+        }
+        self.bump();
     }
 
     pub fn queue_ids(&self) -> Vec<i64> {
@@ -497,12 +631,22 @@ impl Player {
     }
 
     pub fn position_ms(&self) -> u64 {
-        let pending = self.inner.borrow().pending_seek;
-        pending.unwrap_or_else(|| self.backend.position_ms())
+        let (pending, unopened) = {
+            let i = self.inner.borrow();
+            (i.pending_seek, i.unopened)
+        };
+        // (a remote track not open yet: the backend's is the track's before it)
+        match unopened {
+            true => pending.unwrap_or(0),
+            false => pending.unwrap_or_else(|| self.backend.position_ms()),
+        }
     }
 
     /// The backend's, else the library's (before the media opened).
     pub fn duration_ms(&self) -> u64 {
+        if self.inner.borrow().unopened {
+            return self.current().map_or(0, |t| t.duration_ms);
+        }
         match self.backend.duration_ms() {
             0 => self.current().map_or(0, |t| t.duration_ms),
             d => d,
@@ -540,13 +684,15 @@ impl Player {
         }
     }
 
-    /// The library changed: tracks no longer in it leave the queue (a removed current one: the next plays).
+    /// The library changed: tracks no longer in it leave the queue (a removed current one: the next plays). Known
+    /// remote tracks stay.
     pub fn library_reloaded(&self, lib: Arc<Library>) {
         let (play, restored_seek) = {
             let mut i = self.inner.borrow_mut();
             let before = i.queue.current_id();
             let old = i.queue.items().to_vec();
-            i.queue.retain(|id| lib.get(id).is_some());
+            let remote: HashSet<i64> = i.remote.keys().copied().collect();
+            i.queue.retain(|id| lib.get(id).is_some() || remote.contains(&id));
             i.rekey(&old);
             i.lib = lib;
             // (the same current track never opened: a queue restored before the library came, opened paused)
@@ -564,32 +710,50 @@ impl Player {
         self.bump();
     }
 
-    /// Keeps the queue and the position in `data_dir()/queue.txt`.
+    /// Keeps the queue and the position in `data_dir()/queue.txt`, its remote tracks in `data_dir()/remote.txt`.
     pub fn save(&self) {
-        let text = self.inner.borrow().queue.to_text(self.position_ms());
+        let position = self.position_ms();
+        let (text, rows) = {
+            let i = self.inner.borrow();
+            let mut seen = HashSet::new();
+            let rows: String = i
+                .queue
+                .items()
+                .iter()
+                .filter(|id| seen.insert(**id))
+                .filter_map(|id| i.remote.get(id))
+                .map(|(r, _)| r.to_row() + "\n")
+                .collect();
+            (i.queue.to_text(position), rows)
+        };
         let dir = self.data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("queue.txt"), text);
+        let _ = std::fs::write(dir.join("remote.txt"), rows);
     }
 
-    /// The saved queue back, paused at its position, without the tracks no longer in the library.
+    /// The saved queue back, paused at its position, without the tracks no longer in the library (its remote
+    /// tracks, from `remote.txt`, stay).
     pub fn restore(&self) {
-        let text = std::fs::read_to_string(self.data_dir().join("queue.txt")).unwrap_or_default();
+        let dir = self.data_dir();
+        let rows = std::fs::read_to_string(dir.join("remote.txt")).unwrap_or_default();
+        self.know(rows.lines().filter_map(RemoteTrack::from_row).collect());
+        let text = std::fs::read_to_string(dir.join("queue.txt")).unwrap_or_default();
         let Some((queue, position)) = Queue::from_text(&text) else { return };
         let id = {
             let mut i = self.inner.borrow_mut();
             i.queue = queue;
             // (tracks deleted since it was saved leave it; a deleted current one: the next is current, at its start)
             let saved = i.queue.current_id();
-            let lib = i.lib.clone();
-            i.queue.retain(|id| lib.get(id).is_some());
+            let known: HashSet<i64> = i.queue.items().iter().copied().filter(|id| i.has(*id)).collect();
+            i.queue.retain(|id| known.contains(&id));
             i.rekey(&[]);
             i.want_playing = false;
             i.loaded = None;
             i.run.clear();
             let same = saved.is_some() && saved == i.queue.current_id();
             i.pending_seek = (same && position > 0).then_some(position);
-            i.queue.current_id().filter(|id| i.lib.get(*id).is_some())
+            i.queue.current_id().filter(|id| i.has(*id))
         };
         match id {
             Some(id) => {
@@ -606,7 +770,8 @@ impl Player {
         let state = self.backend.state();
         let (handled, want, pending) = {
             let i = self.inner.borrow();
-            if i.loaded.is_none() {
+            // (a remote track not open yet: the backend's state is the track's before it)
+            if i.loaded.is_none() || i.unopened {
                 return;
             }
             (i.handled, i.want_playing, i.pending_seek)
@@ -631,6 +796,9 @@ impl Player {
                 }
             }
             BackendState::Failed(_) => {
+                if self.ask_again() {
+                    return;
+                }
                 self.inner.borrow_mut().handled = true;
                 self.skip_failed();
             }
@@ -646,6 +814,25 @@ impl Player {
             BackendState::Ended | BackendState::Paused => {}
             BackendState::Idle | BackendState::Buffering => {}
         }
+    }
+
+    /// A remote track's URL failing for the first time since it loaded (Konrul restarted: its URLs died): asked for
+    /// again, to carry on where it was. False if it isn't remote or was asked again already.
+    fn ask_again(&self) -> bool {
+        let position = self.backend.position_ms();
+        {
+            let mut i = self.inner.borrow_mut();
+            let Some(id) = i.loaded else { return false };
+            if i.retried || !i.remote.contains_key(&id) || !i.ask(id) {
+                return false;
+            }
+            i.retried = true;
+            if i.pending_seek.is_none() && position > 0 {
+                i.pending_seek = Some(position);
+            }
+        }
+        self.bump();
+        true
     }
 
     /// Whether the open track's position is at its end.
@@ -670,10 +857,11 @@ impl Player {
     fn skip_failed(&self) {
         let failed = {
             let i = self.inner.borrow();
-            i.loaded.and_then(|id| i.lib.get(id)).cloned()
+            i.loaded.and_then(|id| i.track(id)).cloned()
         };
         let Some(failed) = failed else { return self.halt() };
-        if failed.format() == Format::Aac {
+        // (only the phone's own AAC files: another device's are read by Konrul, whatever MediaStore says)
+        if failed.id > 0 && failed.format() == Format::Aac {
             self.remember_unplayable(failed.id);
         }
         // (playing or paused as it was: a restored queue's track failing to open stays paused on the next one)
@@ -742,6 +930,23 @@ pub fn PlayerTicker() {
             }
             delay_ms(TICK_MS).await;
         }
+    });
+}
+
+/// Gets the stream URL the player asks for ([`Player::pending_stream`]): Konrul's `files.stream` on a worker (it
+/// blocks), the answer handed back on the UI thread ([`Player::stream_ready`]). Keyed on the request's generation: a
+/// newer request starts its own; an older answer is ignored by the player. The URL is never logged.
+#[kompozable]
+pub fn StreamResolver() {
+    let request = player().pending_stream();
+    let key = request.as_ref().map_or(0, |r| r.generation);
+    LaunchedEffect(key, async move {
+        let Some(r) = request else { return };
+        let generation = r.generation;
+        let result =
+            with_context_background(Dispatchers::IO, move || async move { crate::remote::stream_url(&r.device, &r.path) })
+                .await;
+        player().stream_ready(generation, result);
     });
 }
 

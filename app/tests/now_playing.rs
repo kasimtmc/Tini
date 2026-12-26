@@ -45,7 +45,20 @@ impl Bridge for FakeBridge {
     fn data_dir(&self) -> PathBuf {
         self.dir.join("data")
     }
+    /// Konrul with one paired device, d1 "Laptop", whose files stream.
+    fn konrul_call(&self, line: &str) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        let id = v["id"].as_u64()?;
+        let result = match v["method"].as_str()? {
+            "devices" => serde_json::json!([{ "id": "d1", "name": "Laptop", "platform": "linux", "online": true, "takes_fling": true }]),
+            "files.stream" => serde_json::json!({ "url": STREAM_URL, "size": 1 }),
+            _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
+        };
+        Some(serde_json::json!({ "id": id, "result": result }).to_string())
+    }
 }
+
+const STREAM_URL: &str = "http://127.0.0.1:1/token/r.flac";
 
 fn dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -395,5 +408,46 @@ fn backdrop_is_the_blurred_cover() {
         player().play_list(vec![1, 2, 3], 0);
         wait_for(&rule, "no backdrop", || rule.on_all_nodes_with_tag("np_backdrop").is_empty());
         rule.on_node_with_text("Song 1").assert_exists();
+    });
+}
+
+#[test]
+fn now_playing_says_where_from() {
+    on_the_ui_thread(|| {
+        let fake = setup(false);
+        tini::konrul::set_konrul_state(tini::konrul::KonrulState::Ready(vec![tini_konrul::Device {
+            id: "d1".into(),
+            name: "Laptop".into(),
+            platform: "linux".into(),
+            online: true,
+            takes_fling: true,
+        }]));
+        let r = tini_konrul::RemoteTrack {
+            device: "d1".into(),
+            item: serde_json::json!(7),
+            path: "/home/k/Music/r.flac".into(),
+            name: "r.flac".into(),
+            size: 1,
+            title: "Far Song".into(),
+            artist: "Ayla".into(),
+            album: "Away".into(),
+            track: 1,
+            duration_ms: LENGTH,
+        };
+        let id = r.to_track().id;
+        player().know(vec![r]);
+        player().play_list(vec![id], 0);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "From Laptop");
+        rule.on_node_with_text("Far Song").assert_exists();
+        rule.on_node_with_text("Away").assert_exists();
+        // The format only: no sample rate is known.
+        rule.on_node_with_text("FLAC").assert_exists();
+        // Its stream URL asked for on a worker, and opened.
+        wait_for(&rule, "the stream opened", || fake.opens() == vec![STREAM_URL.to_string()]);
+        // A local track says nothing of a device.
+        player().play_list(vec![1], 0);
+        wait_for_text(&rule, "Song 1");
+        assert!(rule.on_all_nodes_with_text("From Laptop").is_empty());
     });
 }

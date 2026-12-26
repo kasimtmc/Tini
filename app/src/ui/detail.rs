@@ -4,17 +4,22 @@
 use crate::Res;
 use crate::library::Catalog;
 use crate::player::player;
+use crate::remote::remote_tracks;
 use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
 use kompoz::prelude::*;
 use std::rc::Rc;
 
-/// Plays `ids` in order from the first, or shuffled from one picked at random.
-pub fn play_all(ids: &[i64], shuffle: bool) {
+/// Plays `ids` (of `device`, another device's, if any: made known to the player first) in order from the first, or
+/// shuffled from one picked at random.
+pub fn play_all(device: Option<&str>, ids: &[i64], shuffle: bool) {
     if ids.is_empty() {
         return;
     }
     let p = player();
+    if let Some(d) = device {
+        p.know(remote_tracks(d, ids));
+    }
     if p.shuffle() != shuffle {
         p.set_shuffle(shuffle);
     }
@@ -76,25 +81,25 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         _ => None,
     };
     let numbers = matches!(screen, Screen::Album(_) | Screen::DeviceAlbum(..));
-    // (another device's tracks don't play yet)
-    let playable = cat.device.is_none();
+    let device = cat.device.clone();
     let state = remember_lazy_list_state();
     Column(modifier = Modifier.fill_max_size(), content = move || {
         BackBar(String::new());
         let Some(page) = page.as_ref() else { return };
         let ids = page.ids.clone();
         let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());
+        let d = device.clone();
         let header: Rc<dyn Fn()> = Rc::new(move || {
-            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), playable, wide)
+            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), wide)
         });
         Tracks(cat.clone(), state.clone(), ids, numbers, 16.dp(), header);
     });
 }
 
-/// The page's top: the cover (an album's), the name, what it holds, and its buttons (while its tracks can't be
-/// played, not `playable`, none).
+/// The page's top: the cover (an album's), the name, what it holds, and its buttons (playing its tracks, `device`'s
+/// for another device's).
 #[kompozable]
-fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, playable: bool, wide: bool) {
+fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, device: Option<String>, wide: bool) {
     Column(
         modifier = Modifier.fill_max_width().padding_sides(start = 24.dp(), end = 24.dp(), bottom = 12.dp()),
         horizontal_alignment = Alignment::CenterHorizontally,
@@ -118,18 +123,17 @@ fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, i
                 text_align = TextAlign::Center,
                 modifier = Modifier.padding_sides(top = 4.dp(), bottom = 16.dp()),
             );
-            if !playable {
-                return;
-            }
             let (a, b) = (ids.clone(), ids.clone());
+            let device = device.clone();
             Row(horizontal_arrangement = Arrangement::spaced_by(12.dp()), content = move || {
                 let (a, b) = (a.clone(), b.clone());
-                Button(on_click = move || play_all(&a, false), content = || {
+                let (da, db) = (device.clone(), device.clone());
+                Button(on_click = move || play_all(da.as_deref(), &a, false), content = || {
                     VectorIcon(Icons::Filled::PlayArrow(), None, modifier = Modifier.size(20.dp()));
                     Spacer(modifier = Modifier.width(8.dp()));
                     Text(string_resource(Res::string::play()));
                 });
-                FilledTonalButton(on_click = move || play_all(&b, true), content = || {
+                FilledTonalButton(on_click = move || play_all(db.as_deref(), &b, true), content = || {
                     VectorIcon(Icons::Filled::Shuffle(), None, modifier = Modifier.size(20.dp()));
                     Spacer(modifier = Modifier.width(8.dp()));
                     Text(string_resource(Res::string::shuffle()));

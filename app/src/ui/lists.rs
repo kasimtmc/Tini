@@ -7,6 +7,7 @@
 use crate::Res;
 use crate::library::{Catalog, cover_path, library, status, views};
 use crate::player::player;
+use crate::remote::remote_tracks;
 use crate::ui::shell::{Message, Screen, drain_notices, notify, push};
 use kompoz::prelude::*;
 use std::collections::HashSet;
@@ -49,15 +50,15 @@ pub fn not_supported_text(label: Option<&'static str>) -> String {
 }
 
 /// A tap on the track at `index` of `ids` (tracks of `cat`): plays the list from it, or says why it can't. Another
-/// device's tracks don't play yet: a tap on one does nothing.
+/// device's tracks are made known to the player first.
 pub fn tap_track(cat: &Catalog, ids: &[i64], index: usize, bad: &HashSet<i64>) {
-    if cat.device.is_some() {
-        return;
-    }
     let Some(t) = ids.get(index).and_then(|id| cat.lib.get(*id)) else { return };
     if let Some(label) = unsupported(t, bad) {
         notify(Message::NotSupported(label));
         return;
+    }
+    if let Some(device) = &cat.device {
+        player().know(remote_tracks(device, ids));
     }
     player().play_list(ids.to_vec(), index);
     drain_notices();
@@ -169,7 +170,7 @@ fn artist_line(t: &Track) -> String {
 }
 
 /// A track: its cover (or its number on an album's page), title, and artist and album; greyed with the reason if
-/// Tını can't play it. A long press offers Play next and Add to queue (not for another device's tracks yet).
+/// Tını can't play it. A long press offers Play next and Add to queue.
 #[kompozable]
 pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: Rc<dyn Fn()>) {
     let why = unsupported(&t, &bad);
@@ -179,7 +180,8 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
     };
     let menu = remember(|| mutable_state_of(false));
     let open = menu.clone();
-    let menu_too = why.is_none() && !tini_konrul::is_remote_uri(&t.uri);
+    let menu_too = why.is_none();
+    let device = tini_konrul::parse_remote_uri(&t.uri).map(|(d, _)| d);
     let on_long_click: Option<Rc<dyn Fn()>> = match menu_too {
         false => None,
         true => Some(Rc::new(move || open.set(true))),
@@ -199,7 +201,7 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
             None => Cover(album_id, uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp()),
         });
         if menu_too {
-            crate::ui::track_menu::TrackMenu(id, menu.clone());
+            crate::ui::track_menu::TrackMenu(id, device.clone(), menu.clone());
         }
     });
 }

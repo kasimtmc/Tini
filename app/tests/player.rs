@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use tini::player::{Backend, BackendState, Notice, Player};
+use tini_konrul::RemoteTrack;
 use tini_library::{Library, Repeat, Track};
 
 const LENGTH: u64 = 180_000;
@@ -452,4 +453,190 @@ fn queue_entries_keep_their_keys() {
     p.set_shuffle(true);
     p.set_shuffle(false);
     assert_eq!(p.queue_keys(), vec![k[3], k[0], k[1]]);
+}
+
+// ---- another device's tracks ----
+
+const URL_A: &str = "http://127.0.0.1:1/ta/a.flac";
+const URL_B: &str = "http://127.0.0.1:1/tb/b.flac";
+
+/// Track `n` of device d1's music.
+fn remote(n: u32) -> RemoteTrack {
+    RemoteTrack {
+        device: "d1".into(),
+        item: serde_json::json!(n),
+        path: format!("/home/k/Music/{n}.flac"),
+        name: format!("{n}.flac"),
+        size: 1,
+        title: format!("Remote {n}"),
+        artist: "Ar".into(),
+        album: "Al".into(),
+        track: n,
+        duration_ms: LENGTH,
+    }
+}
+
+fn rid(n: u32) -> i64 {
+    remote(n).to_track().id
+}
+
+impl Fake {
+    fn fail_url(&self, url: &str) {
+        self.0.borrow_mut().failing.insert(url.to_string());
+    }
+}
+
+#[test]
+fn remote_track_opens_its_stream_url() {
+    let (p, fake, _, _) = player_with("remote-open", vec![flac(1)]);
+    p.know(vec![remote(1)]);
+    p.play_list(vec![rid(1)], 0);
+    // Not opened before its URL is known: asked for.
+    assert!(fake.opens().is_empty());
+    let req = p.pending_stream().expect("a stream request");
+    assert_eq!((req.device.as_str(), req.path.as_str()), ("d1", "/home/k/Music/1.flac"));
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+    assert_eq!(p.current_device().as_deref(), Some("d1"));
+    assert!(p.is_playing());
+    ticks(&p, 3);
+    assert!(fake.opens().is_empty());
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    assert_eq!(fake.opens(), vec![URL_A.to_string()]);
+    assert_eq!(fake.0.borrow().state, BackendState::Playing);
+    assert!(p.is_playing());
+    assert_eq!(p.pending_stream(), None);
+    // A local track has no device.
+    p.play_list(vec![1], 0);
+    assert_eq!(p.current_device(), None);
+}
+
+#[test]
+fn stale_generation_is_ignored() {
+    let (p, fake, _, _) = player_with("remote-stale-gen", vec![]);
+    p.know(vec![remote(1), remote(2)]);
+    p.play_list(vec![rid(1), rid(2)], 0);
+    let first = p.pending_stream().unwrap();
+    p.next();
+    let second = p.pending_stream().unwrap();
+    assert_ne!(first.generation, second.generation);
+    assert_eq!(second.path, "/home/k/Music/2.flac");
+    // The first track's answer comes late: nothing opens.
+    p.stream_ready(first.generation, Ok(URL_A.into()));
+    assert!(fake.opens().is_empty());
+    p.stream_ready(second.generation, Ok(URL_B.into()));
+    assert_eq!(fake.opens(), vec![URL_B.to_string()]);
+    // Answered once: the same answer again does nothing.
+    p.stream_ready(second.generation, Ok(URL_A.into()));
+    assert_eq!(fake.opens(), vec![URL_B.to_string()]);
+}
+
+#[test]
+fn stale_stream_url_is_asked_again_once() {
+    let (p, fake, _, _) = player_with("remote-stale-url", vec![]);
+    p.know(vec![remote(1), remote(2)]);
+    p.play_list(vec![rid(1), rid(2)], 0);
+    let req = p.pending_stream().unwrap();
+    // Konrul restarted: the URL it gave is dead.
+    fake.fail_url(URL_A);
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    ticks(&p, 3);
+    let again = p.pending_stream().expect("asked again");
+    assert_ne!(again.generation, req.generation);
+    assert_eq!(again.path, "/home/k/Music/1.flac");
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+    assert_eq!(p.take_notice(), None);
+    // The new one fails too: skipped, said once.
+    p.stream_ready(again.generation, Ok(URL_A.into()));
+    ticks(&p, 3);
+    assert_eq!(fake.opens(), vec![URL_A.to_string(), URL_A.to_string()]);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(2)));
+    assert_eq!(p.pending_stream().map(|r| r.path), Some("/home/k/Music/2.flac".into()));
+    assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Remote 1".into() }));
+    assert_eq!(p.take_notice(), None);
+    // Not remembered as unplayable (only local AAC is).
+    assert!(p.known_unplayable().is_empty());
+}
+
+#[test]
+fn resolve_error_while_playing_skips() {
+    let (p, fake, _, _) = player_with("remote-error", vec![flac(2)]);
+    p.know(vec![remote(1)]);
+    p.play_list(vec![rid(1), 2], 0);
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Err("device_offline".into()));
+    assert_eq!(fake.opens(), vec![uri(2)]);
+    assert_eq!(p.current().map(|t| t.id), Some(2));
+    assert!(p.is_playing());
+    assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Remote 1".into() }));
+    assert_eq!(p.take_notice(), None);
+}
+
+/// A queue of device d1's track 1 then local track 2 saved while track 1 played, read by a new player.
+fn restored(test: &str) -> (Player, Fake, PathBuf) {
+    let (p, _, data, cache) = player_with(test, vec![flac(2)]);
+    p.know(vec![remote(1)]);
+    p.play_list(vec![rid(1), 2], 0);
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    p.save();
+    drop(p);
+
+    let fake = Fake::default();
+    let p = Player::with_backend(Box::new(fake.clone()), data.clone(), cache);
+    p.library_reloaded(Arc::new(Library::new(vec![flac(2)])));
+    p.restore();
+    (p, fake, data)
+}
+
+#[test]
+fn restore_keeps_remote_tracks() {
+    let (p, fake, data) = restored("remote-restore");
+    assert!(std::fs::read_to_string(data.join("remote.txt")).unwrap().contains("/home/k/Music/1.flac"));
+    assert_eq!(p.queue_ids(), vec![rid(1), 2]);
+    assert_eq!(p.current().map(|t| (t.id, t.title)), Some((rid(1), "Remote 1".into())));
+    assert!(!p.is_playing());
+    // Paused, and its URL asked for again (the old one died with the last run).
+    assert!(fake.opens().is_empty());
+    let req = p.pending_stream().expect("a stream request");
+    assert_eq!(req.path, "/home/k/Music/1.flac");
+    p.stream_ready(req.generation, Ok(URL_B.into()));
+    assert_eq!(fake.opens(), vec![URL_B.to_string()]);
+    assert_eq!(fake.0.borrow().state, BackendState::Paused);
+    assert!(!p.is_playing());
+}
+
+#[test]
+fn paused_resolve_failure_stays_current() {
+    let (p, fake, _) = restored("remote-paused-fail");
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Err("device_offline".into()));
+    ticks(&p, 3);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+    assert!(fake.opens().is_empty());
+    assert!(!p.is_playing());
+    assert_eq!(p.pending_stream(), None);
+    assert_eq!(p.take_notice(), None);
+    // Play tries the device again.
+    p.toggle();
+    let again = p.pending_stream().expect("asked again");
+    assert_ne!(again.generation, req.generation);
+    assert!(p.is_playing());
+    // Still away: skipped with the message.
+    p.stream_ready(again.generation, Err("device_offline".into()));
+    assert_eq!(fake.opens(), vec![uri(2)]);
+    assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Remote 1".into() }));
+}
+
+#[test]
+fn library_reload_keeps_known_remote_ids() {
+    let (p, fake, _, _) = player_with("remote-reload", vec![flac(2), flac(3)]);
+    p.know(vec![remote(1)]);
+    p.play_list(vec![rid(1), 2, 3], 0);
+    let req = p.pending_stream().unwrap();
+    p.library_reloaded(Arc::new(Library::new(vec![flac(2)])));
+    assert_eq!(p.queue_ids(), vec![rid(1), 2]);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+    // The same request: the reload didn't open the track again.
+    assert_eq!(p.pending_stream(), Some(req));
+    assert!(fake.opens().is_empty());
 }

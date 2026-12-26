@@ -1,8 +1,9 @@
-//! Now playing: the current track's large cover, title, artist, album and format, the seek bar with its times, and
+//! Now playing: the current track's large cover, title, artist, album (another device's: which one) and format, the seek bar with its times, and
 //! the controls (previous, play/pause, next, shuffle, repeat: off → all → one). The queue's button opens it. Side by
 //! side in a wide window. Over the track's cover, blurred to the screen's edges, when it has one.
 
 use crate::Res;
+use crate::konrul::{KonrulState, konrul_state};
 use crate::player::player;
 use crate::library::cover_path;
 use crate::ui::lists::{BIG_COVER_PX, Cover};
@@ -126,7 +127,16 @@ fn Details(t: Track) {
         Some(a) => a.to_string(),
         None => string_resource(Res::string::unknown_album()),
     };
-    Text(album, style = typography.body_medium, color = colors.on_surface_variant, max_lines = 1, overflow = TextOverflow::Ellipsis);
+    Text(album, style = typography.body_medium.clone(), color = colors.on_surface_variant, max_lines = 1, overflow = TextOverflow::Ellipsis);
+    if let Some(device) = player().current_device() {
+        Text(
+            string_resource_formatted(Res::string::playing_from(), &[&device_name(&device)]),
+            style = typography.body_medium,
+            color = colors.on_surface_variant,
+            max_lines = 1,
+            overflow = TextOverflow::Ellipsis,
+        );
+    }
     Text(
         t.format_line(),
         style = typography.label_medium,
@@ -138,6 +148,14 @@ fn Details(t: Track) {
     );
     SeekBar(Modifier.fill_max_width().padding_sides(top = 16.dp()));
     Controls();
+}
+
+/// Device `id`'s name as Konrul gave it; its id while it is unknown.
+fn device_name(id: &str) -> String {
+    match konrul_state() {
+        KonrulState::Ready(list) => list.into_iter().find(|d| d.id == id).map_or_else(|| id.to_string(), |d| d.name),
+        _ => id.to_string(),
+    }
 }
 
 /// Shuffle, previous, play/pause, next, repeat.

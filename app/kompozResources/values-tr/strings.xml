@@ -43,6 +43,7 @@
     <string name="not_supported_yet">%1$s: henüz desteklenmiyor</string>
     <string name="format_unknown">Bilinmeyen biçim</string>
     <string name="skipped_unplayable">“%1$s” çalınamadı, atlandı</string>
+    <string name="playing_from">%1$s cihazından</string>
     <string name="unknown_artist">Bilinmeyen sanatçı</string>
     <string name="unknown_album">Bilinmeyen albüm</string>
     <string name="root_folder">Ana klasör</string>
