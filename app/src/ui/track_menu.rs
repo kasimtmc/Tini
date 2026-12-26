@@ -48,6 +48,8 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::send_to())),
                 leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::Send(), None)) as std::rc::Rc<dyn Fn()>),
+                // (one transfer at a time)
+                enabled = crate::transfers::running().is_none(),
                 on_click = move || {
                     e.set(false);
                     crate::ui::send::send(vec![id]);

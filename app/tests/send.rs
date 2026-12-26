@@ -259,6 +259,34 @@ fn now_playing_button_sends_the_current_track() {
 }
 
 #[test]
+fn no_send_while_a_transfer_runs() {
+    on_the_ui_thread(|| {
+        setup(vec![device("d1", "Laptop", true)]);
+        script().lock().unwrap().rows = vec![row("running", "")];
+        let rule = now_playing();
+        transfers::follow(Kind::Send, "t1");
+        wait_for_text(&rule, &text(Res::string::cancel()));
+        // (the button is there, disabled; a send asked for anyway goes nowhere; the track menu's item is disabled)
+        rule.on_node_with_content_description(&text(Res::string::send_to())).assert_is_not_enabled();
+        tini::ui::send::send(vec![1]);
+        rule.wait_for_idle();
+        assert!(sends().is_empty());
+        while pop() {}
+        set_tab(Tab::Tracks);
+        wait_for_text(&rule, "Song 2");
+        rule.on_node_with_text("Song 2").perform_touch_input(|t| named_args!(t.long_click()));
+        wait_for_text(&rule, &text(Res::string::send_to()));
+        rule.on_node_with_text(&text(Res::string::send_to())).assert_is_not_enabled();
+        // (once it ended, sending works again)
+        script().lock().unwrap().rows = vec![row("done", "")];
+        wait_idle(&rule);
+        rule.on_node_with_text(&text(Res::string::send_to())).assert_is_enabled().perform_click();
+        rule.wait_for_idle();
+        assert_eq!(sends(), vec![(vec![uri(2)], Some("d1".to_string()))]);
+    });
+}
+
+#[test]
 fn no_send_button_for_a_remote_track() {
     on_the_ui_thread(|| {
         setup(vec![device("p1", "Laptop", true)]);

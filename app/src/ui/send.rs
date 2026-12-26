@@ -38,8 +38,17 @@ pub fn can_send() -> bool {
     target() != SendTarget::Hidden
 }
 
+/// Whether a send may start now: not while a transfer runs (one at a time; the buttons are disabled meanwhile).
+fn free() -> bool {
+    transfers::running().is_none()
+}
+
 /// Sends the phone's tracks `ids` (a remote one is not on this phone: skipped): straight away, or after the picker.
+/// Nothing while a transfer runs.
 pub fn send(ids: Vec<i64>) {
+    if !free() {
+        return;
+    }
     let lib = library();
     let uris: Vec<String> = ids.iter().filter(|id| **id > 0).filter_map(|id| lib.get(*id)).map(|t| t.uri.clone()).collect();
     if uris.is_empty() {
@@ -86,7 +95,9 @@ pub fn SendPicker() {
                     Row(
                         modifier = Modifier.fill_max_width().clickable(on_click = move || {
                             pending().set(None);
-                            bridge().send_to_device(&uris, Some(&id));
+                            if free() {
+                                bridge().send_to_device(&uris, Some(&id));
+                            }
                         }).padding_hv(8.dp(), 12.dp()),
                         vertical_alignment = Alignment::CenterVertically,
                         horizontal_arrangement = Arrangement::spaced_by(16.dp()),
@@ -108,13 +119,14 @@ pub fn ShownPublisher() {
     LaunchedEffect(shown.clone(), async move { bridge().set_shown(shown) });
 }
 
-/// The send button of the page bars: a tap sends `ids`. Not there while there is nowhere to send.
+/// The send button of the page bars: a tap sends `ids`. Not there while there is nowhere to send; disabled while a
+/// transfer runs.
 #[kompozable]
 pub fn SendButton(ids: std::rc::Rc<Vec<i64>>) {
     if !can_send() {
         return;
     }
-    IconButton(on_click = move || send(ids.to_vec()), content = || {
+    IconButton(on_click = move || send(ids.to_vec()), enabled = free(), content = || {
         VectorIcon(Icons::AutoMirrored::Outlined::Send(), Some(string_resource(Res::string::send_to())));
     });
 }
