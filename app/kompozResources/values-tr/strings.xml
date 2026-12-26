@@ -87,9 +87,9 @@
         <item quantity="other">%1$d sanatçı</item>
     </plurals>
     <string name="playlist_exists">Bu adda bir liste var</string>
-    <string name="playlist_blank">Listeye bir ad verin</string>
+    <string name="playlist_blank">Listeye bir ad ver</string>
     <string name="playlist_read_only">Tını bu listeyi değiştiremiyor</string>
-    <string name="playlist_changed">Liste değişti, yeniden deneyin</string>
+    <string name="playlist_changed">Liste değişti, yeniden dene</string>
     <string name="playlist_failed">Liste kaydedilemedi</string>
     <string name="no_playlists">Henüz liste yok</string>
     <string name="playlist_missing">Bulunamadı</string>

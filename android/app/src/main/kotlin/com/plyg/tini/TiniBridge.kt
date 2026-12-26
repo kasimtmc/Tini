@@ -339,7 +339,7 @@ object TiniBridge {
                 val out = resolver.openOutputStream(made, "w") ?: throw java.io.IOException("no stream")
                 out.use { it.write(text) }
                 val done = ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }
-                resolver.update(made, done, null, null)
+                if (resolver.update(made, done, null, null) == 0) throw java.io.IOException("not published")
                 ok(made)
             } catch (e: Exception) {
                 // (the half-made file of this app's own insert goes)

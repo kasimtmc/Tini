@@ -197,6 +197,10 @@ fn DeleteDialog(list: Rc<Playlist>, asking: MutableState<Asking>) {
 #[kompozable]
 pub fn PlaylistPage(id: String) {
     let Some(list) = playlists::get(&id) else {
+        // (gone under the page: back to where it came from, from an effect and not in the composition)
+        LaunchedEffect(id.clone(), async move {
+            pop();
+        });
         Column(modifier = Modifier.fill_max_size(), content = || BackBar(String::new()));
         return;
     };

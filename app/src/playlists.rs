@@ -108,9 +108,11 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
         .playlists()
         .into_iter()
         .map(|f| {
-            let bytes = b.read_playlist(&f.id).unwrap_or_default();
+            let read = b.read_playlist(&f.id);
+            let bytes = read.clone().unwrap_or_default();
             let text = decode(&bytes);
-            let editable = text.is_some() && !refused.contains(&f.id);
+            // (unreadable: Tını can't tell what is in it, so it doesn't invite edits)
+            let editable = read.is_some() && text.is_some() && !refused.contains(&f.id);
             // (not UTF-8: read with every byte a char, so the paths that are ASCII still resolve)
             let text = text.unwrap_or_else(|| bytes.iter().map(|&c| c as char).collect());
             let entries = M3u::parse(&text).items().iter().map(|i| entry_of(lib, i)).collect();
@@ -191,7 +193,9 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
         }
         Op::Trash => b.trash_playlist(id),
         _ => {
-            let text = decode(&bytes.ok_or(Refusal::Failed)?).ok_or(Refusal::ReadOnly)?;
+            let bytes = bytes.ok_or(Refusal::Failed)?;
+            let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let text = decode(&bytes).ok_or(Refusal::ReadOnly)?;
             let mut m = M3u::parse(&text);
             let lib = library();
             let changed = match &op {
@@ -226,7 +230,9 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                 return Err(r);
             }
             let name = file_of(id).map(|f| f.name).unwrap_or_default();
-            b.write_playlist(Some(id), &name, &m.to_text())
+            // (a BOM the file had stays)
+            let out = if bom { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
+            b.write_playlist(Some(id), &name, &out)
         }
     };
     match written {

@@ -53,11 +53,12 @@ pub fn close() {
 
 /// An edit's answer: done, it says so; waiting for the system's consent, the dialog goes (the retry says it); refused,
 /// it says why and the dialog stays.
-fn answered(result: Result<(), Refusal>, name: String) {
+fn answered(result: Result<(), Refusal>, id: &str, name: String) {
     match result {
         Ok(()) => {
             close();
-            notify(Message::AddedTo(name));
+            // (the list's name as its file has it, not as it was typed)
+            notify(Message::AddedTo(playlists::get(id).map(|p| p.name).unwrap_or(name)));
         }
         Err(Refusal::Pending) => close(),
         Err(e) => playlists::tell(e),
@@ -86,7 +87,8 @@ fn ChooseDialog(ids: Vec<i64>) {
         title = Some(Rc::new(|| Text(string_resource(Res::string::add_to_playlist()))) as Rc<dyn Fn()>),
         text = Some(Rc::new(move || {
             let (lists, ids, new_ids) = (lists.clone(), ids.clone(), new_ids.clone());
-            Column(content = move || {
+            let scroll = remember_scroll_state();
+            Column(modifier = Modifier.vertical_scroll(&scroll), content = move || {
                 let new_ids = new_ids.clone();
                 Row(
                     modifier = Modifier.fill_max_width()
@@ -104,7 +106,7 @@ fn ChooseDialog(ids: Vec<i64>) {
                     let (pick, shown) = (id.clone(), name.clone());
                     Row(
                         modifier = Modifier.fill_max_width()
-                            .clickable(on_click = move || answered(playlists::add(&pick, &ids), name.clone()))
+                            .clickable(on_click = move || answered(playlists::add(&pick, &ids), &pick, name.clone()))
                             .padding_hv(8.dp(), 12.dp()),
                         vertical_alignment = Alignment::CenterVertically,
                         horizontal_arrangement = Arrangement::spaced_by(16.dp()),
@@ -130,8 +132,10 @@ fn NewListDialog(ids: Vec<i64>) {
             TextButton(
                 on_click = move || {
                     let name = typed.text();
-                    let result = playlists::create(&name, &ids).map(|_| ());
-                    answered(result, name.trim().to_string());
+                    match playlists::create(&name, &ids) {
+                        Ok(id) => answered(Ok(()), &id, name.trim().to_string()),
+                        Err(e) => answered(Err(e), "", String::new()),
+                    }
                 },
                 content = || Text(string_resource(Res::string::create())),
             );

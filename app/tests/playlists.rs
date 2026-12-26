@@ -17,6 +17,8 @@ struct Files {
     consents: Vec<(String, bool)>,
     /// Ids whose change needs consent until it is given.
     locked: Vec<String>,
+    /// Ids whose bytes can't be read.
+    unreadable: Vec<String>,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -48,7 +50,11 @@ impl Bridge for FakeBridge {
         files().lock().unwrap().files.iter().map(|(f, _)| f.clone()).collect()
     }
     fn read_playlist(&self, id: &str) -> Option<Vec<u8>> {
-        files().lock().unwrap().files.iter().find(|(f, _)| f.id == id).map(|(_, b)| b.clone())
+        let f = files().lock().unwrap();
+        if f.unreadable.iter().any(|u| u == id) {
+            return None;
+        }
+        f.files.iter().find(|(f, _)| f.id == id).map(|(_, b)| b.clone())
     }
     fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
         let mut f = files().lock().unwrap();
@@ -343,5 +349,26 @@ fn rename_keeps_the_extension() {
         setup(vec![("H1.m3u", true, b"#EXTM3U\n")]);
         playlists::rename(&id("H1.m3u"), "A/B").unwrap();
         assert_eq!(files().lock().unwrap().renames, vec![(id("H1.m3u"), "A_B.m3u".to_string())]);
+    });
+}
+
+#[test]
+fn a_bom_is_written_back() {
+    on_the_ui_thread(|| {
+        setup(vec![("L.m3u8", true, b"\xEF\xBB\xBF#EXTM3U\n../A/1.flac\n")]);
+        playlists::add(&id("L.m3u8"), &[2]).unwrap();
+        let f = files().lock().unwrap();
+        let bytes = &f.files.iter().find(|(p, _)| p.name == "L.m3u8").unwrap().1;
+        assert_eq!(bytes.as_slice(), "\u{feff}#EXTM3U\n../A/1.flac\n#EXTINF:61,Two\n../B/2.mp3\n".as_bytes());
+    });
+}
+
+#[test]
+fn an_unreadable_list_is_not_editable() {
+    on_the_ui_thread(|| {
+        setup(vec![("L.m3u8", true, b"#EXTM3U\n")]);
+        files().lock().unwrap().unreadable.push(id("L.m3u8"));
+        playlists::reload();
+        assert!(!playlists::get(&id("L.m3u8")).unwrap().editable);
     });
 }

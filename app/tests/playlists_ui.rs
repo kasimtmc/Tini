@@ -504,3 +504,36 @@ fn delete_asks_then_trashes_and_goes_back() {
         assert!(rule.on_all_nodes_with_tag("playlist_menu").is_empty());
     });
 }
+
+#[test]
+fn a_list_gone_under_its_page_goes_back_to_the_tabs() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for(&rule, "the page", || !rule.on_all_nodes_with_tag("playlist_menu").is_empty());
+        files().lock().unwrap().files.clear();
+        playlists::reload();
+        wait_for(&rule, "the page gone", || rule.on_all_nodes_with_tag("playlist_menu").is_empty());
+        wait_for_text(&rule, "Sia");
+    });
+}
+
+#[test]
+fn the_picker_scrolls_to_the_last_list() {
+    on_the_ui_thread(|| {
+        let names: Vec<String> = (0..30).map(|i| format!("List{i:02}.m3u8")).collect();
+        setup(names.iter().map(|n| (n.as_str(), true, b"#EXTM3U\n" as &[u8])).collect());
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        tini::ui::add_to_playlist::open_picker(vec![1]);
+        wait_for_text(&rule, &text(Res::string::new_playlist()));
+        // (scrolled to: an item past the screen answers its click only when the column scrolls)
+        let last = rule.on_node_with_text("List29");
+        last.perform_scroll_to();
+        last.perform_click();
+        wait_for_text(&rule, "Added to List29");
+        assert!(file_text("List29.m3u8").contains("../A/1.flac"));
+    });
+}
