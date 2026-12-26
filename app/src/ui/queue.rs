@@ -1,0 +1,144 @@
+//! The queue: its tracks in play order, the current one marked. A row is dragged by its handle to move it, swiped
+//! away to remove it, tapped to play it.
+
+use crate::Res;
+use crate::library::library;
+use crate::player::player;
+use crate::ui::lists::{Cover, ROW_COVER_PX};
+use crate::ui::mini_player::artist_or_unknown;
+use crate::ui::shell::{BackBar, drain_notices};
+use kompoz::prelude::*;
+use std::rc::Rc;
+
+/// The rows' keys: a track's id, and which of its places in the queue (a track queued twice is two rows).
+pub fn row_keys(ids: &[i64]) -> Vec<String> {
+    let mut seen = std::collections::HashMap::<i64, u32>::new();
+    ids.iter()
+        .map(|id| {
+            let n = seen.entry(*id).or_default();
+            *n += 1;
+            format!("{id}#{n}")
+        })
+        .collect()
+}
+
+#[kompozable]
+pub fn QueueScreen() {
+    let p = player();
+    let ids = Rc::new(p.queue_ids());
+    let current = p.current_index();
+    let keys = Rc::new(row_keys(&ids));
+    let list = remember_lazy_list_state();
+    let reorder = remember_reorderable_lazy_list_state(
+        list.clone(),
+        on_move = move |from: LazyListItemInfo, to: LazyListItemInfo| {
+            player().move_item(from.index() as usize, to.index() as usize);
+            async {}
+        },
+    );
+    Column(modifier = Modifier.fill_max_size(), content = move || {
+        BackBar(string_resource(Res::string::queue()));
+        let (ids, keys, reorder) = (ids.clone(), keys.clone(), reorder.clone());
+        LazyColumn(
+            modifier = Modifier.fill_max_size(),
+            state = Some(list.clone()),
+            content_padding = PaddingValues::new(0.dp(), 0.dp(), 0.dp(), 16.dp()),
+            content = move |this: &mut LazyListScope| {
+                let (k, rows, keys, reorder) = (keys.clone(), ids.clone(), keys.clone(), reorder.clone());
+                this.items(
+                    ids.len() as i32,
+                    key = Some(Rc::new(move |i: i32| LazyKey::from(k[i as usize].clone()))),
+                    item_content = move |i: i32| {
+                        let i = i as usize;
+                        let key = keys[i].clone();
+                        let id = rows[i];
+                        let reorder = reorder.clone();
+                        ReorderableItem(reorder, LazyKey::from(key), content = move |dragging: bool| {
+                            QueueRow(i, id, current == Some(i), dragging);
+                        });
+                    },
+                );
+            },
+        );
+    });
+}
+
+/// A row of the queue: swiped either way, it leaves the queue.
+#[kompozable]
+fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
+    let Some(t) = library().get(id).cloned() else { return };
+    let colors = MaterialTheme::color_scheme();
+    let swipe = remember_swipe_to_dismiss_box_state();
+    let tag = if current { "current".to_string() } else { format!("queue_{id}") };
+    SwipeToDismissBox(
+        state = swipe,
+        background_content = move || {
+            Box(
+                modifier = Modifier.fill_max_size().background(colors.error_container).padding_hv(24.dp(), 0.dp()),
+                content_alignment = Alignment::CenterEnd,
+                content = move || {
+                    VectorIcon(
+                        Icons::Outlined::Delete(),
+                        Some(string_resource(Res::string::remove_from_queue())),
+                        tint = colors.on_error_container,
+                    )
+                },
+            );
+        },
+        on_dismiss = move |_| {
+            player().remove(index);
+            drain_notices();
+        },
+        content = move || {
+            let ground = if dragging {
+                colors.surface_container_highest
+            } else if current {
+                colors.secondary_container
+            } else {
+                colors.surface
+            };
+            let t = t.clone();
+            Row(
+                modifier = Modifier.fill_max_width()
+                    .test_tag(tag.clone())
+                    .background(ground)
+                    .clickable(on_click = move || {
+                        player().jump(index);
+                        drain_notices();
+                    })
+                    .padding_sides(start = 16.dp(), top = 8.dp(), bottom = 8.dp(), end = 4.dp()),
+                vertical_alignment = Alignment::CenterVertically,
+                horizontal_arrangement = Arrangement::spaced_by(16.dp()),
+                content = move || {
+                    Cover(t.album_id, t.uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp());
+                    let (title, artist) = (t.title.clone(), artist_or_unknown(&t.artist));
+                    Column(modifier = Modifier.weight(1.0), content = move || {
+                        let tint = if current { colors.primary } else { colors.on_surface };
+                        Text(title.clone(), color = tint, max_lines = 1, overflow = TextOverflow::Ellipsis);
+                        Text(
+                            artist.clone(),
+                            style = MaterialTheme::typography().body_medium,
+                            color = colors.on_surface_variant,
+                            max_lines = 1,
+                            overflow = TextOverflow::Ellipsis,
+                        );
+                    });
+                    if current {
+                        VectorIcon(Icons::Filled::GraphicEq(), None, tint = colors.primary);
+                    }
+                    Box(
+                        modifier = Modifier.size(48.dp()).draggable_handle(),
+                        content_alignment = Alignment::Center,
+                        content = move || {
+                            VectorIcon(
+                                Icons::Filled::DragHandle(),
+                                Some(string_resource(Res::string::drag_to_reorder())),
+                                tint = colors.on_surface_variant,
+                            )
+                        },
+                    );
+                },
+            );
+        },
+    );
+}

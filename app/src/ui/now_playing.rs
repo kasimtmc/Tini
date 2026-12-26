@@ -1,0 +1,150 @@
+//! Now playing: the current track's large cover, title, artist, album and format, the seek bar with its times, and
+//! the controls (previous, play/pause, next, shuffle, repeat: off → all → one). The queue's button opens it. Side by
+//! side in a wide window.
+
+use crate::Res;
+use crate::player::player;
+use crate::ui::lists::{BIG_COVER_PX, Cover};
+use crate::ui::mini_player::{PlayPauseIcon, artist_or_unknown};
+use crate::ui::seek_bar::SeekBar;
+use crate::ui::shell::{BackBar, Screen, drain_notices, push};
+use kompoz::prelude::*;
+use std::rc::Rc;
+use tini_library::{Repeat, Track};
+
+/// The repeat after `r` (a tap on its button).
+pub fn next_repeat(r: Repeat) -> Repeat {
+    match r {
+        Repeat::Off => Repeat::All,
+        Repeat::All => Repeat::One,
+        Repeat::One => Repeat::Off,
+    }
+}
+
+/// Does `f` on the player, then tells what it has to (a track skipped).
+fn act(f: impl Fn(&crate::player::Player)) {
+    f(player());
+    drain_notices();
+}
+
+#[kompozable]
+pub fn NowPlaying(wide: bool) {
+    let current = player().current();
+    Column(modifier = Modifier.fill_max_size(), content = move || {
+        let actions: Rc<dyn Fn()> = Rc::new(|| {
+            IconButton(
+                on_click = || push(Screen::Queue),
+                content = || {
+                    VectorIcon(Icons::AutoMirrored::Filled::QueueMusic(), Some(string_resource(Res::string::queue())))
+                },
+            );
+        });
+        BackBar(string_resource(Res::string::now_playing()), actions = Some(actions));
+        // (the queue emptied: nothing to show)
+        let Some(t) = current.clone() else { return };
+        let body = Modifier.fill_max_width().weight(1.0).window_insets_padding(WindowInsets::navigation_bars());
+        if wide {
+            Row(
+                modifier = body.padding_hv(32.dp(), 16.dp()),
+                vertical_alignment = Alignment::CenterVertically,
+                horizontal_arrangement = Arrangement::spaced_by(40.dp()),
+                content = move || {
+                    let t = t.clone();
+                    Box(modifier = Modifier.weight(1.0), content_alignment = Alignment::Center, content = move || {
+                        BigCover(t.clone(), Modifier.width_in(max = 420.dp()).fill_max_width());
+                    });
+                    let t = t.clone();
+                    Column(modifier = Modifier.weight(1.0), content = move || Details(t.clone()));
+                },
+            );
+        } else {
+            Column(
+                modifier = body.padding_hv(24.dp(), 8.dp()),
+                horizontal_alignment = Alignment::CenterHorizontally,
+                vertical_arrangement = Arrangement::SpaceEvenly,
+                content = move || {
+                    BigCover(t.clone(), Modifier.width_in(max = 380.dp()).fill_max_width());
+                    let t = t.clone();
+                    Column(modifier = Modifier.fill_max_width(), content = move || Details(t.clone()));
+                },
+            );
+        }
+    });
+}
+
+#[kompozable]
+fn BigCover(t: Track, modifier: Modifier) {
+    Cover(t.album_id, t.uri.clone(), BIG_COVER_PX, modifier.aspect_ratio(1.0), 24.dp());
+}
+
+/// The track's names and format, the seek bar, the controls.
+#[kompozable]
+fn Details(t: Track) {
+    let colors = MaterialTheme::color_scheme();
+    let typography = MaterialTheme::typography();
+    Text(t.title.clone(), style = typography.headline_small, max_lines = 2, overflow = TextOverflow::Ellipsis);
+    Text(
+        artist_or_unknown(&t.artist),
+        style = typography.title_medium,
+        color = colors.primary,
+        max_lines = 1,
+        overflow = TextOverflow::Ellipsis,
+        modifier = Modifier.padding_sides(top = 4.dp()),
+    );
+    let album = match t.album.as_deref().filter(|a| !a.is_empty()) {
+        Some(a) => a.to_string(),
+        None => string_resource(Res::string::unknown_album()),
+    };
+    Text(album, style = typography.body_medium, color = colors.on_surface_variant, max_lines = 1, overflow = TextOverflow::Ellipsis);
+    Text(
+        t.format_line(),
+        style = typography.label_medium,
+        color = colors.on_secondary_container,
+        modifier = Modifier.padding_sides(top = 12.dp())
+            .clip(RoundedCornerShape(8.dp()))
+            .background(colors.secondary_container)
+            .padding_hv(8.dp(), 3.dp()),
+    );
+    SeekBar(Modifier.fill_max_width().padding_sides(top = 16.dp()));
+    Controls();
+}
+
+/// Shuffle, previous, play/pause, next, repeat.
+#[kompozable]
+fn Controls() {
+    let p = player();
+    let (playing, shuffle, repeat) = (p.is_playing(), p.shuffle(), p.repeat());
+    let colors = MaterialTheme::color_scheme();
+    let tint = move |on: bool| if on { colors.primary } else { colors.on_surface_variant };
+    Row(
+        modifier = Modifier.fill_max_width().padding_sides(top = 8.dp()),
+        horizontal_arrangement = Arrangement::SpaceBetween,
+        vertical_alignment = Alignment::CenterVertically,
+        content = move || {
+            IconToggleButton(checked = shuffle, on_checked_change = |on: bool| act(|p| p.set_shuffle(on)), content = move || {
+                VectorIcon(Icons::Filled::Shuffle(), Some(string_resource(Res::string::shuffle())), tint = tint(shuffle));
+            });
+            IconButton(on_click = || act(|p| p.previous()), modifier = Modifier.size(56.dp()), content = || {
+                VectorIcon(Icons::Filled::SkipPrevious(), Some(string_resource(Res::string::previous())), modifier = Modifier.size(36.dp()));
+            });
+            FilledIconButton(on_click = || act(|p| p.toggle()), modifier = Modifier.size(72.dp()), content = move || {
+                PlayPauseIcon(playing, 36.dp());
+            });
+            IconButton(on_click = || act(|p| p.next()), modifier = Modifier.size(56.dp()), content = || {
+                VectorIcon(Icons::Filled::SkipNext(), Some(string_resource(Res::string::next())), modifier = Modifier.size(36.dp()));
+            });
+            let (icon, label) = match repeat {
+                Repeat::Off => (Icons::Filled::Repeat(), Res::string::repeat_off()),
+                Repeat::All => (Icons::Filled::Repeat(), Res::string::repeat_all()),
+                Repeat::One => (Icons::Filled::RepeatOne(), Res::string::repeat_one()),
+            };
+            IconButton(
+                on_click = move || act(|p| p.set_repeat(next_repeat(p.repeat()))),
+                modifier = Modifier.test_tag("repeat"),
+                content = move || {
+                    VectorIcon(icon.clone(), Some(string_resource(label.clone())), tint = tint(repeat != Repeat::Off));
+                },
+            );
+        },
+    );
+}

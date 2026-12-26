@@ -9,9 +9,12 @@
 use crate::Res;
 use crate::player::{Notice, player};
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
+use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
 use kompoz::prelude::*;
 use kompoz::ui::draw::{BlurType, BlurredEdgeTreatment, DrawScope};
+use std::rc::Rc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The home screen's tabs, in the bar's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,17 +140,21 @@ pub enum Message {
     DevicesComing,
 }
 
-/// The message to show, numbered (the same message twice shows twice).
+/// The message to show, numbered (the same message twice shows twice); none once it has shown.
 fn message_state() -> &'static MutableState<Option<(u64, Message)>> {
     static STATE: OnceLock<MutableState<Option<(u64, Message)>>> = OnceLock::new();
     STATE.get_or_init(|| mutable_state_of(None))
 }
 
+/// The next message's number (from 1).
+static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(1);
+/// The last message shown (or showing): a shell made again doesn't show it again.
+static SHOWN_MESSAGE: AtomicU64 = AtomicU64::new(0);
+
 /// Shows `m` as a snackbar (in place of one showing).
 pub fn notify(m: Message) {
-    let st = message_state();
-    let n = st.peek().map_or(0, |(n, _)| n.wrapping_add(1));
-    st.set(Some((n, m)));
+    let n = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
+    message_state().set(Some((n, m)));
 }
 
 /// What the player has to tell, as messages (after something was asked of it, and as it moves on).
@@ -189,10 +196,16 @@ fn Messages(modifier: Modifier) {
     let shown = message_state().get().map(|(n, m)| (n, message_text(m)));
     let h = host.clone();
     LaunchedEffect(shown.clone(), async move {
-        if let Some((_, text)) = shown
-            && !text.is_empty()
-        {
-            named_args!(h.show_snackbar(text)).await;
+        let Some((n, text)) = shown else { return };
+        // (shown already: by a shell before this one)
+        if text.is_empty() || SHOWN_MESSAGE.fetch_max(n, Ordering::Relaxed) >= n {
+            return;
+        }
+        named_args!(h.show_snackbar(text)).await;
+        // (gone: cleared, unless another came meanwhile)
+        let st = message_state();
+        if st.peek().is_some_and(|(m, _)| m == n) {
+            st.set(None);
         }
     });
     SnackbarHost(host, modifier = modifier);
@@ -227,18 +240,24 @@ pub fn Shell() {
         tracks: remember_lazy_list_state(),
         folders: remember_lazy_list_state(),
     };
+    // (whether the mini player shows: changes with the queue's being empty, not on each of the player's changes)
+    let queued = remember(|| derived_state_of(|| player().has_queue()));
     let colors = MaterialTheme::color_scheme();
     Box(modifier = Modifier.fill_max_size().draw_behind(glow(&colors)), content = move || {
         match top.clone() {
-            Screen::Tabs => Home(wide, places.clone()),
-            s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => crate::ui::detail::Detail(s, wide),
+            Screen::Tabs => Home(wide, places.clone(), queued.get()),
+            // (each page its own: one replacing another starts at its top)
+            s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => {
+                key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), wide))
+            }
             Screen::Search => Placeholder(Res::string::search()),
             Screen::Settings => Placeholder(Res::string::settings()),
-            Screen::NowPlaying => Placeholder(Res::string::now_playing()),
-            Screen::Queue => Placeholder(Res::string::queue()),
+            Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
+            Screen::Queue => crate::ui::queue::QueueScreen(),
         }
-        // (over the pill on a phone)
-        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() };
+        // (over the pill on a phone, and over the mini player)
+        let mini = if top == Screen::Tabs && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
+        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
         Messages(
             Modifier.align(Alignment::BottomCenter)
                 .window_insets_padding(WindowInsets::navigation_bars())
@@ -256,9 +275,10 @@ pub struct Places {
     pub folders: LazyListState,
 }
 
-/// The home screen: the tab's list, search and settings at the top, the tabs in a pill (a rail when wide).
+/// The home screen: the tab's list, search and settings at the top, the tabs in a pill (a rail when wide), the mini
+/// player over them while something is `queued`.
 #[kompozable]
-fn Home(wide: bool, places: Places) {
+fn Home(wide: bool, places: Places, queued: bool) {
     let now = tab();
     Row(modifier = Modifier.fill_max_size(), content = move || {
         if wide {
@@ -266,7 +286,8 @@ fn Home(wide: bool, places: Places) {
         }
         let places = places.clone();
         Box(modifier = Modifier.weight(1.0).fill_max_height(), content = move || {
-            let bottom = if wide { 16.dp() } else { 112.dp() };
+            let mini = if queued { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
+            let bottom = if wide { 16.dp() } else { 112.dp() } + mini;
             // (each tab's list its own)
             let places = places.clone();
             key(&format!("{now:?}"), move || match now {
@@ -277,14 +298,21 @@ fn Home(wide: bool, places: Places) {
                 Tab::Devices => {}
             });
             TopActions(Modifier.align(Alignment::TopEnd));
-            if !wide {
-                Box(
-                    modifier = Modifier.align(Alignment::BottomCenter)
-                        .window_insets_padding(WindowInsets::navigation_bars())
-                        .padding_sides(bottom = 16.dp()),
-                    content = move || TabPill(now),
-                );
-            }
+            Column(
+                modifier = Modifier.align(Alignment::BottomCenter)
+                    .window_insets_padding(WindowInsets::navigation_bars())
+                    .padding_sides(start = 12.dp(), end = 12.dp(), bottom = 16.dp()),
+                horizontal_alignment = Alignment::CenterHorizontally,
+                vertical_arrangement = Arrangement::spaced_by(8.dp()),
+                content = move || {
+                    if queued {
+                        MiniPlayer(Modifier.width_in(max = 560.dp()).fill_max_width());
+                    }
+                    if !wide {
+                        TabPill(now);
+                    }
+                },
+            );
         });
     });
 }
@@ -352,15 +380,20 @@ fn Placeholder(title: StringResource) {
     });
 }
 
-/// A page's top bar: back, and the title.
+/// A page's top bar: back, the title, and the page's `actions` at the end.
 #[kompozable]
-pub fn BackBar(title: String) {
+pub fn BackBar(title: String, #[default(None)] actions: Option<Rc<dyn Fn()>>) {
     TopAppBar(
         colors = TopAppBarDefaults.top_app_bar_colors(
             container_color = Color::Transparent,
             scrolled_container_color = Color::Transparent
         ),
         title = move || Text(title.clone(), max_lines = 1, overflow = TextOverflow::Ellipsis),
+        actions = move || {
+            if let Some(a) = &actions {
+                a();
+            }
+        },
         navigation_icon = || {
             IconButton(
                 on_click = || {

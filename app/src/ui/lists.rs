@@ -280,7 +280,8 @@ pub fn ArtistList(state: LazyListState, bottom: Dp) {
     let v = views();
     let title = string_resource(Res::string::tab_artists());
     let count = v.artists.len() as i32;
-    let subtitle = string_resource_formatted(Res::string::subtitle_pair(), &[&count, &track_count(v.tracks.len())]);
+    let artists = plural_string_resource_formatted(Res::plurals::artist_count(), count, &[&count]);
+    let subtitle = string_resource_formatted(Res::string::subtitle_pair(), &[&artists, &track_count(v.tracks.len())]);
     LazyColumn(
         modifier = Modifier.fill_max_size(),
         state = Some(state),

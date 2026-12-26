@@ -270,3 +270,40 @@ fn wide_window_shows_rail() {
         wait_for_text(&wide, "First Light");
     });
 }
+
+#[test]
+fn snackbar_shows_once() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        let coming = text(Res::string::devices_coming());
+        open_tab(&rule, Res::string::tab_devices());
+        wait_for_text(&rule, &coming);
+        // Gone in its time...
+        rule.advance_time_by(10_000);
+        rule.wait_for_idle();
+        rule.on_node_with_text(&coming).assert_does_not_exist();
+        // ...and not shown again when the shell is made again (another page, back; or a new activity).
+        rule.on_node_with_text("Ayla").perform_click();
+        rule.wait_for_idle();
+        rule.on_node_with_content_description(&text(Res::string::back())).perform_click();
+        rule.wait_for_idle();
+        rule.on_node_with_text(&coming).assert_does_not_exist();
+        drop(rule);
+        let again = KompozTestRule::new(tini::App);
+        wait_for_text(&again, "Ayla");
+        again.advance_time_by(500);
+        again.on_node_with_text(&coming).assert_does_not_exist();
+    });
+}
+
+#[test]
+fn artists_header_counts_artists() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_text("2 artists · 12 tracks").assert_exists();
+    });
+}

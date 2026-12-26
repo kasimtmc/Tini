@@ -15,10 +15,18 @@
     <string name="settings">Ayarlar</string>
     <string name="back">Geri</string>
     <string name="now_playing">Şimdi çalıyor</string>
-    <string name="queue">Sıra</string>
+    <string name="queue">Çalma sırası</string>
     <string name="play">Çal</string>
     <string name="shuffle">Karışık çal</string>
-    <string name="play_next">Sıradaki olarak çal</string>
+    <string name="pause">Duraklat</string>
+    <string name="previous">Önceki</string>
+    <string name="next">Sonraki</string>
+    <string name="repeat_off">Tekrar kapalı</string>
+    <string name="repeat_all">Tümünü tekrarla</string>
+    <string name="repeat_one">Bu parçayı tekrarla</string>
+    <string name="remove_from_queue">Sıradan kaldır</string>
+    <string name="drag_to_reorder">Sürükleyerek sırala</string>
+    <string name="play_next">Sonra çal</string>
     <string name="add_to_queue">Sıraya ekle</string>
     <string name="not_supported_yet">%1$s: henüz desteklenmiyor</string>
     <string name="format_unknown">Bilinmeyen biçim</string>
@@ -34,5 +42,9 @@
     <plurals name="album_count">
         <item quantity="one">%1$d albüm</item>
         <item quantity="other">%1$d albüm</item>
+    </plurals>
+    <plurals name="artist_count">
+        <item quantity="one">%1$d sanatçı</item>
+        <item quantity="other">%1$d sanatçı</item>
     </plurals>
 </resources>

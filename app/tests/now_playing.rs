@@ -1,0 +1,366 @@
+//! The player's screens: the mini player, Now playing and the queue. A fake bridge gives a library of three FLAC
+//! tracks of one album; a fake backend records what the player opens and seeks. Its own process: the tests run one
+//! after the other on one UI thread (KompozR's), where the installed player lives.
+
+use kompoz::named_args;
+use kompoz::resources::{
+    DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
+    get_string_in, run_blocking,
+};
+use kompoz::prelude::Offset;
+use kompoz::test::{InjectionScope, KompozTestRule, on_the_ui_thread};
+use kompoz::ui::input::PointerType;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use tini::Res;
+use tini::platform::{Bridge, Permission, install_bridge};
+use tini::player::{Backend, BackendState, Player, install_player, player};
+use tini::ui::shell::{Screen, push, top};
+use tini_library::{Library, Repeat, Track};
+
+const LENGTH: u64 = 180_000;
+
+struct FakeBridge {
+    dir: PathBuf,
+}
+
+impl Bridge for FakeBridge {
+    fn query_audio(&self) -> Vec<Track> {
+        tracks()
+    }
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+    fn data_dir(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+}
+
+fn dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("tini-now-playing-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        install_bridge(Box::leak(Box::new(FakeBridge { dir: dir.clone() })));
+        dir
+    })
+}
+
+fn uri(id: i64) -> String {
+    format!("content://media/external/audio/media/{id}")
+}
+
+/// One album of three FLAC tracks (44.1 kHz, 16-bit).
+fn tracks() -> Vec<Track> {
+    (1..=3)
+        .map(|id| Track {
+            id,
+            uri: uri(id),
+            path: format!("/storage/emulated/0/Music/Album/{id}.flac"),
+            name: format!("{id}.flac"),
+            mime: "audio/flac".into(),
+            title: format!("Song {id}"),
+            artist: Some("Ayla".into()),
+            album: Some("First Light".into()),
+            album_id: 101,
+            track: id as u32,
+            duration_ms: LENGTH,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            ..Track::default()
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct FakeState {
+    opens: Vec<String>,
+    seeks: Vec<u64>,
+    state: BackendState,
+    position: u64,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>);
+
+impl Fake {
+    fn opens(&self) -> Vec<String> {
+        self.0.borrow().opens.clone()
+    }
+    fn seeks(&self) -> Vec<u64> {
+        self.0.borrow().seeks.clone()
+    }
+}
+
+impl Backend for Fake {
+    fn open(&self, uri: &str) {
+        let mut s = self.0.borrow_mut();
+        s.opens.push(uri.to_string());
+        s.position = 0;
+        s.state = BackendState::Playing;
+    }
+    fn play(&self) {
+        self.0.borrow_mut().state = BackendState::Playing;
+    }
+    fn pause(&self) {
+        self.0.borrow_mut().state = BackendState::Paused;
+    }
+    fn seek(&self, ms: u64) {
+        let mut s = self.0.borrow_mut();
+        s.seeks.push(ms);
+        s.position = ms;
+    }
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+    fn position_ms(&self) -> u64 {
+        self.0.borrow().position
+    }
+    fn duration_ms(&self) -> u64 {
+        LENGTH
+    }
+}
+
+thread_local! {
+    static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A fresh player on a fake backend, knowing the library, installed on this thread; the shell back at its tabs.
+/// `queued`: the three tracks playing from the first.
+fn setup(queued: bool) -> Fake {
+    let root = dir().join(format!("player-{}", COUNT.with(|c| c.replace(c.get() + 1))));
+    let fake = Fake::default();
+    let p = Player::with_backend(Box::new(fake.clone()), root.join("data"), root.join("cache"));
+    p.library_reloaded(Arc::new(Library::new(tracks())));
+    if queued {
+        p.play_list(vec![1, 2, 3], 0);
+    }
+    install_player(p);
+    while tini::ui::shell::pop() {}
+    tini::ui::shell::set_tab(tini::ui::shell::Tab::Artists);
+    fake
+}
+
+/// The string as the test host shows it (in English, whatever the machine's language).
+fn text(r: StringResource) -> String {
+    let english = ResourceEnvironment::new(
+        LanguageQualifier::new("en"),
+        RegionQualifier::new(""),
+        ThemeQualifier::select_by_value(false),
+        DensityQualifier::Mdpi,
+    );
+    run_blocking(get_string_in(&english, &r)).unwrap()
+}
+
+fn wait_for(rule: &KompozTestRule, what: &str, condition: impl Fn() -> bool) {
+    named_args!(rule.wait_until(condition_description = Some(what), timeout_millis = 5_000, condition = condition));
+}
+
+fn wait_for_text(rule: &KompozTestRule, t: &str) {
+    wait_for(rule, t, || !rule.on_all_nodes_with_text(t).is_empty());
+}
+
+fn wait_for_tag(rule: &KompozTestRule, tag: &str) {
+    wait_for(rule, tag, || !rule.on_all_nodes_with_tag(tag).is_empty());
+}
+
+/// The app, its library read, showing `screen`.
+fn app_at(screen: Screen) -> KompozTestRule {
+    let rule = KompozTestRule::new(tini::App);
+    wait_for_text(&rule, "Ayla");
+    push(screen);
+    rule.wait_for_idle();
+    rule
+}
+
+#[test]
+fn mini_player_appears_when_queued() {
+    on_the_ui_thread(|| {
+        setup(false);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_tag("mini_player").assert_does_not_exist();
+
+        player().play_list(vec![1, 2, 3], 0);
+        wait_for_tag(&rule, "mini_player");
+        rule.on_node_with_text("Song 1").assert_exists();
+        // Playing: its button pauses.
+        rule.on_node_with_content_description(&text(Res::string::pause())).perform_click();
+        rule.wait_for_idle();
+        assert!(!player().is_playing());
+        rule.on_node_with_content_description(&text(Res::string::play())).assert_exists();
+
+        // A tap opens Now playing (where it doesn't show).
+        rule.on_node_with_tag("mini_player").perform_click();
+        rule.wait_for_idle();
+        assert_eq!(top(), Screen::NowPlaying);
+        rule.on_node_with_tag("mini_player").assert_does_not_exist();
+    });
+}
+
+#[test]
+fn now_playing_shows_format_line() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "FLAC · 44.1 kHz · 16-bit");
+        rule.on_node_with_text("Song 1").assert_exists();
+        rule.on_node_with_text("First Light").assert_exists();
+        // Elapsed and total.
+        rule.on_node_with_text("0:00").assert_exists();
+        rule.on_node_with_text("3:00").assert_exists();
+        // Next moves on; the queue button opens the queue.
+        rule.on_node_with_content_description(&text(Res::string::next())).perform_click();
+        wait_for_text(&rule, "Song 2");
+        rule.on_node_with_content_description(&text(Res::string::queue())).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(top(), Screen::Queue);
+    });
+}
+
+#[test]
+fn repeat_cycles_off_all_one() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_tag(&rule, "repeat");
+        assert_eq!(player().repeat(), Repeat::Off);
+        rule.on_node_with_content_description(&text(Res::string::repeat_off())).assert_exists();
+        for (want, label) in [
+            (Repeat::All, Res::string::repeat_all()),
+            (Repeat::One, Res::string::repeat_one()),
+            (Repeat::Off, Res::string::repeat_off()),
+        ] {
+            rule.on_node_with_tag("repeat").perform_click();
+            rule.wait_for_idle();
+            assert_eq!(player().repeat(), want);
+            rule.on_node_with_content_description(&text(label)).assert_exists();
+        }
+    });
+}
+
+#[test]
+fn seek_bar_drag_seeks_on_release() {
+    on_the_ui_thread(|| {
+        let fake = setup(true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_tag(&rule, "seek_bar");
+        let bar = rule.on_node_with_tag("seek_bar");
+        bar.perform_touch_input(|s| {
+            let y = s.center_y();
+            s.down(Offset::new(s.width() as f32 * 0.1, y));
+            for f in [0.2, 0.3, 0.4, 0.5] {
+                s.move_to(Offset::new(s.width() as f32 * f, y));
+            }
+        });
+        rule.wait_for_idle();
+        // Dragging: the time follows the thumb, nothing is sought.
+        assert!(fake.seeks().is_empty(), "{:?}", fake.seeks());
+        assert!(rule.on_all_nodes_with_text("0:00").is_empty());
+        bar.perform_touch_input(|s| s.up());
+        rule.wait_for_idle();
+        let seeks = fake.seeks();
+        assert_eq!(seeks.len(), 1, "{seeks:?}");
+        // (about the middle: the thumb's half width off the track's ends)
+        assert!((70_000..=110_000).contains(&seeks[0]), "{seeks:?}");
+    });
+}
+
+#[test]
+fn queue_tap_jumps() {
+    on_the_ui_thread(|| {
+        let fake = setup(true);
+        let rule = app_at(Screen::Queue);
+        wait_for_text(&rule, "Song 3");
+        rule.on_node_with_text("Song 3").perform_click();
+        rule.wait_for_idle();
+        assert_eq!(player().current_index(), Some(2));
+        assert_eq!(fake.opens().last(), Some(&uri(3)));
+    });
+}
+
+#[test]
+fn queue_swipe_removes_and_keeps_current() {
+    on_the_ui_thread(|| {
+        let fake = setup(true);
+        player().jump(1);
+        let opens = fake.opens().len();
+        let rule = app_at(Screen::Queue);
+        wait_for_tag(&rule, "queue_1");
+        // The current track is marked.
+        rule.on_node_with_tag("current").assert_text_contains("Song 2");
+        rule.on_node_with_tag("queue_1").perform_touch_input(|s| s.swipe_left());
+        wait_for(&rule, "the row gone", || player().queue_ids() == vec![2, 3]);
+        rule.wait_for_idle();
+        assert_eq!(player().current().map(|t| t.id), Some(2));
+        assert_eq!(player().current_index(), Some(0));
+        // Nothing opened again: the current track plays on.
+        assert_eq!(fake.opens().len(), opens);
+        rule.on_node_with_text("Song 1").assert_does_not_exist();
+    });
+}
+
+#[test]
+fn time_format_hours() {
+    use tini::ui::seek_bar::format_time;
+    assert_eq!(format_time(3_725_000), "1:02:05");
+    assert_eq!(format_time(65_000), "1:05");
+    assert_eq!(format_time(0), "0:00");
+    assert_eq!(format_time(59_999), "0:59");
+}
+
+#[test]
+fn elapsed_time_follows_playback() {
+    on_the_ui_thread(|| {
+        let fake = setup(true);
+        let rule = app_at(Screen::NowPlaying);
+        // (the app's first read of the library restored the kept queue, paused)
+        if !player().is_playing() {
+            player().toggle();
+        }
+        wait_for_text(&rule, "0:00");
+        // The position moves without any change of the player: read again within half a second.
+        fake.0.borrow_mut().position = 42_000;
+        rule.advance_time_by(600);
+        rule.on_node_with_text("0:42").assert_exists();
+    });
+}
+
+#[test]
+fn queue_handle_drag_moves_row() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = app_at(Screen::Queue);
+        wait_for_text(&rule, "Song 3");
+        let handle = text(Res::string::drag_to_reorder());
+        let row = rule.on_node_with_text("Song 2").get_bounds_in_root().height();
+        // The first row's handle, dragged down past the next two rows' middles (a frame between moves, as a finger).
+        // (the handle's description is merged into its row: the handle is the row's last 48 dp, less its end padding)
+        let at = rule.on_all_nodes_with_content_description(&handle).get(0).get_bounds_in_root();
+        let (x, y) = (at.right - 28.0, (at.top + at.bottom) / 2.0);
+        let host = rule.host();
+        host.pointer_down(Offset::new(x, y), -1, 0, PointerType::Touch);
+        for step in 1..=30 {
+            rule.advance_frame();
+            host.pointer_move(Offset::new(x, y + row * 2.4 * step as f32 / 30.0), -1, 0);
+        }
+        rule.advance_frame();
+        rule.advance_frame();
+        host.pointer_up(Offset::new(x, y + row * 2.4), -1, 0);
+        rule.wait_for_idle();
+        assert_eq!(player().queue_ids(), vec![2, 3, 1]);
+        // The current track moved with its row.
+        assert_eq!(player().current().map(|t| t.id), Some(1));
+        assert_eq!(player().current_index(), Some(2));
+    });
+}

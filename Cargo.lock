@@ -551,6 +551,7 @@ dependencies = [
  "kompoz-media-transformer",
  "kompoz-navigationevent",
  "kompoz-platform",
+ "kompoz-reorderable",
  "kompoz-resources",
  "kompoz-runtime",
  "kompoz-single-instance",
@@ -982,6 +983,19 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "windows",
+]
+
+[[package]]
+name = "kompoz-reorderable"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?tag=v0.4.0#eb2ef489d942787e46f943b4f855013699767e2d"
+dependencies = [
+ "kompoz-animation",
+ "kompoz-coroutines",
+ "kompoz-foundation",
+ "kompoz-graphics",
+ "kompoz-runtime",
+ "kompoz-ui",
 ]
 
 [[package]]
