@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Bridge, Permission, Shown};
+use super::{Bridge, Permission, PlaylistFile, Shown, Written};
 use kompoz::platform::android::jni::{Env, Global, JNIEnv, JObject, MethodId, Vm, jclass, jvalue};
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,41 @@ impl Android {
     fn void_call(&self, name: &CStr) {
         self.call(name, c"()V", |env, obj, m| env.call_void(obj, m, &[]).then_some(()));
     }
+
+    /// A bridge method taking byte arrays (UTF-8 text, `args`) and answering a playlist change: `ok\t<uri>`,
+    /// `consent` or `failed`.
+    fn written_call(&self, name: &CStr, signature: &CStr, args: &[&str]) -> Written {
+        let answer = self.call(name, signature, |env, obj, m| {
+            let arrays = args.iter().map(|a| env.new_bytes(a.as_bytes())).collect::<Option<Vec<_>>>()?;
+            let values: Vec<jvalue> = arrays.iter().map(|a| jvalue::from(a.object())).collect();
+            env.utf8(env.call_object(obj, m, &values)?.object())
+        });
+        let written = written_from(answer.as_deref().unwrap_or_default());
+        if written == Written::Failed {
+            log("playlist: a change failed");
+        }
+        written
+    }
+}
+
+/// A playlist change's answer (`ok\t<uri>`, `consent`, anything else a failure).
+fn written_from(answer: &str) -> Written {
+    match answer.split_once('\t') {
+        Some(("ok", uri)) if !uri.is_empty() => Written::Done(uri.to_string()),
+        _ if answer == "consent" => Written::NeedsConsent,
+        _ => Written::Failed,
+    }
+}
+
+/// The playlist files' rows (`uri\tname\town`).
+fn playlists_from(rows: &str) -> Vec<PlaylistFile> {
+    rows.lines()
+        .filter_map(|row| {
+            let mut f = row.split('\t');
+            let (id, name, own) = (f.next()?, f.next()?, f.next()?);
+            (!id.is_empty() && !name.is_empty()).then(|| PlaylistFile { id: id.to_string(), name: name.to_string(), own: own == "1" })
+        })
+        .collect()
 }
 
 impl Bridge for Android {
@@ -161,6 +196,40 @@ impl Bridge for Android {
         });
     }
 
+    fn playlists(&self) -> Vec<PlaylistFile> {
+        let files = self.text_call(c"playlists").map(|rows| playlists_from(&rows)).unwrap_or_default();
+        log(&format!("playlists: {} files", files.len()));
+        files
+    }
+
+    fn read_playlist(&self, id: &str) -> Option<Vec<u8>> {
+        // (raw bytes: a list that isn't UTF-8 must reach the reader as it is; empty is the bridge's "none")
+        self.call(c"readPlaylist", c"([B)[B", |env, obj, m| {
+            let uri = env.new_bytes(id.as_bytes())?;
+            env.bytes(env.call_object(obj, m, &[jvalue::from(uri.object())])?.object())
+        })
+        .filter(|b| !b.is_empty())
+    }
+
+    fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
+        self.written_call(c"writePlaylist", c"([B[B[B)[B", &[id.unwrap_or_default(), name, text])
+    }
+
+    fn rename_playlist(&self, id: &str, name: &str) -> Written {
+        self.written_call(c"renamePlaylist", c"([B[B)[B", &[id, name])
+    }
+
+    fn trash_playlist(&self, id: &str) -> Written {
+        self.written_call(c"trashPlaylist", c"([B)[B", &[id])
+    }
+
+    fn ask_consent(&self, id: &str, trash: bool) {
+        self.call(c"askConsent", c"([BZ)V", |env, obj, m| {
+            let uri = env.new_bytes(id.as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(uri.object()), jvalue::from(trash)]).then_some(())
+        });
+    }
+
     fn cache_dir(&self) -> PathBuf {
         self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
     }
@@ -207,4 +276,10 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeSent(env: *mut JNIEnv
     let env = unsafe { Env::from_raw(env) };
     let text = |array: JObject| env.utf8(array).filter(|t| !t.is_empty());
     crate::ui::send::sent(text(transfer_id), text(error));
+}
+
+/// The user's answer to the system's consent dialog (the activity's result, on the main thread as `nativeSent`'s).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeConsent(_: *mut JNIEnv, _: jclass, granted: u8) {
+    crate::playlists::consented(granted != 0);
 }

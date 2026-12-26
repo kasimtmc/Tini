@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -247,12 +248,158 @@ object TiniBridge {
         }
     }
 
-    /** Konrul's answer to a send: the transfer's id, or the error's code. */
+    /** Konrul's answer to a send (the transfer's id, or the error's code); the user's answer to a consent dialog. */
     fun activityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == CONSENT_REQUEST) {
+            nativeConsent(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode != SEND_REQUEST) return
         val id = if (resultCode == Activity.RESULT_OK) data?.getStringExtra("com.plyg.airlink.extra.TRANSFER_ID") else null
         val error = if (resultCode == Activity.RESULT_OK) null else data?.getStringExtra("com.plyg.airlink.extra.ERROR")
         nativeSent((id ?: "").toByteArray(), (error ?: "").toByteArray())
+    }
+
+    // ---- playlists: the .m3u / .m3u8 files of Music/Playlists, through MediaStore's Files collection ----
+
+    private const val CONSENT_REQUEST = 7302
+    private const val PLAYLIST_DIR = "Music/Playlists/"
+
+    private val filesUri: Uri get() = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+
+    private fun ok(uri: Uri): ByteArray = "ok\t$uri".toByteArray()
+    private val consent get() = "consent".toByteArray()
+    private val failed get() = "failed".toByteArray()
+
+    /**
+     * The playlist files, a row each: `uri\tname\town` (own: `1` when Tını made it, else `0`). Trashed and pending
+     * files are left out (MediaStore's default).
+     */
+    fun playlists(): ByteArray {
+        val out = StringBuilder()
+        val columns = arrayOf(
+            MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME,
+        )
+        val name = MediaStore.Files.FileColumns.DISPLAY_NAME
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "lower(${MediaStore.Files.FileColumns.RELATIVE_PATH}) = ? AND " +
+                    "(lower($name) LIKE '%.m3u' OR lower($name) LIKE '%.m3u8')",
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(PLAYLIST_DIR.lowercase()))
+        }
+        try {
+            activity.contentResolver.query(filesUri, columns, args, null)?.use { cur ->
+                val id = cur.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val display = cur.getColumnIndexOrThrow(name)
+                val owner = cur.getColumnIndexOrThrow(MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME)
+                while (cur.moveToNext()) {
+                    val file = if (cur.isNull(display)) "" else cur.getString(display)
+                    if (file.isEmpty()) continue
+                    val own = !cur.isNull(owner) && cur.getString(owner) == activity.packageName
+                    out.append(ContentUris.withAppendedId(filesUri, cur.getLong(id))).append('\t')
+                        .append(clean(file)).append('\t')
+                        .append(if (own) '1' else '0').append('\n')
+                }
+            }
+        } catch (e: Exception) {
+            // (no permission, or the provider refused: no lists)
+        }
+        return out.toString().toByteArray()
+    }
+
+    /** The file's bytes; empty when it can't be read. */
+    fun readPlaylist(uri: ByteArray): ByteArray = try {
+        activity.contentResolver.openInputStream(Uri.parse(String(uri)))?.use { it.readBytes() } ?: ByteArray(0)
+    } catch (e: Exception) {
+        ByteArray(0)
+    }
+
+    /**
+     * Writes `text` into the file `uri`, or (empty `uri`) into a new file `name` in Music/Playlists. Answers
+     * `ok\t<uri>`, `consent` (another app's file: [askConsent]), or `failed`.
+     */
+    fun writePlaylist(uri: ByteArray, name: ByteArray, text: ByteArray): ByteArray {
+        val resolver = activity.contentResolver
+        if (uri.isEmpty()) {
+            val values = ContentValues().apply {
+                put(MediaStore.Files.FileColumns.DISPLAY_NAME, String(name))
+                put(MediaStore.Files.FileColumns.RELATIVE_PATH, PLAYLIST_DIR)
+                put(MediaStore.Files.FileColumns.MIME_TYPE, "audio/x-mpegurl")
+                put(MediaStore.Files.FileColumns.IS_PENDING, 1)
+            }
+            val made = try {
+                resolver.insert(filesUri, values)
+            } catch (e: Exception) {
+                null
+            } ?: return failed
+            return try {
+                val out = resolver.openOutputStream(made, "w") ?: throw java.io.IOException("no stream")
+                out.use { it.write(text) }
+                val done = ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }
+                resolver.update(made, done, null, null)
+                ok(made)
+            } catch (e: Exception) {
+                // (the half-made file of this app's own insert goes)
+                try { resolver.delete(made, null, null) } catch (e: Exception) {}
+                failed
+            }
+        }
+        val target = Uri.parse(String(uri))
+        return try {
+            val out = resolver.openOutputStream(target, "wt") ?: return failed
+            out.use { it.write(text) }
+            ok(target)
+        } catch (e: SecurityException) {
+            // (another app's file: a RecoverableSecurityException, the user can let Tını)
+            consent
+        } catch (e: Exception) {
+            failed
+        }
+    }
+
+    /** Renames the file to `name` (its whole new file name); answers as [writePlaylist]. */
+    fun renamePlaylist(uri: ByteArray, name: ByteArray): ByteArray {
+        val target = Uri.parse(String(uri))
+        val values = ContentValues().apply { put(MediaStore.Files.FileColumns.DISPLAY_NAME, String(name)) }
+        return update(target, values)
+    }
+
+    /** Moves the file to the trash (never a hard delete); answers as [writePlaylist]. */
+    fun trashPlaylist(uri: ByteArray): ByteArray {
+        val target = Uri.parse(String(uri))
+        val values = ContentValues().apply { put(MediaStore.Files.FileColumns.IS_TRASHED, 1) }
+        return update(target, values)
+    }
+
+    private fun update(target: Uri, values: ContentValues): ByteArray = try {
+        if (activity.contentResolver.update(target, values, null, null) > 0) ok(target) else failed
+    } catch (e: SecurityException) {
+        // (as writePlaylist's)
+        consent
+    } catch (e: Exception) {
+        failed
+    }
+
+    /**
+     * The system's dialog asking the user to let Tını change (or `trash`) another app's file; the answer comes to
+     * [activityResult] and on as `nativeConsent`.
+     */
+    fun askConsent(uri: ByteArray, trash: Boolean) {
+        val target = Uri.parse(String(uri))
+        activity.runOnUiThread {
+            try {
+                val resolver = activity.contentResolver
+                val request = if (trash) MediaStore.createTrashRequest(resolver, listOf(target), true)
+                    else MediaStore.createWriteRequest(resolver, listOf(target))
+                @Suppress("DEPRECATION")
+                activity.startIntentSenderForResult(request.intentSender, CONSENT_REQUEST, null, 0, 0, 0)
+            } catch (e: Exception) {
+                nativeConsent(false)
+            }
+        }
     }
 
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
@@ -286,4 +433,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeInit(bridge: TiniBridge)
     @JvmStatic private external fun nativeLibraryChanged()
     @JvmStatic private external fun nativeSent(transferId: ByteArray, error: ByteArray)
+    @JvmStatic private external fun nativeConsent(granted: Boolean)
 }
