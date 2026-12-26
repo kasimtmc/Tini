@@ -27,6 +27,8 @@ pub struct Playlist {
     pub editable: bool,
     pub entries: Vec<Entry>,
     pub cover: Cover,
+    /// The file has an `#EXTIMG` line (its picture readable or not).
+    pub has_picture_line: bool,
 }
 
 /// What a list shows as its picture.
@@ -179,7 +181,8 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
             let m = M3u::parse(&text);
             let entries: Vec<Entry> = m.items().iter().map(|i| entry_of(lib, i)).collect();
             let cover = cover_of(lib, &m, &entries);
-            Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries, cover }
+            let has_picture_line = m.image().is_some();
+            Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries, cover, has_picture_line }
         })
         .collect();
     b.log(&format!("playlists: {readable} read"));
@@ -215,6 +218,8 @@ struct Pending {
     op: Op,
     /// Tını's own picture to trash with the list once the system has trashed it.
     picture: Option<String>,
+    /// A picture just saved for the list, taken back if the edit that links it doesn't happen.
+    saved: Option<String>,
 }
 
 fn pending() -> &'static Mutex<Option<Pending>> {
@@ -236,7 +241,7 @@ fn needs_consent(id: &str, op: Op, retry: bool, picture: Option<String>) -> Resu
         if p.is_some() {
             return Err(Refusal::Pending);
         }
-        *p = Some(Pending { id: id.to_string(), op, picture });
+        *p = Some(Pending { id: id.to_string(), op, picture, saved: None });
     }
     bridge().ask_consent(id, trash);
     Err(Refusal::Pending)
@@ -347,14 +352,18 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     if new == old || !matches!(b.rename_image(&old, &new), Written::Done(_)) {
         return;
     }
-    let Some(bytes) = b.read_playlist(new_id) else {
-        return;
-    };
-    let Some(text) = decode(&bytes) else { return };
-    let mut m = M3u::parse(&text);
-    m.set_image(Some(relative(PLAYLIST_DIR, &new)));
-    let out = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
-    let _ = b.write_playlist(Some(new_id), file_name, &out);
+    let linked = (|| {
+        let bytes = b.read_playlist(new_id)?;
+        let mut m = M3u::parse(&decode(&bytes)?);
+        m.set_image(Some(relative(PLAYLIST_DIR, &new)));
+        let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+        let out = if bom { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
+        matches!(b.write_playlist(Some(new_id), file_name, &out), Written::Done(_)).then_some(())
+    })();
+    if linked.is_none() {
+        // (the line still names the old picture: it goes back)
+        b.rename_image(&new, &old);
+    }
 }
 
 /// The user's answer to the system's consent dialog. Granted: the waiting edit is made again on the file as it is
@@ -363,6 +372,9 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
 pub fn consented(granted: bool) {
     let Some(p) = lock(pending()).take() else { return };
     if !granted {
+        if let Some(pic) = &p.saved {
+            bridge().trash_image(pic);
+        }
         lock(refused()).insert(p.id);
         reload();
         tell(Refusal::ReadOnly);
@@ -376,6 +388,7 @@ pub fn consented(granted: bool) {
         return;
     }
     let added = matches!(p.op, Op::Add(_));
+    let saved = p.saved.clone();
     match apply(&p.id, p.op, true) {
         Ok(()) if added => {
             if let Some(l) = get(&p.id) {
@@ -383,7 +396,12 @@ pub fn consented(granted: bool) {
             }
         }
         Ok(()) => {}
-        Err(r) => tell(r),
+        Err(r) => {
+            if let Some(pic) = &saved {
+                bridge().trash_image(pic);
+            }
+            tell(r)
+        }
     }
 }
 
@@ -501,12 +519,33 @@ pub fn picked(jpeg: Option<Vec<u8>>) {
     };
     let Some(jpeg) = jpeg else { return };
     let Some(file) = file_of(&id) else { return };
-    let path = format!("{COVER_DIR}/{}.jpg", list_name(&file.name));
-    if !matches!(bridge().save_image(&path, &jpeg), Written::Done(_)) {
+    // (nothing is saved for an edit that can't be made now)
+    if lock(pending()).is_some() {
         return tell(Refusal::Failed);
     }
-    if let Err(r) = apply(&id, Op::Image(Some(path)), false) {
-        tell(r);
+    if lock(refused()).contains(&id) || !get(&id).is_some_and(|p| p.editable) {
+        return tell(Refusal::ReadOnly);
+    }
+    let b = bridge();
+    let path = format!("{COVER_DIR}/{}.jpg", list_name(&file.name));
+    // (a picture already there is the list's own, overwritten: it stays whatever happens)
+    let fresh = b.read_image(&path).is_none();
+    if !matches!(b.save_image(&path, &jpeg), Written::Done(_)) {
+        return tell(Refusal::Failed);
+    }
+    match apply(&id, Op::Image(Some(path.clone())), false) {
+        Ok(()) => {}
+        Err(Refusal::Pending) => {
+            if let Some(p) = lock(pending()).as_mut().filter(|p| p.id == id && fresh) {
+                p.saved = Some(path);
+            }
+        }
+        Err(r) => {
+            if fresh {
+                b.trash_image(&path);
+            }
+            tell(r);
+        }
     }
 }
 

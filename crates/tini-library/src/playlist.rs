@@ -92,19 +92,16 @@ impl M3u {
             .filter(|p| !p.is_empty())
     }
 
-    /// Sets the picture line: replaced in place, added after `#EXTM3U` when absent, removed for `None`.
+    /// Sets the picture line: replaced in place (a repeated one dropped), added after `#EXTM3U` when absent,
+    /// removed for `None`.
     pub fn set_image(&mut self, path: Option<String>) {
         let at = self.head.iter().position(|l| l.starts_with("#EXTIMG:"));
-        match (at, path) {
-            (Some(i), Some(p)) => self.head[i] = format!("#EXTIMG:{}", one_line(&p)),
-            (Some(i), None) => {
-                self.head.remove(i);
-            }
-            (None, Some(p)) => {
-                let i = usize::from(self.head.first().is_some_and(|l| l.starts_with("#EXTM3U")));
-                self.head.insert(i, format!("#EXTIMG:{}", one_line(&p)));
-            }
-            (None, None) => {}
+        let line = path.map(|p| format!("#EXTIMG:{}", one_line(&p)));
+        let first = at.unwrap_or_else(|| usize::from(self.head.first().is_some_and(|l| l.starts_with("#EXTM3U"))));
+        self.head.retain(|l| !l.starts_with("#EXTIMG:"));
+        if let Some(line) = line {
+            let i = first.min(self.head.len());
+            self.head.insert(i, line);
         }
     }
 
@@ -306,6 +303,11 @@ mod tests {
         assert_eq!(m.image(), None);
         assert_eq!(m.to_text(), "#EXTM3U\n#PLAYLIST:x\n#EXTINF:1,a\na.mp3\n");
         assert_eq!(M3u::parse("#EXTM3U\n#EXTIMG: p.jpg \n").image(), Some("p.jpg"));
+        let mut d = M3u::parse("#EXTM3U\n#EXTIMG:1.jpg\n#X\n#EXTIMG:2.jpg\n");
+        d.set_image(Some("3.jpg".into()));
+        assert_eq!(d.to_text(), "#EXTM3U\n#EXTIMG:3.jpg\n#X\n");
+        d.set_image(None);
+        assert_eq!(d.to_text(), "#EXTM3U\n#X\n");
     }
     #[test]
     fn new_list_is_a_header_and_push_writes_extinf() {

@@ -555,3 +555,73 @@ fn picked_none_changes_nothing() {
         assert!(f.saved_pictures.is_empty() && f.writes.is_empty());
     });
 }
+
+#[test]
+fn refused_consent_takes_the_chosen_picture_back() {
+    on_the_ui_thread(|| {
+        setup(vec![("Rf.m3u8", false, b"#EXTM3U\n../A/1.flac\n")]);
+        files().lock().unwrap().locked.push(id("Rf.m3u8"));
+        playlists::choose_cover(&id("Rf.m3u8"));
+        playlists::picked(Some(b"jpg".to_vec()));
+        assert_eq!(files().lock().unwrap().saved_pictures.len(), 1);
+        playlists::consented(false);
+        let f = files().lock().unwrap();
+        assert_eq!(f.trashed_pictures, vec!["Pictures/Tını/Listeler/Rf.jpg".to_string()]);
+        assert!(f.pictures.is_empty());
+        drop(f);
+        assert_eq!(text_of("Rf.m3u8"), "#EXTM3U\n../A/1.flac\n");
+        assert!(!playlists::get(&id("Rf.m3u8")).unwrap().has_picture_line);
+    });
+}
+
+#[test]
+fn nothing_is_saved_while_another_consent_waits() {
+    on_the_ui_thread(|| {
+        setup(vec![("PA.m3u8", false, b"#EXTM3U\n"), ("PB.m3u8", true, b"#EXTM3U\n")]);
+        files().lock().unwrap().locked.push(id("PA.m3u8"));
+        assert_eq!(playlists::add(&id("PA.m3u8"), &[1]), Err(Refusal::Pending));
+        playlists::choose_cover(&id("PB.m3u8"));
+        playlists::picked(Some(b"jpg".to_vec()));
+        let f = files().lock().unwrap();
+        assert!(f.saved_pictures.is_empty() && f.pictures.is_empty());
+        drop(f);
+        assert_eq!(text_of("PB.m3u8"), "#EXTM3U\n");
+        playlists::consented(false);
+    });
+}
+
+#[test]
+fn rename_puts_the_picture_back_when_the_line_cannot_be_rewritten() {
+    on_the_ui_thread(|| {
+        setup(vec![(
+            "Eski.m3u8",
+            true,
+            "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Eski.jpg\n../A/1.flac\n".as_bytes(),
+        )]);
+        add_picture("Pictures/Tını/Listeler/Eski.jpg", b"pic");
+        // (the rename leaves the list needing consent for the rewrite)
+        files().lock().unwrap().locked.push(id("Eski.m3u8"));
+        playlists::rename(&id("Eski.m3u8"), "Yeni").unwrap();
+        let f = files().lock().unwrap();
+        assert_eq!(
+            f.renamed_pictures,
+            vec![
+                ("Pictures/Tını/Listeler/Eski.jpg".to_string(), "Pictures/Tını/Listeler/Yeni.jpg".to_string()),
+                ("Pictures/Tını/Listeler/Yeni.jpg".to_string(), "Pictures/Tını/Listeler/Eski.jpg".to_string()),
+            ]
+        );
+        assert_eq!(f.pictures[0].0, "Pictures/Tını/Listeler/Eski.jpg");
+    });
+}
+
+#[test]
+fn a_list_knows_it_has_a_picture_line() {
+    on_the_ui_thread(|| {
+        setup(vec![
+            ("A.m3u8", true, "#EXTM3U\n#EXTIMG:../../Pictures/x.jpg\n".as_bytes()),
+            ("B.m3u8", true, b"#EXTM3U\n"),
+        ]);
+        assert!(playlists::get(&id("A.m3u8")).unwrap().has_picture_line);
+        assert!(!playlists::get(&id("B.m3u8")).unwrap().has_picture_line);
+    });
+}
