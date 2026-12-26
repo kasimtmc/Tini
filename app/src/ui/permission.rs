@@ -1,5 +1,6 @@
 //! What shows instead of the library when there is none to show: the permission to ask for (or, refused for good,
-//! the app's settings to open), or a word that the phone has no music.
+//! the app's settings to open), or a word that the phone has no music; on the computer a button to add a folder, or
+//! a word that its folders have no songs.
 
 use crate::Res;
 use crate::library::Status;
@@ -12,15 +13,6 @@ pub fn explains(s: Status) -> bool {
 }
 
 /// The explanation for `s` (only when [`explains`]): the app's name, a text, and the button that helps.
-/// What an empty library says: the phone's has no songs; the computer's doesn't read any yet (a development host).
-pub fn library_empty() -> StringResource {
-    if cfg!(target_os = "android") {
-        Res::string::library_empty()
-    } else {
-        Res::string::library_empty_desktop()
-    }
-}
-
 #[kompozable]
 pub fn LibraryGate(s: Status) {
     Column(
@@ -31,9 +23,7 @@ pub fn LibraryGate(s: Status) {
             Text(string_resource(Res::string::app_name()), style = MaterialTheme::typography().headline_medium);
             Spacer(modifier = Modifier.height(16.dp()));
             match s.permission {
-                Permission::Granted => {
-                    Text(string_resource(library_empty()), text_align = TextAlign::Center);
-                }
+                Permission::Granted => EmptyLibrary(),
                 Permission::None => {
                     Text(string_resource(Res::string::permission_explain()), text_align = TextAlign::Center);
                     Spacer(modifier = Modifier.height(24.dp()));
@@ -51,4 +41,22 @@ pub fn LibraryGate(s: Status) {
             }
         },
     );
+}
+
+/// An empty library: the phone has no songs.
+#[cfg(target_os = "android")]
+#[kompozable]
+fn EmptyLibrary() {
+    Text(string_resource(Res::string::library_empty()), text_align = TextAlign::Center);
+}
+
+/// An empty library: the computer's, with no folder added (a button to add one), or none of its folders has songs.
+#[cfg(not(target_os = "android"))]
+#[kompozable]
+fn EmptyLibrary() {
+    if crate::settings::get().folders.is_empty() {
+        crate::ui::folders::AddSoundsButton();
+    } else {
+        Text(string_resource(Res::string::folders_empty()), text_align = TextAlign::Center);
+    }
 }

@@ -5,7 +5,12 @@
     <string name="permission_allow">Allow</string>
     <string name="open_settings">Open settings</string>
     <string name="library_empty">No music found on this phone. Songs you copy to it show up here.</string>
-    <string name="library_empty_desktop">Tını on the computer doesn't read your music yet: that comes with the Linux version.</string>
+    <string name="add_sounds">Let's add some sounds here</string>
+    <string name="my_folders">My folders</string>
+    <string name="add_folder">Add folder</string>
+    <string name="remove_folder">Remove folder</string>
+    <string name="folder_missing">Not found</string>
+    <string name="folders_empty">No playable songs in these folders</string>
     <string name="tab_artists">Artists</string>
     <string name="tab_albums">Albums</string>
     <string name="tab_tracks">Tracks</string>

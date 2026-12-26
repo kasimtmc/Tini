@@ -540,6 +540,7 @@ dependencies = [
  "kompoz-audio-tags",
  "kompoz-coil",
  "kompoz-coroutines",
+ "kompoz-filekit",
  "kompoz-foundation",
  "kompoz-gpu",
  "kompoz-graphics",
@@ -562,6 +563,7 @@ dependencies = [
  "kompoz-media-engine",
  "kompoz-media-player",
  "kompoz-media-transformer",
+ "kompoz-mime",
  "kompoz-navigationevent",
  "kompoz-platform",
  "kompoz-reorderable",
@@ -677,6 +679,25 @@ dependencies = [
 name = "kompoz-cpus"
 version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
+
+[[package]]
+name = "kompoz-filekit"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
+dependencies = [
+ "block2",
+ "kompoz-coroutines",
+ "kompoz-mime",
+ "kompoz-platform",
+ "kompoz-platform-sys",
+ "kompoz-runtime",
+ "kompoz-ui",
+ "kompoz-web",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "windows",
+]
 
 [[package]]
 name = "kompoz-flac"
@@ -951,6 +972,7 @@ version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
 dependencies = [
  "kompoz-coroutines",
+ "kompoz-filekit",
  "kompoz-graphics",
  "kompoz-media-codec",
  "kompoz-runtime",
@@ -964,6 +986,7 @@ version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
 dependencies = [
  "kompoz-coroutines",
+ "kompoz-filekit",
  "kompoz-foundation",
  "kompoz-graphics",
  "kompoz-lifecycle",
@@ -990,6 +1013,11 @@ dependencies = [
  "kompoz-ui",
  "kompoz-video",
 ]
+
+[[package]]
+name = "kompoz-mime"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
 
 [[package]]
 name = "kompoz-mp3"

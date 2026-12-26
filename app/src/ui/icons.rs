@@ -372,6 +372,17 @@ pub fn plus() -> ImageVector {
     icon(&ICON, "plus", false, PLUS)
 }
 
+/// `close.svg`.
+const CLOSE: &[(f32, &str)] = &[
+    (DETAIL, "m12 10.586l5.293-5.293a.999.999 0 1 1 1.414 1.414L13.414 12l5.293 5.293a.999.999 0 1 1-1.414 1.414L12 13.414l-5.293 5.293a.999.999 0 1 1-1.414-1.414L10.586 12L5.293 6.707a.999.999 0 1 1 1.414-1.414Z"),
+];
+
+/// A cross: take out (a folder from the list).
+pub fn close() -> ImageVector {
+    static ICON: OnceLock<ImageVector> = OnceLock::new();
+    icon(&ICON, "close", false, CLOSE)
+}
+
 /// `waveform.svg`.
 const WAVEFORM: &[(f32, &str)] = &[
     (DETAIL, "M13 21a1 1 0 0 1-2 0V3a1 1 0 0 1 2 0Zm-4-3a1 1 0 0 1-2 0V6a1 1 0 0 1 2 0Zm8-1a1 1 0 0 1-2 0V7a1 1 0 0 1 2 0ZM5 14a1 1 0 0 1-2 0v-4a1 1 0 0 1 2 0Zm16 0a1 1 0 0 1-2 0v-4a1 1 0 0 1 2 0Z"),

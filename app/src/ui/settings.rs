@@ -1,5 +1,6 @@
-//! The settings screen (Sergi's look): the theme (automatic, light, dark) and the system's colours, kept at once;
-//! about the app: its version (the repository's `VERSION`), its licence and where its source is.
+//! The settings screen (Sergi's look): the desktop's folders ([`crate::ui::folders`]); the theme (automatic, light,
+//! dark) and the system's colours, kept at once; about the app: its version (the repository's `VERSION`), its
+//! licence and where its source is.
 
 use crate::Res;
 use crate::settings::{self, Theme};
@@ -27,6 +28,9 @@ pub fn SettingsScreen() {
                 .vertical_scroll(&scroll)
                 .window_insets_padding(WindowInsets::navigation_bars()),
             content = move || {
+                if cfg!(not(target_os = "android")) {
+                    crate::ui::folders::MyFolders(s.folders.clone());
+                }
                 Heading(string_resource(Res::string::settings_look()));
                 Choice(
                     string_resource(Res::string::settings_theme()),

@@ -13,9 +13,9 @@ tini-library = { path = "../crates/tini-library" }
 tini-konrul = { path = "../crates/tini-konrul" }
 serde_json = "1"
 
-# The desktop's: one running Tını (a second launch goes to it).
+# The desktop's: one running Tını (a second launch goes to it); the system's folder picker (the user's folders).
 [target.'cfg(not(target_os = "android"))'.dependencies]
-kompoz = { workspace = true, features = ["single-instance"] }
+kompoz = { workspace = true, features = ["single-instance", "filekit"] }
 
 [dev-dependencies]
 # KompozR's test host: screens composed headless, the platform's answers played by the test.

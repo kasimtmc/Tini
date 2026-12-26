@@ -1,4 +1,5 @@
-//! Without the permission, or without music, the app explains instead of showing an empty screen. A fake bridge
+//! Without the permission, or without music, the app explains instead of showing an empty screen (on the desktop:
+//! a button to add a folder, or that the added ones have no songs). A fake bridge
 //! plays the platform. Its own process: the tests run one after the other on one UI thread (KompozR's).
 
 use kompoz::named_args;
@@ -127,12 +128,39 @@ fn denied_offers_settings() {
 }
 
 #[test]
-fn empty_library_says_so() {
+fn no_folders_shows_add_sounds() {
     on_the_ui_thread(|| {
         fake(Permission::Granted, 0);
+        tini::settings::change(|s| s.folders.clear());
+        let picked = std::env::temp_dir().join(format!("tini-permission-picked-{}", std::process::id()));
+        let p = picked.clone();
+        tini::ui::folders::set_picker(move || Some(p.clone()));
         let rule = KompozTestRule::new(tini::App);
-        wait_for_text(&rule, &text(tini::ui::permission::library_empty()));
+        let add = text(Res::string::add_sounds());
+        wait_for_text(&rule, &add);
         assert_eq!(tini::library::library().tracks.len(), 0);
+        // The button opens the picker; what it picked is added.
+        rule.on_node_with_text(&add).perform_click();
+        named_args!(rule.wait_until(
+            condition_description = Some("the picked folder added"),
+            timeout_millis = 5_000,
+            condition = || tini::settings::get().folders == vec![picked.clone()]
+        ));
+        // A folder without songs: the gate says so.
+        wait_for_text(&rule, &text(Res::string::folders_empty()));
+        tini::settings::change(|s| s.folders.clear());
+    });
+}
+
+#[test]
+fn folders_without_tracks_say_so() {
+    on_the_ui_thread(|| {
+        fake(Permission::Granted, 0);
+        tini::settings::change(|s| s.folders = vec![PathBuf::from("/nowhere/music")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, &text(Res::string::folders_empty()));
+        rule.on_node_with_text(&text(Res::string::add_sounds())).assert_does_not_exist();
+        tini::settings::change(|s| s.folders.clear());
     });
 }
 
@@ -146,8 +174,7 @@ fn granted_library_is_read_and_shared() {
             timeout_millis = 5_000,
             condition = || tini::library::library().tracks.len() == 3
         ));
-        let empty = text(tini::ui::permission::library_empty());
-        rule.on_node_with_text(&empty).assert_does_not_exist();
+        rule.on_node_with_text(&text(Res::string::add_sounds())).assert_does_not_exist();
         let a = tini::library::library();
         let b = tini::library::library();
         assert!(std::sync::Arc::ptr_eq(&a, &b), "the library is shared, not copied");

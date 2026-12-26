@@ -1,8 +1,10 @@
-//! The app's settings: the theme and the system's colours, kept in the app's own files (`settings.txt`, one
-//! `name=value` a line; a missing or unknown line keeps its default), a state the UI follows.
+//! The app's settings: the theme and the system's colours, and the desktop's folders, kept in the app's own files
+//! (`settings.txt`, one `name=value` a line, a folder a `folder=<path>` line each, in their order; a missing or
+//! unknown line keeps its default), a state the UI follows.
 
 use crate::platform::bridge;
 use kompoz::prelude::*;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,11 +21,13 @@ pub struct Settings {
     pub theme: Theme,
     /// The system's colours (made from the wallpaper), else the app's own.
     pub system_colors: bool,
+    /// The folders whose music the desktop reads, in the order they were added (Android's are the system's).
+    pub folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { theme: Theme::Auto, system_colors: true }
+        Settings { theme: Theme::Auto, system_colors: true, folders: Vec::new() }
     }
 }
 
@@ -31,6 +35,13 @@ impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
         for line in text.lines() {
+            // (a folder's path as written: its spaces and `=` are its own)
+            if let Some(path) = line.strip_prefix("folder=") {
+                if !path.is_empty() {
+                    s.folders.push(PathBuf::from(path));
+                }
+                continue;
+            }
             let Some((name, v)) = line.trim().split_once('=') else { continue };
             match (name.trim(), v.trim()) {
                 ("theme", "auto") => s.theme = Theme::Auto,
@@ -50,7 +61,14 @@ impl Settings {
             Theme::Light => "light",
             Theme::Dark => "dark",
         };
-        format!("theme={theme}\nsystem_colors={}\n", self.system_colors as u8)
+        let mut text = format!("theme={theme}\nsystem_colors={}\n", self.system_colors as u8);
+        for folder in &self.folders {
+            // (only paths a line can hold: see `add_folder`)
+            if let Some(path) = folder.to_str() {
+                text.push_str(&format!("folder={path}\n"));
+            }
+        }
+        text
     }
 }
 
@@ -96,8 +114,33 @@ pub fn change(f: impl FnOnce(&mut Settings)) {
     f(&mut s);
     let dir = bridge().data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("settings.txt"), s.text());
+    // (written whole or not at all: a crash mid-write never loses the folders)
+    let tmp = dir.join("settings.txt.tmp");
+    if std::fs::write(&tmp, s.text()).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("settings.txt"));
+    }
     state().set(s);
+}
+
+/// Adds a folder whose music the desktop reads (kept at once, the library told); false if it is there already, or
+/// its path can't be kept (not UTF-8, or with a line break).
+pub fn add_folder(path: PathBuf) -> bool {
+    let keepable = path.to_str().is_some_and(|p| !p.is_empty() && !p.contains(['\n', '\r']));
+    if !keepable || get().folders.contains(&path) {
+        return false;
+    }
+    change(|s| s.folders.push(path));
+    crate::platform::library_changed();
+    true
+}
+
+/// Takes a folder out of the list (its files stay where they are); kept at once, the library told.
+pub fn remove_folder(path: &Path) {
+    if !get().folders.iter().any(|f| f == path) {
+        return;
+    }
+    change(|s| s.folders.retain(|f| f != path));
+    crate::platform::library_changed();
 }
 
 /// The system's colours, dark or light: the desktop's own first (Android 12's, KDE's accent), else the wallpaper's
@@ -119,7 +162,11 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_their_text() {
-        let s = Settings { theme: Theme::Dark, system_colors: false };
+        let s = Settings {
+            theme: Theme::Dark,
+            system_colors: false,
+            folders: vec![PathBuf::from("/home/u/Müzik"), PathBuf::from("/mnt/x y/a=b ")],
+        };
         assert_eq!(Settings::parse(&s.text()), s);
     }
 

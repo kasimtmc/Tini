@@ -1,6 +1,6 @@
 //! What Tını needs of the platform: the music's tracks, the permission to read them, album covers, the app's
-//! folders. Android's through TiniBridge (Kotlin, `android.rs`); the desktop's an empty library (`desktop.rs`, a
-//! development host only in this version).
+//! folders. Android's through TiniBridge (Kotlin, `android.rs`); the desktop's from the user's own folders
+//! (`desktop/`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
@@ -8,7 +8,7 @@ use std::sync::{Mutex, RwLock};
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_os = "android"))]
-mod desktop;
+pub mod desktop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {

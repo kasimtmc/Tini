@@ -1,4 +1,7 @@
-//! The desktop's side, a development host only: no music, the permission granted, XDG's cache and data folders.
+//! The desktop's side: no music yet (the folders' scanner comes next), the permission granted, XDG's cache and data
+//! folders; the user's XDG folders ([`xdg`]).
+
+pub mod xdg;
 
 use super::{Bridge, Permission};
 use std::path::{Path, PathBuf};
@@ -30,12 +33,12 @@ pub fn bridge() -> &'static dyn Bridge {
     &DESKTOP
 }
 
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
 /// `$XDG_<name>` if set (and absolute, as the spec wants), else `~/<fallback>`.
-fn xdg_base(name: &str, fallback: &str) -> PathBuf {
+pub(crate) fn xdg_base(name: &str, fallback: &str) -> PathBuf {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(fallback))
 }
 

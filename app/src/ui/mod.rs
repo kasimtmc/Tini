@@ -4,6 +4,7 @@ pub mod add_to_playlist;
 pub mod detail;
 pub mod device;
 pub mod devices;
+pub mod folders;
 pub mod glass;
 pub mod icons;
 pub mod lists;
