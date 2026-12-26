@@ -8,7 +8,7 @@ use kompoz::resources::{
     DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
     get_string_in, run_blocking,
 };
-use kompoz::test::{KompozTestRule, has_content_description, on_the_ui_thread};
+use kompoz::test::{InjectionScope, KompozTestRule, has_content_description, on_the_ui_thread};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -248,6 +248,44 @@ fn swipe_removes_from_the_file() {
         rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| s.swipe_left());
         wait_for(&rule, "the line gone", || !file_text("Yol.m3u8").contains("Gone"));
         assert_eq!(file_text("Yol.m3u8"), "#EXTM3U\n#EXTINF:1,One\n../A/1.flac\n#EXTINF:1,Two\n../B/2.flac\n");
+    });
+}
+
+/// Whether something opaque is drawn over `tag`'s row and no taller than it (a background of its own, hiding the
+/// page's: the page's own is as tall as the screen).
+fn covered_by_an_opaque_rect(rule: &KompozTestRule, tag: &str) -> bool {
+    let row = rule.on_node_with_tag(tag).get_bounds_in_root();
+    let canvas = rule.draw();
+    canvas.rects.iter().zip(&canvas.rect_colors).any(|(r, c)| {
+        let wide = r.width() >= row.width() * 0.9 && r.height() >= row.height() * 0.9 && r.height() <= row.height() + 1.0;
+        let within = r.left <= row.left + 1.0 && r.top <= row.top + 1.0 && r.right >= row.right - 1.0 && r.bottom >= row.bottom - 1.0;
+        wide && within && c.alpha() > 0.99
+    })
+}
+
+#[test]
+fn a_resting_row_has_no_background_of_its_own() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST), ("Latin.m3u", false, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, "Gone song");
+        // (an editable list's row at rest, with its swipe wrapper: nothing red behind it either)
+        assert!(!covered_by_an_opaque_rect(&rule, "playlist_row_1"));
+        assert!(rule.on_all_nodes_with_content_description(&text(Res::string::remove_from_playlist())).is_empty());
+        // Swiped a little, it is opaque and the delete icon is behind it.
+        rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| {
+            s.down(s.center());
+            s.move_by(Offset::new(-60.0, 0.0));
+        });
+        rule.wait_for_idle();
+        assert!(covered_by_an_opaque_rect(&rule, "playlist_row_1"));
+        rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| s.up());
+        pop();
+        push(Screen::Playlist(id("Latin.m3u")));
+        wait_for_text(&rule, "Gone song");
+        assert!(!covered_by_an_opaque_rect(&rule, "playlist_row_1"));
     });
 }
 

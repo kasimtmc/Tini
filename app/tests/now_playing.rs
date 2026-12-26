@@ -340,6 +340,32 @@ fn queue_swipe_removes_and_keeps_current() {
     });
 }
 
+/// Whether something opaque is drawn over `tag`'s row and no taller than it (a background of its own, hiding the
+/// page's: the page's own is as tall as the screen).
+fn covered_by_an_opaque_rect(rule: &KompozTestRule, tag: &str) -> bool {
+    let row = rule.on_node_with_tag(tag).get_bounds_in_root();
+    let canvas = rule.draw();
+    canvas.rects.iter().zip(&canvas.rect_colors).any(|(r, c)| {
+        let wide = r.width() >= row.width() * 0.9 && r.height() >= row.height() * 0.9 && r.height() <= row.height() + 1.0;
+        let within = r.left <= row.left + 1.0 && r.top <= row.top + 1.0 && r.right >= row.right - 1.0 && r.bottom >= row.bottom - 1.0;
+        wide && within && c.alpha() > 0.99
+    })
+}
+
+#[test]
+fn queue_rows_rest_on_the_pages_background() {
+    on_the_ui_thread(|| {
+        setup(true);
+        player().jump(1);
+        let rule = app_at(Screen::Queue);
+        wait_for_tag(&rule, "queue_1");
+        assert!(!covered_by_an_opaque_rect(&rule, "queue_1"));
+        assert!(!covered_by_an_opaque_rect(&rule, "queue_3"));
+        // (the current track keeps its highlight)
+        assert!(covered_by_an_opaque_rect(&rule, "current"));
+    });
+}
+
 #[test]
 fn queue_shows_a_remote_track() {
     on_the_ui_thread(|| {

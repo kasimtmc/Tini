@@ -303,11 +303,22 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
     };
     let dim = track.is_none() || why;
     let cover = track.as_ref().map(|t| (t.album_id, t.uri.clone()));
-    let row = move || {
-        let ground = if dragging { colors.surface_container_highest } else { colors.surface };
+    // (at rest the row has no background of its own, the page's shows; the swipe's red must not show through a
+    // row that is being swiped, nor a dragged row's lift be lost)
+    let row = move |swiping: bool| {
+        let ground = if dragging {
+            Some(colors.surface_container_highest)
+        } else if swiping {
+            Some(colors.surface)
+        } else {
+            None
+        };
         let (title, subtitle, cover, ids, bad) = (title.clone(), subtitle.clone(), cover.clone(), ids.clone(), bad.clone());
         let resolved = track.is_some();
-        let mut click = Modifier.fill_max_width().test_tag(format!("playlist_row_{index}")).background(ground);
+        let mut click = Modifier.fill_max_width().test_tag(format!("playlist_row_{index}"));
+        if let Some(ground) = ground {
+            click = click.background(ground);
+        }
         click = click.clickable(on_click = move || {
             if resolved {
                 tap_track(&local_catalog(), &ids, at, &bad);
@@ -366,15 +377,20 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
         );
     };
     if !editable {
-        row();
+        row(false);
         return;
     }
     // (a removed line shifts the copies after it under the keys: a swipe state is kept only while the list is as long)
     key(&format!("swipe{len}"), move || {
     let swipe = remember_swipe_to_dismiss_box_state();
+    let (behind, over) = (swipe.clone(), swipe.clone());
     SwipeToDismissBox(
         state = swipe,
         background_content = move || {
+            // (nothing behind a settled row: it is transparent)
+            if behind.dismiss_direction() == SwipeToDismissBoxValue::Settled {
+                return;
+            }
             Box(
                 modifier = Modifier.fill_max_size().background(colors.error_container).padding_hv(24.dp(), 0.dp()),
                 content_alignment = Alignment::CenterEnd,
@@ -392,7 +408,7 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
                 playlists::tell(e);
             }
         },
-        content = row,
+        content = move || row(over.dismiss_direction() != SwipeToDismissBoxValue::Settled),
     );
     });
 }

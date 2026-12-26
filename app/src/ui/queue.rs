@@ -71,10 +71,15 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
     let Some(t) = player().track(id) else { return };
     let colors = MaterialTheme::color_scheme();
     let swipe = remember_swipe_to_dismiss_box_state();
+    let (behind, over) = (swipe.clone(), swipe.clone());
     let tag = if current { "current".to_string() } else { format!("queue_{id}") };
     SwipeToDismissBox(
         state = swipe,
         background_content = move || {
+            // (nothing behind a settled row: it is transparent)
+            if behind.dismiss_direction() == SwipeToDismissBoxValue::Settled {
+                return;
+            }
             Box(
                 modifier = Modifier.fill_max_size().background(colors.error_container).padding_hv(24.dp(), 0.dp()),
                 content_alignment = Alignment::CenterEnd,
@@ -92,18 +97,24 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
             drain_notices();
         },
         content = move || {
+            // (a row at rest has no background of its own: the page's shows; red must not show through a swiped one)
+            let swiping = over.dismiss_direction() != SwipeToDismissBoxValue::Settled;
             let ground = if dragging {
-                colors.surface_container_highest
+                Some(colors.surface_container_highest)
             } else if current {
-                colors.secondary_container
+                Some(colors.secondary_container)
+            } else if swiping {
+                Some(colors.surface)
             } else {
-                colors.surface
+                None
             };
             let t = t.clone();
+            let mut base = Modifier.fill_max_width().test_tag(tag.clone());
+            if let Some(ground) = ground {
+                base = base.background(ground);
+            }
             Row(
-                modifier = Modifier.fill_max_width()
-                    .test_tag(tag.clone())
-                    .background(ground)
+                modifier = base
                     .clickable(on_click = move || {
                         player().jump(index);
                         drain_notices();
