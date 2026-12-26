@@ -215,8 +215,9 @@ pub fn track_count(n: usize) -> String {
     plural_string_resource_formatted(Res::plurals::track_count(), n, &[&n])
 }
 
+/// An artist: the name and what it holds; a tap opens its page.
 #[kompozable]
-fn ArtistRow(a: Artist) {
+pub fn ArtistRow(a: Artist) {
     let name = artist_name(&a.name);
     let subtitle = artist_counts(&a);
     let key = a.name.clone();
@@ -241,6 +242,22 @@ fn FolderRow(f: Folder) {
     let path = f.path.clone();
     Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(Icons::Outlined::Folder()));
+    });
+}
+
+/// An album as a row (search's): its cover, title, and artist and tracks; a tap opens its page.
+#[kompozable]
+pub fn AlbumRow(a: Album) {
+    let title = album_title(&a.title);
+    let artist = artist_name(&a.artist);
+    let subtitle = string_resource_formatted(Res::string::subtitle_pair(), &[&artist, &track_count(a.track_ids.len())]);
+    let uri = a.track_ids.first().and_then(|id| library().get(*id).map(|t| t.uri.clone())).unwrap_or_default();
+    let id = a.id;
+    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Album(id))), content = move || {
+        let uri = uri.clone();
+        RowBody(title.clone(), subtitle.clone(), move || {
+            Cover(id, uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp())
+        });
     });
 }
 

@@ -1,0 +1,129 @@
+//! The settings screen (Sergi's look): the theme (automatic, light, dark) and the system's colours, kept at once;
+//! about the app: its version (the repository's `VERSION`), its licence and where its source is.
+
+use crate::Res;
+use crate::settings::{self, Theme};
+use crate::ui::shell::BackBar;
+use kompoz::prelude::*;
+use std::rc::Rc;
+
+/// The app's version, as `VERSION` at the repository's root says it.
+pub const VERSION: &str = include_str!("../../../VERSION");
+
+/// Where the source is (the link the source row opens).
+const SOURCE: &str = "https://github.com/kasimtmc/Tini";
+
+#[kompozable]
+pub fn SettingsScreen() {
+    let s = settings::get();
+    let scroll = remember_scroll_state();
+    Column(modifier = Modifier.fill_max_size(), content = move || {
+        BackBar(string_resource(Res::string::settings()));
+        let s = s.clone();
+        Column(
+            modifier = Modifier
+                .fill_max_width()
+                .weight(1.0)
+                .vertical_scroll(&scroll)
+                .window_insets_padding(WindowInsets::navigation_bars()),
+            content = move || {
+                Heading(string_resource(Res::string::settings_look()));
+                Choice(
+                    string_resource(Res::string::settings_theme()),
+                    vec![
+                        (string_resource(Res::string::settings_theme_auto()), s.theme == Theme::Auto),
+                        (string_resource(Res::string::settings_theme_light()), s.theme == Theme::Light),
+                        (string_resource(Res::string::settings_theme_dark()), s.theme == Theme::Dark),
+                    ],
+                    Rc::new(|i| settings::change(|s| s.theme = [Theme::Auto, Theme::Light, Theme::Dark][i])),
+                );
+                Toggle(
+                    string_resource(Res::string::settings_system_colors()),
+                    string_resource(Res::string::settings_system_colors_info()),
+                    s.system_colors,
+                    Rc::new(|v| settings::change(|s| s.system_colors = v)),
+                );
+                Heading(string_resource(Res::string::settings_about()));
+                Item(
+                    string_resource(Res::string::app_name()),
+                    string_resource_formatted(Res::string::settings_version(), &[&VERSION.trim()]),
+                    None,
+                );
+                Item(
+                    string_resource(Res::string::settings_licence()),
+                    string_resource(Res::string::settings_licence_info()),
+                    None,
+                );
+                let links = LocalUriHandler.current();
+                Item(
+                    string_resource(Res::string::settings_source()),
+                    string_resource(Res::string::source_url()),
+                    Some(Rc::new(move || links.open_uri(SOURCE))),
+                );
+                Spacer(modifier = Modifier.height(24.dp()));
+            },
+        );
+    });
+}
+
+/// A group's heading.
+#[kompozable]
+fn Heading(text: String) {
+    Text(
+        text,
+        color = MaterialTheme::color_scheme().primary,
+        style = MaterialTheme::typography().title_small,
+        modifier = Modifier.padding_sides(start = 16.dp(), end = 16.dp(), top = 24.dp(), bottom = 8.dp()),
+    );
+}
+
+/// A title over a line of what it is.
+#[kompozable]
+fn Words(title: String, info: String) {
+    Text(title, style = MaterialTheme::typography().body_large);
+    Text(info, style = MaterialTheme::typography().body_medium, color = MaterialTheme::color_scheme().on_surface_variant);
+}
+
+/// A row; tapped, `on_click` (none: only told).
+#[kompozable]
+fn Item(title: String, info: String, on_click: Option<Rc<dyn Fn()>>) {
+    let mut m = Modifier.fill_max_width();
+    if let Some(f) = on_click {
+        m = m.clickable(on_click = move || f());
+    }
+    Column(modifier = m.padding_hv(16.dp(), 12.dp()), content = move || Words(title.clone(), info.clone()));
+}
+
+/// A row with a switch.
+#[kompozable]
+fn Toggle(title: String, info: String, on: bool, set: Rc<dyn Fn(bool)>) {
+    let tapped = set.clone();
+    Row(
+        modifier = Modifier.fill_max_width().clickable(on_click = move || tapped(!on)).padding_hv(16.dp(), 12.dp()),
+        vertical_alignment = Alignment::CenterVertically,
+        content = move || {
+            let (title, info) = (title.clone(), info.clone());
+            Column(modifier = Modifier.weight(1.0).padding_sides(end = 16.dp()), content = move || Words(title.clone(), info.clone()));
+            Switch(on, Some(set.clone()));
+        },
+    );
+}
+
+/// A setting with a few values: its title, the values as chips (`pick` gets the tapped one's place).
+#[kompozable]
+fn Choice(title: String, values: Vec<(String, bool)>, pick: Rc<dyn Fn(usize)>) {
+    Column(modifier = Modifier.fill_max_width().padding_hv(16.dp(), 12.dp()), content = move || {
+        Text(title.clone(), style = MaterialTheme::typography().body_large);
+        let (values, pick) = (values.clone(), pick.clone());
+        FlowRow(
+            modifier = Modifier.padding_sides(top = 8.dp()),
+            horizontal_arrangement = Arrangement::spaced_by(8.dp()),
+            content = move || {
+                for (i, (name, on)) in values.clone().into_iter().enumerate() {
+                    let pick = pick.clone();
+                    FilterChip(selected = on, on_click = move || pick(i), label = move || Text(name.clone()));
+                }
+            },
+        );
+    });
+}

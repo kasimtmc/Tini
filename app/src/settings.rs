@@ -80,6 +80,11 @@ pub fn bridge_ready() {
     }
 }
 
+/// Reads the settings again from their file.
+pub fn reload() {
+    state().set(read());
+}
+
 /// The settings (a state: the UI follows it).
 pub fn get() -> Settings {
     state().get()

@@ -250,8 +250,8 @@ pub fn Shell() {
             s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => {
                 key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), wide))
             }
-            Screen::Search => Placeholder(Res::string::search()),
-            Screen::Settings => Placeholder(Res::string::settings()),
+            Screen::Search => crate::ui::search::SearchScreen(),
+            Screen::Settings => crate::ui::settings::SettingsScreen(),
             Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
             Screen::Queue => crate::ui::queue::QueueScreen(),
         }
@@ -322,7 +322,7 @@ fn Home(wide: bool, places: Places, queued: bool) {
 fn TopActions(modifier: Modifier) {
     Row(modifier = modifier.window_insets_padding(WindowInsets::status_bars()).padding(8.dp()), content = || {
         IconButton(
-            on_click = || push(Screen::Search),
+            on_click = crate::ui::search::open,
             content = || VectorIcon(Icons::Outlined::Search(), Some(string_resource(Res::string::search()))),
         );
         IconButton(
@@ -370,14 +370,6 @@ fn TabPill(now: Tab) {
             }
         },
     );
-}
-
-/// A screen of a later version: its title and back.
-#[kompozable]
-fn Placeholder(title: StringResource) {
-    Column(modifier = Modifier.fill_max_size(), content = move || {
-        BackBar(string_resource(title.clone()));
-    });
 }
 
 /// A page's top bar: back, the title, and the page's `actions` at the end.

@@ -1,6 +1,7 @@
 //! The library as lists: artists, albums, tracks, folders, and search.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use crate::text::{fold, sort_key};
 use crate::track::Track;
@@ -39,10 +40,39 @@ pub struct SearchResult {
 }
 
 /// All tracks and the views over them. Plain data, so it can be shared behind an `Arc`.
+///
+/// The search keys of the tracks are folded once, when it is made; the sorted lists (artists, albums, tracks by
+/// title) and their keys once, when first asked for. A search goes over those, without folding or sorting the
+/// library again. (`tracks` is read only once it is made: the keys follow it.)
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     pub tracks: Vec<Track>,
     index: HashMap<i64, usize>,
+    /// Each track's folded fields, in the order of `tracks`.
+    keys: Vec<TrackKeys>,
+    sorted: OnceLock<Sorted>,
+}
+
+/// A track's fields as search compares them ([`fold`]ed).
+#[derive(Debug, Clone, Default)]
+struct TrackKeys {
+    title: String,
+    artist: Option<String>,
+    album_artist: Option<String>,
+    album: Option<String>,
+}
+
+/// The lists sorted once, with the folded names search compares.
+#[derive(Debug, Clone, Default)]
+struct Sorted {
+    artists: Vec<Artist>,
+    /// Each artist's folded name (`None`: the unknown artist).
+    artist_keys: Vec<Option<String>>,
+    albums: Vec<Album>,
+    /// Each album's folded title and artist.
+    album_keys: Vec<(Option<String>, Option<String>)>,
+    /// Places in `tracks`, by title.
+    by_title: Vec<usize>,
 }
 
 fn non_empty(s: &Option<String>) -> Option<&String> {
@@ -61,7 +91,31 @@ fn folder_of(path: &str) -> &str {
 impl Library {
     pub fn new(tracks: Vec<Track>) -> Library {
         let index = tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-        Library { tracks, index }
+        let folded = |s: &Option<String>| s.as_deref().map(fold);
+        let keys = tracks
+            .iter()
+            .map(|t| TrackKeys {
+                title: fold(&t.title),
+                artist: folded(&t.artist),
+                album_artist: folded(&t.album_artist),
+                album: folded(&t.album),
+            })
+            .collect();
+        Library { tracks, index, keys, sorted: OnceLock::new() }
+    }
+
+    /// The sorted lists, made on first use.
+    fn sorted(&self) -> &Sorted {
+        self.sorted.get_or_init(|| {
+            let artists = self.group_artists();
+            let albums = self.group_albums();
+            let artist_keys = artists.iter().map(|a| a.name.as_deref().map(fold)).collect();
+            let album_keys =
+                albums.iter().map(|a| (a.title.as_deref().map(fold), a.artist.as_deref().map(fold))).collect();
+            let mut by_title: Vec<usize> = (0..self.tracks.len()).collect();
+            by_title.sort_by_cached_key(|&i| (sort_key(&self.tracks[i].title), self.tracks[i].id));
+            Sorted { artists, artist_keys, albums, album_keys, by_title }
+        })
     }
 
     pub fn get(&self, id: i64) -> Option<&Track> {
@@ -76,6 +130,10 @@ impl Library {
 
     /// By album artist, else artist. Unknown last.
     pub fn artists(&self) -> Vec<Artist> {
+        self.sorted().artists.clone()
+    }
+
+    fn group_artists(&self) -> Vec<Artist> {
         let mut groups: Vec<(Option<String>, Vec<&Track>)> = Vec::new();
         let mut slot: HashMap<Option<&String>, usize> = HashMap::new();
         for t in &self.tracks {
@@ -100,6 +158,10 @@ impl Library {
 
     /// By album id, sorted by title. Unknown last.
     pub fn albums(&self) -> Vec<Album> {
+        self.sorted().albums.clone()
+    }
+
+    fn group_albums(&self) -> Vec<Album> {
         let mut order: Vec<i64> = Vec::new();
         let mut groups: HashMap<i64, Vec<&Track>> = HashMap::new();
         for t in &self.tracks {
@@ -151,7 +213,7 @@ impl Library {
 
     /// Every track id, by title.
     pub fn tracks_sorted(&self) -> Vec<i64> {
-        Self::by_title(self.tracks.iter().collect())
+        self.sorted().by_title.iter().map(|&i| self.tracks[i].id).collect()
     }
 
     /// One album's tracks by disc, track number, then title.
@@ -160,29 +222,36 @@ impl Library {
     }
 
     /// Case- and accent-insensitive substring search. Tracks match on title, artist or
-    /// album; albums on title or artist; artists on name.
+    /// album; albums on title or artist; artists on name. Each in its list's order (tracks by title).
     pub fn search(&self, query: &str) -> SearchResult {
         let q = fold(query.trim());
         if q.is_empty() {
             return SearchResult::default();
         }
-        let hit = |s: Option<&str>| s.is_some_and(|s| fold(s).contains(&q));
-        let tracks = Self::by_title(
-            self.tracks
-                .iter()
-                .filter(|t| {
-                    hit(Some(&t.title))
-                        || hit(t.artist.as_deref())
-                        || hit(t.album_artist.as_deref())
-                        || hit(t.album.as_deref())
-                })
-                .collect(),
-        );
-        let artists = self.artists().into_iter().filter(|a| hit(a.name.as_deref())).collect();
-        let albums = self
-            .albums()
-            .into_iter()
-            .filter(|a| hit(a.title.as_deref()) || hit(a.artist.as_deref()))
+        let hit = |s: &Option<String>| s.as_ref().is_some_and(|s| s.contains(&q));
+        let sorted = self.sorted();
+        let tracks = sorted
+            .by_title
+            .iter()
+            .filter(|&&i| {
+                let k = &self.keys[i];
+                k.title.contains(&q) || hit(&k.artist) || hit(&k.album_artist) || hit(&k.album)
+            })
+            .map(|&i| self.tracks[i].id)
+            .collect();
+        let artists = sorted
+            .artists
+            .iter()
+            .zip(&sorted.artist_keys)
+            .filter(|(_, k)| hit(k))
+            .map(|(a, _)| a.clone())
+            .collect();
+        let albums = sorted
+            .albums
+            .iter()
+            .zip(&sorted.album_keys)
+            .filter(|(_, (title, artist))| hit(title) || hit(artist))
+            .map(|(a, _)| a.clone())
             .collect();
         SearchResult { artists, albums, tracks }
     }
@@ -337,5 +406,33 @@ mod tests {
         // (well under a second when optimised; a debug build is several times slower)
         let bound = if cfg!(debug_assertions) { std::time::Duration::from_secs(3) } else { std::time::Duration::from_secs(1) };
         assert!(took < bound, "grouping 20 000 tracks took {took:?}");
+    }
+
+    #[test]
+    fn searching_twenty_thousand_tracks_is_quick() {
+        let tracks: Vec<Track> = (1..=20_000)
+            .map(|id| {
+                let album = id / 10;
+                t(id, &format!("Şarkı {id}"), Some(&format!("Sanatçı {}", album % 500)), Some(&format!("Albüm {album}")), album)
+            })
+            .collect();
+        let lib = Library::new(tracks);
+        // (the first search may build what the others share)
+        assert_eq!(lib.search("şarkı 19999").tracks, [19_999]);
+        let started = std::time::Instant::now();
+        for q in ["s", "sa", "san", "sana", "sanat", "sanatc", "sanatci", "sanatci 4", "sanatci 49", "sanatci 499"].repeat(5) {
+            let r = lib.search(q);
+            assert!(!r.tracks.is_empty() && !r.artists.is_empty(), "{q}");
+        }
+        let took = started.elapsed();
+        // (a keystroke each: 50 of them, well under a frame each)
+        let bound = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(300) };
+        assert!(took < bound, "50 searches of 20 000 tracks took {took:?}");
+        // The same results as before: tracks by title, artists and albums in their lists' order.
+        let r = lib.search("sanatçı 499");
+        assert_eq!(r.artists.len(), 1);
+        assert_eq!(r.albums.len(), 4);
+        assert_eq!(r.tracks.len(), 40);
+        assert_eq!(r.tracks, Library::by_title(r.tracks.iter().map(|&i| lib.get(i).unwrap()).collect()));
     }
 }
