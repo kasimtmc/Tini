@@ -242,6 +242,41 @@ fn no_files_got_scans_the_transfers_name_in_music() {
     });
 }
 
+/// `row` as Konrul gives it for a download: no name (it names only the file it sends).
+fn unnamed(state: &str) -> Value {
+    let mut r = row(state, "");
+    r["name"] = json!("");
+    r
+}
+
+#[test]
+fn download_bar_names_the_file_konrul_leaves_unnamed() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![unnamed("running")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/Sinfonia #20.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::downloading()).replace("%1$s", "Sinfonia #20.flac"));
+        transfers::cancel();
+        script().lock().unwrap().rows = vec![unnamed("cancelled")];
+        wait_idle(&rule);
+    });
+}
+
+#[test]
+fn no_files_got_scans_the_asked_files_name_when_unnamed() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![unnamed("done")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/Sinfonia #20.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::downloaded()));
+        assert_eq!(script().lock().unwrap().scanned, vec![format!("{MUSIC}/Sinfonia #20.flac")]);
+    });
+}
+
 #[test]
 fn konrul_is_asked_on_kompoz_workers() {
     on_the_ui_thread(|| {

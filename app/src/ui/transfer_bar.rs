@@ -11,7 +11,7 @@ pub fn TransferBar(running: Running, modifier: Modifier) {
         Kind::Download => Res::string::downloading(),
         Kind::Send => Res::string::sending(),
     };
-    let name = running.transfer.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+    let name = running.name();
     let fraction = running.transfer.as_ref().and_then(|t| t.fraction());
     Surface(
         modifier = modifier,

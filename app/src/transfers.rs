@@ -50,6 +50,18 @@ pub struct Running {
     pub id: String,
     /// Its latest row, once seen.
     pub transfer: Option<Transfer>,
+    /// The file Tını asked for (a download's): Konrul's row names only a file it sends.
+    pub asked: String,
+}
+
+impl Running {
+    /// The file it moves: Konrul's name for it, else the one Tını asked for.
+    pub fn name(&self) -> String {
+        match self.transfer.as_ref().map(|t| t.name.as_str()).filter(|n| !n.is_empty()) {
+            Some(n) => n.to_string(),
+            None => self.asked.clone(),
+        }
+    }
 }
 
 fn state() -> &'static MutableState<Option<Running>> {
@@ -64,7 +76,7 @@ pub fn running() -> Option<Running> {
 
 /// Follows transfer `id` of `kind`, started elsewhere (a send's), unless one runs already.
 pub fn follow(kind: Kind, id: &str) -> bool {
-    begin(Running { kind, id: id.to_string(), transfer: None })
+    begin(Running { kind, id: id.to_string(), transfer: None, asked: String::new() })
 }
 
 /// Makes `r` the running transfer, unless one is running.
@@ -81,7 +93,12 @@ fn begin(r: Running) -> bool {
 /// Downloads `paths` of `device` into the phone's Music/Tını: Konrul is asked on a worker; nothing starts while a
 /// transfer runs.
 pub fn download(device: &str, paths: Vec<String>) {
-    if !begin(Running { kind: Kind::Download, id: String::new(), transfer: None }) {
+    let asked = paths
+        .first()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !begin(Running { kind: Kind::Download, id: String::new(), transfer: None, asked }) {
         return;
     }
     let device = device.to_string();
@@ -98,7 +115,10 @@ fn start_download(device: &str, paths: &[String]) {
     let params = json!({ "device": device, "paths": paths, "dest": dest.to_string_lossy() });
     match call("files.get", params) {
         Ok(v) => match v.get("transfer_id").and_then(serde_json::Value::as_str) {
-            Some(id) => state().set(Some(Running { kind: Kind::Download, id: id.to_string(), transfer: None })),
+            Some(id) => {
+                let asked = state().peek().map(|r| r.asked).unwrap_or_default();
+                state().set(Some(Running { kind: Kind::Download, id: id.to_string(), transfer: None, asked }));
+            }
             None => failed("bad_answer"),
         },
         Err(code) => failed(&code),
@@ -142,7 +162,8 @@ pub fn poll() {
         if running().is_some_and(|now| now.id == r.id) {
             state().set(None);
         }
-        finish(r.kind, &t);
+        let name = Running { transfer: Some(t.clone()), ..r.clone() }.name();
+        finish(r.kind, &t, &name);
     } else {
         state().set(Some(Running { transfer: Some(t), ..r }));
     }
@@ -165,8 +186,8 @@ fn wait_for_got(id: &str) -> Option<Vec<String>> {
 }
 
 /// Says how a finished transfer ended. A download that is done is scanned into the music library first: the paths
-/// Konrul says it saved, or (it never said) the transfer's name in Music/Tını, where it was asked to go.
-fn finish(kind: Kind, t: &Transfer) {
+/// Konrul says it saved, or (it never said) the file's `name` in Music/Tını, where it was asked to go.
+fn finish(kind: Kind, t: &Transfer, name: &str) {
     match (kind, t.state) {
         (_, TransferState::Cancelled) => {}
         (Kind::Download, TransferState::Done) => {
@@ -179,7 +200,7 @@ fn finish(kind: Kind, t: &Transfer) {
                 }
                 None => {
                     bridge().log("transfer: no files.got; scanning the name in Music/Tını");
-                    let named = music.filter(|_| !t.name.is_empty()).map(|m| m.join(&t.name).to_string_lossy().into_owned());
+                    let named = music.filter(|_| !name.is_empty()).map(|m| m.join(name).to_string_lossy().into_owned());
                     (named.into_iter().collect(), true)
                 }
             };
