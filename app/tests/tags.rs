@@ -546,6 +546,16 @@ fn covers_forgotten_again_after_the_reload() {
         assert!(tini::library::cover_path(10, &uri(1), 300).is_some());
         let asked = platform().lock().unwrap().covers_asked.iter().filter(|&&a| a == 10).count();
 
+        // (a reload before the scan reached the file: its row as it was; forgotten all the same)
+        tini::library::install_library(Library::new(vec![local(1, 10, "tone.flac"), local(2, 10, "tone-v24.mp3")]));
+        assert!(!dir.join("10-300.jpg").exists());
+        assert!(dir.join("11-300.jpg").exists());
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_none());
+        assert!(eventually(|| platform().lock().unwrap().covers_asked.iter().filter(|&&a| a == 10).count() > asked));
+        assert!(eventually(|| dir.join("10-300.jpg").exists()));
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_some());
+        let asked = platform().lock().unwrap().covers_asked.iter().filter(|&&a| a == 10).count();
+
         // (the scan's reload: track 1 now in album 11, which had a cover cached)
         tini::library::install_library(Library::new(vec![local(1, 11, "tone.flac"), local(2, 10, "tone-v24.mp3")]));
         assert!(!dir.join("10-300.jpg").exists());
@@ -555,10 +565,13 @@ fn covers_forgotten_again_after_the_reload() {
         assert!(tini::library::cover_path(11, &uri(1), 300).is_none());
         assert!(eventually(|| platform().lock().unwrap().covers_asked.contains(&11)));
 
-        // (once: a later reload doesn't forget them again)
+        // (a minute after the save, a reload forgets nothing)
         assert!(eventually(|| dir.join("11-300.jpg").exists()));
-        tini::library::install_library(Library::new(vec![local(1, 11, "tone.flac")]));
+        assert!(eventually(|| dir.join("10-300.jpg").exists()));
+        tags::advance_clock(std::time::Duration::from_secs(61));
+        tini::library::install_library(Library::new(vec![local(1, 11, "tone.flac"), local(2, 10, "tone-v24.mp3")]));
         assert!(dir.join("11-300.jpg").exists());
+        assert!(dir.join("10-300.jpg").exists());
     });
 }
 
@@ -572,8 +585,9 @@ fn a_save_while_one_is_written_is_refused() {
         tags::save(&[3], pop());
         assert_eq!(tini::ui::shell::messages_told(), told + 1);
         assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Failed)));
-        // (nor can the editor read a file being written)
+        // (nor can the editor read a file being written: told)
         assert!(tags::open(&[1]).is_none());
+        assert_eq!(tini::ui::shell::messages_told(), told + 2);
         HOLD.store(false, std::sync::atomic::Ordering::SeqCst);
         tags::wait_saved();
         assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));

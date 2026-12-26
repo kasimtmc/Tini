@@ -6,16 +6,18 @@
 //! Saving: one consent for all the files of the save; then (on a worker: a file may be rewritten whole) each file
 //! written in order on one of KompozR's workers (never a thread of its own: one attached to the JVM by a bridge call
 //! must never end attached, ART aborts the app), stopping at the first that fails; the written files' albums' cached
-//! covers forgotten and the files rescanned; once the library has read them again, their old and new albums' covers
-//! forgotten again (redrawn before the system's scan, they were cached as they were); a refusal or a failure told
-//! once.
+//! covers forgotten and the files rescanned; for a minute after, on every read of the library, their old and current
+//! albums' covers forgotten again (redrawn before the system's scan of each file, they were cached as they were; the
+//! scan tells of each file apart, and other changes read the library too); a refusal or a failure told once.
 
 use crate::picker::{PickFor, Picked};
 use crate::platform::{TrackFile, bridge};
 use crate::ui::shell::{Message, notify};
 use kompoz::audio_tags::{AudioTags, Picture, PictureType, TagError};
 use kompoz::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tini_library::Track;
 
 /// The editable fields of one file, as read (none: the file has no such tag).
@@ -255,7 +257,11 @@ fn with_file<T>(
 pub fn open(ids: &[i64]) -> Option<Opened> {
     picked_state().set(None);
     crate::picker::take(|w| *w == PickFor::TrackCover);
-    if ids.is_empty() || *lock(&busy().0) {
+    if ids.is_empty() {
+        return None;
+    }
+    if *lock(&busy().0) {
+        tell(TagsMessage::Failed);
         return None;
     }
     let tracks: Vec<Track> = ids.iter().map(|&id| local_track(id)).collect::<Option<_>>()?;
@@ -291,8 +297,16 @@ fn busy() -> &'static (Mutex<bool>, Condvar) {
     BUSY.get_or_init(|| (Mutex::new(false), Condvar::new()))
 }
 
-/// Clears the busy flag when the save's work ends, however it ends.
+/// The busy flag, set while it lives and cleared when the save's work ends, however it ends (a work never run
+/// included).
 struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        *lock(&busy().0) = true;
+        Busy
+    }
+}
 
 impl Drop for Busy {
     fn drop(&mut self) {
@@ -302,18 +316,46 @@ impl Drop for Busy {
     }
 }
 
-/// The written tracks (ids) and their albums before the save, whose covers are forgotten again once the library has
-/// been read again after their rescan.
-fn to_refresh() -> &'static Mutex<Option<(Vec<i64>, Vec<i64>)>> {
-    static REFRESH: OnceLock<Mutex<Option<(Vec<i64>, Vec<i64>)>>> = OnceLock::new();
+/// How long after a save the library's reads forget its covers.
+const REFRESH_WINDOW: Duration = Duration::from_secs(60);
+
+/// The last save's written tracks (ids) and their albums before it, and when it was written.
+struct Refresh {
+    at: Instant,
+    ids: Vec<i64>,
+    albums: Vec<i64>,
+}
+
+fn to_refresh() -> &'static Mutex<Option<Refresh>> {
+    static REFRESH: OnceLock<Mutex<Option<Refresh>>> = OnceLock::new();
     REFRESH.get_or_init(|| Mutex::new(None))
 }
 
-/// The albums whose covers are forgotten now that `lib` was read (once after a save): the written tracks' albums
-/// before it and in `lib`. Called by the library on each read.
+/// A test's time ahead of the clock, in milliseconds ([`advance_clock`]).
+static CLOCK_AHEAD: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> Instant {
+    Instant::now() + Duration::from_millis(CLOCK_AHEAD.load(Ordering::Relaxed))
+}
+
+/// Moves the tags' clock ahead (a test's).
+#[doc(hidden)]
+pub fn advance_clock(by: Duration) {
+    CLOCK_AHEAD.fetch_add(by.as_millis() as u64, Ordering::Relaxed);
+}
+
+/// The albums whose covers are forgotten now that `lib` was read: within a minute of a save, the written tracks'
+/// albums before it and in `lib` (whether or not the system's scan has reached them yet); after it, none (the save
+/// is let go). Called by the library on each read.
 pub fn covers_to_forget(lib: &tini_library::Library) -> Vec<i64> {
-    let Some((ids, mut albums)) = lock(to_refresh()).take() else { return Vec::new() };
-    for id in ids {
+    let mut r = lock(to_refresh());
+    let Some(refresh) = r.as_ref() else { return Vec::new() };
+    if now().duration_since(refresh.at) >= REFRESH_WINDOW {
+        *r = None;
+        return Vec::new();
+    }
+    let mut albums = refresh.albums.clone();
+    for &id in &refresh.ids {
         if let Some(a) = lib.get(id).map(|t| t.album_id).filter(|a| !albums.contains(a)) {
             albums.push(a);
         }
@@ -361,9 +403,11 @@ pub fn consented(granted: bool) {
     if !granted {
         return tell(TagsMessage::Refused);
     }
-    *lock(&busy().0) = true;
+    // (an earlier save's covers are let go: this one's take their place)
+    *lock(to_refresh()) = None;
+    let busy = Busy::new();
     kompoz::coroutines::run_in_background(move || {
-        let _busy = Busy;
+        let _busy = busy;
         let mut written: Vec<(i64, String, i64)> = Vec::new();
         let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for t in &p.tracks {
@@ -388,7 +432,7 @@ pub fn consented(granted: bool) {
                     }
                 }
                 let ids = written.iter().map(|(id, _, _)| *id).collect();
-                *lock(to_refresh()) = Some((ids, albums.clone()));
+                *lock(to_refresh()) = Some(Refresh { at: now(), ids, albums: albums.clone() });
                 crate::library::forget_covers(&albums);
                 bridge().rescan(&written.iter().map(|(_, u, _)| u.clone()).collect::<Vec<_>>());
             }
