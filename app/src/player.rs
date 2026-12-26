@@ -43,6 +43,9 @@ const END_SLACK_MS: u64 = 250;
 const PLAYED_MS: u64 = 2_000;
 /// Further in than this, "previous" starts the track over.
 const RESTART_AFTER_MS: u64 = 3_000;
+/// A remote track at its end this far past the last position seen playing was cut, not played out: the engine reads
+/// a dead stream (Konrul restarted) as the end, at the duration at once.
+const CUT_MS: u64 = 5_000;
 
 /// What the backend is doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -462,6 +465,10 @@ impl Player {
         {
             let mut i = self.inner.borrow_mut();
             i.pending_seek = (!ready).then_some(ms);
+            // (a drag to the end is an end, not a cut)
+            if ready {
+                i.last_position = ms;
+            }
             // (only a seek applied leaves the end or failure acted on: a failed track's seek does nothing)
             if ready {
                 i.handled = false;
@@ -820,34 +827,43 @@ impl Player {
                 }
             }
             BackendState::Failed(_) => {
-                if self.ask_again() {
+                if self.ask_again(None) {
                     return;
                 }
                 self.inner.borrow_mut().handled = true;
                 self.skip_failed();
             }
             // (an end reported late, for the previous track, finds the new one far from its end: ignored)
-            BackendState::Ended if self.at_end() => {
-                self.inner.borrow_mut().handled = true;
-                self.ended();
-            }
-            BackendState::Paused if want && self.at_end() => {
-                self.inner.borrow_mut().handled = true;
-                self.ended();
-            }
+            BackendState::Ended if self.at_end() => self.end_or_cut(),
+            BackendState::Paused if want && self.at_end() => self.end_or_cut(),
             BackendState::Ended | BackendState::Paused => {}
             BackendState::Idle | BackendState::Buffering => {}
         }
     }
 
+    /// The open track at its end: the next one; but a remote track that jumped there from far before it was cut
+    /// ([`CUT_MS`]): asked again, to carry on where it was cut.
+    fn end_or_cut(&self) {
+        let cut_at = {
+            let i = self.inner.borrow();
+            let remote = i.loaded.is_some_and(|id| i.remote.contains_key(&id));
+            (remote && i.last_position + CUT_MS < self.backend.duration_ms()).then_some(i.last_position)
+        };
+        if cut_at.is_some() && self.ask_again(cut_at) {
+            return;
+        }
+        self.inner.borrow_mut().handled = true;
+        self.ended();
+    }
+
     /// A remote track's URL failing for the first time since it loaded (Konrul restarted: its URLs died): asked for
-    /// again, to carry on where it was. False if it isn't remote or was asked again already.
-    fn ask_again(&self) -> bool {
+    /// again, to carry on where it was (at `cut_at` when given). False if it isn't remote or was asked again already.
+    fn ask_again(&self, cut_at: Option<u64>) -> bool {
         let now = self.backend.position_ms();
         {
             let mut i = self.inner.borrow_mut();
             // (a backend that failed may say 0: the last position seen playing, then)
-            let position = if now > 0 { now } else { i.last_position };
+            let position = cut_at.unwrap_or(if now > 0 { now } else { i.last_position });
             let Some(id) = i.loaded else { return false };
             if i.retried || !i.remote.contains_key(&id) || !i.ask(id) {
                 return false;

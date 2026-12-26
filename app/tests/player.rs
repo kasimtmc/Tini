@@ -566,6 +566,61 @@ fn stale_stream_url_is_asked_again_once() {
 }
 
 #[test]
+fn cut_stream_paused_at_its_end_is_asked_again() {
+    let (p, fake, _, _) = player_with("remote-cut", vec![]);
+    p.know(vec![remote(1), remote(2)]);
+    p.play_list(vec![rid(1), rid(2)], 0);
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    fake.set(BackendState::Playing, 59_000);
+    ticks(&p, 2);
+    // Konrul restarts: the engine reads the dead stream as its end, paused at the duration at once.
+    fake.set(BackendState::Paused, LENGTH);
+    ticks(&p, 3);
+    let again = p.pending_stream().expect("asked again, not ended");
+    assert_ne!(again.generation, req.generation);
+    assert_eq!(again.path, "/home/k/Music/1.flac");
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+    assert!(p.is_playing());
+    // The new URL opens where it was cut.
+    p.stream_ready(again.generation, Ok(URL_B.into()));
+    ticks(&p, 2);
+    assert_eq!(fake.seeks(), vec![59_000]);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
+}
+
+#[test]
+fn remote_track_played_to_its_end_goes_on() {
+    let (p, fake, _, _) = player_with("remote-end", vec![]);
+    p.know(vec![remote(1), remote(2)]);
+    p.play_list(vec![rid(1), rid(2)], 0);
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    fake.set(BackendState::Playing, LENGTH - 400);
+    ticks(&p, 2);
+    fake.set(BackendState::Paused, LENGTH);
+    ticks(&p, 3);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(2)));
+    assert_eq!(p.pending_stream().map(|r| r.path), Some("/home/k/Music/2.flac".into()));
+}
+
+#[test]
+fn remote_track_seeked_to_its_end_goes_on() {
+    let (p, fake, _, _) = player_with("remote-seek-end", vec![]);
+    p.know(vec![remote(1), remote(2)]);
+    p.play_list(vec![rid(1), rid(2)], 0);
+    let req = p.pending_stream().unwrap();
+    p.stream_ready(req.generation, Ok(URL_A.into()));
+    fake.set(BackendState::Playing, 10_000);
+    ticks(&p, 2);
+    // The user drags to the very end: an end, not a cut.
+    p.seek(LENGTH);
+    fake.set(BackendState::Paused, LENGTH);
+    ticks(&p, 3);
+    assert_eq!(p.current().map(|t| t.id), Some(rid(2)));
+}
+
+#[test]
 fn resolve_error_while_playing_skips() {
     let (p, fake, _, _) = player_with("remote-error", vec![flac(2)]);
     p.know(vec![remote(1)]);
