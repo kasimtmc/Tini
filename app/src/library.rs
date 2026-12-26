@@ -1,6 +1,6 @@
 //! The app's library: read from the platform when the permission is there, read again (500 ms after the last of a
 //! burst of changes) whenever the platform says it changed, shared as one `Arc<Library>`; and the albums' covers, a
-//! disk cache filled by a worker.
+//! disk cache filled by a worker (from the platform, or for another device's tracks from Konrul's `media.thumb`).
 //!
 //! The reading runs on KompozR's workers (`with_context_background`) from a coroutine of the UI thread, which takes
 //! the result back there: the player, which lives on the UI thread, is told of every read library, and its saved
@@ -64,6 +64,21 @@ static VIEWS: LazyLock<RwLock<Arc<Views>>> = LazyLock::new(|| RwLock::new(Arc::n
 /// The current library's lists, shared (they change with [`Status::revision`]).
 pub fn views() -> Arc<Views> {
     VIEWS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// What the lists and pages show: a library and its lists, the phone's or another device's (`device`, by its
+/// Konrul id; its tracks are remote ones).
+#[derive(Clone)]
+pub struct Catalog {
+    pub lib: Arc<Library>,
+    pub views: Arc<Views>,
+    pub device: Option<String>,
+}
+
+/// The phone's own library as a catalog. Read in a composition, that composition runs again on each read.
+pub fn local_catalog() -> Catalog {
+    let _ = status().revision;
+    Catalog { lib: library(), views: views(), device: None }
 }
 
 fn status_state() -> &'static MutableState<Status> {
@@ -187,7 +202,11 @@ fn covers() -> &'static Covers {
                         let _ = std::fs::create_dir_all(dir);
                     }
                     let part = path.with_extension("part");
-                    let made = bridge().cover(album_id, &uri, size, &part) && std::fs::rename(&part, &path).is_ok();
+                    let made = if tini_konrul::is_remote_uri(&uri) {
+                        remote_cover(&uri, size, &part)
+                    } else {
+                        bridge().cover(album_id, &uri, size, &part)
+                    } && std::fs::rename(&part, &path).is_ok();
                     if made {
                         // (found from now on; the UI looks again)
                         let c = covers();
@@ -203,6 +222,18 @@ fn covers() -> &'static Covers {
             .expect("tini: the covers' worker");
         Covers { found: Mutex::new(HashSet::new()), asked: Mutex::new(HashSet::new()), jobs: Mutex::new(jobs) }
     })
+}
+
+/// A remote track's album cover, asked of its device (`media.thumb`) and written at `out`; false if it has none
+/// (`no_thumb`) or can't be asked. Blocking: on the covers' worker.
+fn remote_cover(uri: &str, size: u32, out: &std::path::Path) -> bool {
+    let Some((device, item)) = tini_konrul::parse_remote_uri(uri) else { return false };
+    let params = serde_json::json!({ "device": device, "kind": "audio", "id": item, "size": size });
+    let Ok(answer) = crate::konrul::call("media.thumb", params) else { return false };
+    match tini_konrul::base64(&answer, "image") {
+        Some(bytes) if !bytes.is_empty() => std::fs::write(out, bytes).is_ok(),
+        _ => false,
+    }
 }
 
 /// One more each time a cover lands on disk: what shows covers reads it, so it looks again.

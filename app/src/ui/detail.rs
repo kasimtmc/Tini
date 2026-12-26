@@ -1,7 +1,8 @@
 //! An album's, an artist's or a folder's page: its name (an album's cover), "Play" and "Shuffle", and its tracks.
+//! The phone's, or another device's artist or album (from that device's catalog).
 
 use crate::Res;
-use crate::library::{library, status, views};
+use crate::library::Catalog;
 use crate::player::player;
 use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
@@ -36,13 +37,13 @@ struct Page {
     cover: Option<(i64, String)>,
 }
 
-/// The page of `screen` (an artist, an album or a folder). One gone from the library shows empty.
+/// The page of `screen` (an artist, an album or a folder; a device's artist or album), from `cat`. One gone from the
+/// catalog shows empty.
 #[kompozable]
-pub fn Detail(screen: Screen, wide: bool) {
-    let _ = status().revision;
-    let v = views();
+pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
+    let v = cat.views.clone();
     let page = match &screen {
-        Screen::Album(id) => v.albums.iter().find(|a| a.id == *id).map(|a| Page {
+        Screen::Album(id) | Screen::DeviceAlbum(_, id) => v.albums.iter().find(|a| a.id == *id).map(|a| Page {
             title: match &a.title {
                 Some(t) => t.clone(),
                 None => string_resource(Res::string::unknown_album()),
@@ -55,9 +56,9 @@ pub fn Detail(screen: Screen, wide: bool) {
                 string_resource_formatted(Res::string::subtitle_pair(), &[&artist, &track_count(a.track_ids.len())])
             },
             ids: Rc::new(a.track_ids.clone()),
-            cover: a.track_ids.first().and_then(|t| library().get(*t).map(|t| (a.id, t.uri.clone()))),
+            cover: a.track_ids.first().and_then(|t| cat.lib.get(*t).map(|t| (a.id, t.uri.clone()))),
         }),
-        Screen::Artist(name) => v.artists.iter().find(|a| a.name == *name).map(|a| Page {
+        Screen::Artist(name) | Screen::DeviceArtist(_, name) => v.artists.iter().find(|a| a.name == *name).map(|a| Page {
             title: match &a.name {
                 Some(n) => n.clone(),
                 None => string_resource(Res::string::unknown_artist()),
@@ -74,7 +75,9 @@ pub fn Detail(screen: Screen, wide: bool) {
         }),
         _ => None,
     };
-    let numbers = matches!(screen, Screen::Album(_));
+    let numbers = matches!(screen, Screen::Album(_) | Screen::DeviceAlbum(..));
+    // (another device's tracks don't play yet)
+    let playable = cat.device.is_none();
     let state = remember_lazy_list_state();
     Column(modifier = Modifier.fill_max_size(), content = move || {
         BackBar(String::new());
@@ -82,15 +85,16 @@ pub fn Detail(screen: Screen, wide: bool) {
         let ids = page.ids.clone();
         let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());
         let header: Rc<dyn Fn()> = Rc::new(move || {
-            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), wide)
+            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), playable, wide)
         });
-        Tracks(state.clone(), ids, numbers, 16.dp(), header);
+        Tracks(cat.clone(), state.clone(), ids, numbers, 16.dp(), header);
     });
 }
 
-/// The page's top: the cover (an album's), the name, what it holds, and its buttons.
+/// The page's top: the cover (an album's), the name, what it holds, and its buttons (while its tracks can't be
+/// played, not `playable`, none).
 #[kompozable]
-fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, wide: bool) {
+fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, playable: bool, wide: bool) {
     Column(
         modifier = Modifier.fill_max_width().padding_sides(start = 24.dp(), end = 24.dp(), bottom = 12.dp()),
         horizontal_alignment = Alignment::CenterHorizontally,
@@ -114,6 +118,9 @@ fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, i
                 text_align = TextAlign::Center,
                 modifier = Modifier.padding_sides(top = 4.dp(), bottom = 16.dp()),
             );
+            if !playable {
+                return;
+            }
             let (a, b) = (ids.clone(), ids.clone());
             Row(horizontal_arrangement = Arrangement::spaced_by(12.dp()), content = move || {
                 let (a, b) = (a.clone(), b.clone());

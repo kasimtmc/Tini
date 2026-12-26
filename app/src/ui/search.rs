@@ -154,7 +154,7 @@ fn Results(found: Arc<Found>) {
                     this.items(
                         r.artists.len() as i32,
                         key = Some(Rc::new(move |i: i32| LazyKey::from(format!("a{:?}", keys.result.artists[i as usize].name)))),
-                        item_content = move |i: i32| ArtistRow(rows.result.artists[i as usize].clone()),
+                        item_content = move |i: i32| ArtistRow(rows.result.artists[i as usize].clone(), None),
                     );
                 }
                 if !r.albums.is_empty() {
@@ -183,7 +183,7 @@ fn Results(found: Arc<Found>) {
                             let Some(t) = lib.get(ids[i as usize]).cloned() else { return };
                             // (a tap plays the tracks found from this one, as a list does)
                             let (ids, b) = (ids.clone(), bad.clone());
-                            let click: Rc<dyn Fn()> = Rc::new(move || tap_track(&ids, i as usize, &b));
+                            let click: Rc<dyn Fn()> = Rc::new(move || tap_track(&crate::library::local_catalog(), &ids, i as usize, &b));
                             TrackRow(t, bad.clone(), None, click);
                         },
                     );

@@ -1,10 +1,11 @@
 //! The library's lists: the rows of artists, tracks and folders, the albums' grid of covers, a cover's thumbnail.
 //! Lazy (only the rows in view are composed: a library can hold 20 000 tracks), sorted once per read
-//! ([`crate::library::views`]). A track Tını can't play (a format not supported yet, or an AAC file known to fail)
+//! ([`crate::library::views`]). The artists, albums and tracks show a [`Catalog`]: the phone's library, or another
+//! device's music (its page's, under its own bar: no big title, its pages its own screens). A track Tını can't play (a format not supported yet, or an AAC file known to fail)
 //! is greyed with its reason, and a tap says it instead of playing.
 
 use crate::Res;
-use crate::library::{cover_path, library, status, views};
+use crate::library::{Catalog, cover_path, library, status, views};
 use crate::player::player;
 use crate::ui::shell::{Message, Screen, drain_notices, notify, push};
 use kompoz::prelude::*;
@@ -47,10 +48,13 @@ pub fn not_supported_text(label: Option<&'static str>) -> String {
     string_resource_formatted(Res::string::not_supported_yet(), &[&name])
 }
 
-/// A tap on the track at `index` of `ids`: plays the list from it, or says why it can't.
-pub fn tap_track(ids: &[i64], index: usize, bad: &HashSet<i64>) {
-    let lib = library();
-    let Some(t) = ids.get(index).and_then(|id| lib.get(*id)) else { return };
+/// A tap on the track at `index` of `ids` (tracks of `cat`): plays the list from it, or says why it can't. Another
+/// device's tracks don't play yet: a tap on one does nothing.
+pub fn tap_track(cat: &Catalog, ids: &[i64], index: usize, bad: &HashSet<i64>) {
+    if cat.device.is_some() {
+        return;
+    }
+    let Some(t) = ids.get(index).and_then(|id| cat.lib.get(*id)) else { return };
     if let Some(label) = unsupported(t, bad) {
         notify(Message::NotSupported(label));
         return;
@@ -98,6 +102,21 @@ pub fn ListHeader(title: String, subtitle: String, inset: Dp) {
                 modifier = Modifier.padding_sides(top = 4.dp()),
             );
         },
+    );
+}
+
+/// A list's header: the big title over its counts (the phone's library), or only the counts under a device's bar.
+#[kompozable]
+fn CatalogHeader(device: bool, title: String, subtitle: String, inset: Dp) {
+    if !device {
+        ListHeader(title, subtitle, inset);
+        return;
+    }
+    Text(
+        subtitle,
+        style = MaterialTheme::typography().body_large,
+        color = MaterialTheme::color_scheme().on_surface_variant,
+        modifier = Modifier.padding_sides(start = inset, top = 8.dp(), end = inset, bottom = 8.dp()),
     );
 }
 
@@ -150,7 +169,7 @@ fn artist_line(t: &Track) -> String {
 }
 
 /// A track: its cover (or its number on an album's page), title, and artist and album; greyed with the reason if
-/// Tını can't play it. A long press offers Play next and Add to queue.
+/// Tını can't play it. A long press offers Play next and Add to queue (not for another device's tracks yet).
 #[kompozable]
 pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: Rc<dyn Fn()>) {
     let why = unsupported(&t, &bad);
@@ -160,9 +179,10 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
     };
     let menu = remember(|| mutable_state_of(false));
     let open = menu.clone();
-    let on_long_click: Option<Rc<dyn Fn()>> = match why {
-        Some(_) => None,
-        None => Some(Rc::new(move || open.set(true))),
+    let menu_too = why.is_none() && !tini_konrul::is_remote_uri(&t.uri);
+    let on_long_click: Option<Rc<dyn Fn()>> = match menu_too {
+        false => None,
+        true => Some(Rc::new(move || open.set(true))),
     };
     let mut modifier = Modifier.fill_max_width().combined_clickable(on_long_click = on_long_click, on_click = move || on_click());
     if why.is_some() {
@@ -178,7 +198,7 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
             }),
             None => Cover(album_id, uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp()),
         });
-        if why.is_none() {
+        if menu_too {
             crate::ui::track_menu::TrackMenu(id, menu.clone());
         }
     });
@@ -215,13 +235,16 @@ pub fn track_count(n: usize) -> String {
     plural_string_resource_formatted(Res::plurals::track_count(), n, &[&n])
 }
 
-/// An artist: the name and what it holds; a tap opens its page.
+/// An artist: the name and what it holds; a tap opens its page (`device`'s artist page for another device's).
 #[kompozable]
-pub fn ArtistRow(a: Artist) {
+pub fn ArtistRow(a: Artist, device: Option<String>) {
     let name = artist_name(&a.name);
     let subtitle = artist_counts(&a);
-    let key = a.name.clone();
-    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Artist(key.clone()))), content = move || {
+    let screen = match device {
+        Some(d) => Screen::DeviceArtist(d, a.name.clone()),
+        None => Screen::Artist(a.name.clone()),
+    };
+    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(screen.clone())), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(Icons::Outlined::Person()));
     });
 }
@@ -261,15 +284,19 @@ pub fn AlbumRow(a: Album) {
     });
 }
 
-/// An album's cell: its cover, title and artist.
+/// An album's cell: its cover, title and artist; a tap opens its page.
 #[kompozable]
-fn AlbumCell(a: Album) {
+fn AlbumCell(a: Album, cat: Catalog) {
     let title = album_title(&a.title);
     let artist = artist_name(&a.artist);
-    let uri = a.track_ids.first().and_then(|id| library().get(*id).map(|t| t.uri.clone())).unwrap_or_default();
+    let uri = a.track_ids.first().and_then(|id| cat.lib.get(*id).map(|t| t.uri.clone())).unwrap_or_default();
     let id = a.id;
+    let screen = match &cat.device {
+        Some(d) => Screen::DeviceAlbum(d.clone(), id),
+        None => Screen::Album(id),
+    };
     Column(
-        modifier = Modifier.fill_max_width().clip(RoundedCornerShape(12.dp())).clickable(on_click = move || push(Screen::Album(id))),
+        modifier = Modifier.fill_max_width().clip(RoundedCornerShape(12.dp())).clickable(on_click = move || push(screen.clone())),
         content = move || {
             Cover(id, uri.clone(), BIG_COVER_PX, Modifier.fill_max_width().aspect_ratio(1.0), 12.dp());
             Text(
@@ -292,9 +319,8 @@ fn AlbumCell(a: Album) {
 }
 
 #[kompozable]
-pub fn ArtistList(state: LazyListState, bottom: Dp) {
-    let _ = status().revision;
-    let v = views();
+pub fn ArtistList(cat: Catalog, state: LazyListState, bottom: Dp) {
+    let v = cat.views.clone();
     let title = string_resource(Res::string::tab_artists());
     let count = v.artists.len() as i32;
     let artists = plural_string_resource_formatted(Res::plurals::artist_count(), count, &[&count]);
@@ -304,13 +330,13 @@ pub fn ArtistList(state: LazyListState, bottom: Dp) {
         state = Some(state),
         content_padding = PaddingValues::new(0.dp(), 0.dp(), 0.dp(), bottom),
         content = move |this: &mut LazyListScope| {
-            let (title, subtitle) = (title.clone(), subtitle.clone());
-            this.item(content = move || ListHeader(title.clone(), subtitle.clone(), 24.dp()));
-            let (keys, rows) = (v.clone(), v.clone());
+            let (title, subtitle, c) = (title.clone(), subtitle.clone(), cat.device.is_some());
+            this.item(content = move || CatalogHeader(c, title.clone(), subtitle.clone(), 24.dp()));
+            let (keys, rows, device) = (v.clone(), v.clone(), cat.device.clone());
             this.items(
                 v.artists.len() as i32,
                 key = Some(Rc::new(move |i: i32| LazyKey::from(format!("a{:?}", keys.artists[i as usize].name)))),
-                item_content = move |i: i32| ArtistRow(rows.artists[i as usize].clone()),
+                item_content = move |i: i32| ArtistRow(rows.artists[i as usize].clone(), device.clone()),
             );
         },
     );
@@ -339,10 +365,11 @@ pub fn FolderList(state: LazyListState, bottom: Dp) {
     );
 }
 
-/// The tracks of `ids` as rows under a header; a tap plays `ids` from that track. `numbers`: the album's track
-/// numbers in place of covers.
+/// The tracks of `ids` (of `cat`) as rows under a header; a tap plays `ids` from that track. `numbers`: the album's
+/// track numbers in place of covers.
 #[kompozable]
 pub fn Tracks(
+    cat: Catalog,
     state: LazyListState,
     ids: Rc<Vec<i64>>,
     numbers: bool,
@@ -350,7 +377,7 @@ pub fn Tracks(
     header: Rc<dyn Fn()>,
 ) {
     let bad = known_bad();
-    let lib = library();
+    let lib = cat.lib.clone();
     LazyColumn(
         modifier = Modifier.fill_max_size(),
         state = Some(state),
@@ -358,15 +385,15 @@ pub fn Tracks(
         content = move |this: &mut LazyListScope| {
             let header = header.clone();
             this.item(content = move || header());
-            let (keys, rows, bad, lib) = (ids.clone(), ids.clone(), bad.clone(), lib.clone());
+            let (keys, rows, bad, lib, cat) = (ids.clone(), ids.clone(), bad.clone(), lib.clone(), cat.clone());
             this.items(
                 ids.len() as i32,
                 key = Some(Rc::new(move |i: i32| LazyKey::from(keys[i as usize]))),
                 item_content = move |i: i32| {
                     let Some(t) = lib.get(rows[i as usize]).cloned() else { return };
                     let number = numbers.then_some(t.track);
-                    let (ids, b) = (rows.clone(), bad.clone());
-                    let click: Rc<dyn Fn()> = Rc::new(move || tap_track(&ids, i as usize, &b));
+                    let (ids, b, c) = (rows.clone(), bad.clone(), cat.clone());
+                    let click: Rc<dyn Fn()> = Rc::new(move || tap_track(&c, &ids, i as usize, &b));
                     TrackRow(t, bad.clone(), number, click);
                 },
             );
@@ -375,20 +402,19 @@ pub fn Tracks(
 }
 
 #[kompozable]
-pub fn TrackList(state: LazyListState, bottom: Dp) {
-    let _ = status().revision;
-    let v = views();
+pub fn TrackList(cat: Catalog, state: LazyListState, bottom: Dp) {
+    let v = cat.views.clone();
     let title = string_resource(Res::string::tab_tracks());
     let subtitle = track_count(v.tracks.len());
     let ids = remember_keyed(std::sync::Arc::as_ptr(&v) as usize, || Rc::new(v.tracks.clone()));
-    let header: Rc<dyn Fn()> = Rc::new(move || ListHeader(title.clone(), subtitle.clone(), 24.dp()));
-    Tracks(state, ids, false, bottom, header);
+    let c = cat.device.is_some();
+    let header: Rc<dyn Fn()> = Rc::new(move || CatalogHeader(c, title.clone(), subtitle.clone(), 24.dp()));
+    Tracks(cat, state, ids, false, bottom, header);
 }
 
 #[kompozable]
-pub fn AlbumGrid(state: LazyGridState, wide: bool, bottom: Dp) {
-    let _ = status().revision;
-    let v = views();
+pub fn AlbumGrid(cat: Catalog, state: LazyGridState, wide: bool, bottom: Dp) {
+    let v = cat.views.clone();
     let title = string_resource(Res::string::tab_albums());
     let count = v.albums.len() as i32;
     let subtitle = plural_string_resource_formatted(Res::plurals::album_count(), count, &[&count]);
@@ -400,17 +426,17 @@ pub fn AlbumGrid(state: LazyGridState, wide: bool, bottom: Dp) {
         vertical_arrangement = Some(Arrangement::spaced_by(12.dp())),
         content_padding = PaddingValues::new(16.dp(), 0.dp(), 16.dp(), bottom),
         content = move |this: &mut LazyGridScope| {
-            let (title, subtitle) = (title.clone(), subtitle.clone());
+            let (title, subtitle, c) = (title.clone(), subtitle.clone(), cat.device.is_some());
             this.item(
                 key = Some(LazyKey::from("header".to_string())),
                 span = Some(Rc::new(|s: &LazyGridItemSpanScope| GridItemSpan(s.max_line_span()))),
-                content = move || ListHeader(title.clone(), subtitle.clone(), 8.dp()),
+                content = move || CatalogHeader(c, title.clone(), subtitle.clone(), 8.dp()),
             );
-            let (keys, cells) = (v.clone(), v.clone());
+            let (keys, cells, c) = (v.clone(), v.clone(), cat.clone());
             this.items(
                 v.albums.len() as i32,
                 key = Some(Rc::new(move |i: i32| LazyKey::from(keys.albums[i as usize].id))),
-                item_content = move |i: i32| AlbumCell(cells.albums[i as usize].clone()),
+                item_content = move |i: i32| AlbumCell(cells.albums[i as usize].clone(), c.clone()),
             );
         },
     );

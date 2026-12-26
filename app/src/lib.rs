@@ -7,6 +7,7 @@ pub mod konrul;
 pub mod library;
 pub mod platform;
 pub mod player;
+pub mod remote;
 pub mod settings;
 pub mod ui;
 

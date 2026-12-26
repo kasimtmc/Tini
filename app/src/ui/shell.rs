@@ -1,12 +1,13 @@
 //! The screens and how they lead to one another: the tabs (artists, albums, tracks, folders, devices) in a pill
 //! floating over the bottom, or a rail at the side of a wide window (600 dp and more); an artist's, an album's or a
-//! folder's page over them; back goes back. Search, settings, Now playing and the queue are pushed the same way.
+//! folder's page over them (a device's page, and its artists' and albums'); back goes back. Search, settings, Now playing and the queue are pushed the same way.
 //!
 //! The stack and the tab are the app's (states outside the composition): a page pushed stays while the activity is
 //! made again, and anything can [`push`] or [`pop`]. Short messages (a format not supported yet, a track skipped)
 //! show as a snackbar ([`notify`]).
 
 use crate::Res;
+use crate::library::local_catalog;
 use crate::player::{Notice, player};
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
 use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
@@ -68,6 +69,10 @@ pub enum Screen {
     Folder(String),
     /// A paired device's page (by its Konrul id).
     Device(String),
+    /// An artist of a device's music (the device's id; `None`: the unknown artist).
+    DeviceArtist(String, Option<String>),
+    /// An album of a device's music (the device's id, the album's negative id).
+    DeviceAlbum(String, i64),
     Search,
     Settings,
     NowPlaying,
@@ -225,7 +230,9 @@ pub fn Shell() {
     });
     NoticeDrain();
     // (Konrul's devices kept fresh while they or a device's page show)
-    if matches!(top, Screen::Device(_)) || (top == Screen::Tabs && tab() == Tab::Devices) {
+    if matches!(top, Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..))
+        || (top == Screen::Tabs && tab() == Tab::Devices)
+    {
         crate::ui::devices::KonrulWatcher();
     }
     let wide = window_width_dp() >= WIDE_FROM_DP;
@@ -244,9 +251,12 @@ pub fn Shell() {
             Screen::Tabs => Home(wide, places.clone(), queued.get()),
             // (each page its own: one replacing another starts at its top)
             s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => {
-                key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), wide))
+                key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), local_catalog(), wide))
             }
-            Screen::Device(id) => crate::ui::devices::DevicePage(id),
+            Screen::Device(id) => crate::ui::device::DevicePage(id, wide),
+            s @ (Screen::DeviceArtist(..) | Screen::DeviceAlbum(..)) => {
+                key(&format!("{s:?}"), move || crate::ui::device::DeviceDetail(s.clone(), wide))
+            }
             Screen::Search => crate::ui::search::SearchScreen(),
             Screen::Settings => crate::ui::settings::SettingsScreen(),
             Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
@@ -288,9 +298,9 @@ fn Home(wide: bool, places: Places, queued: bool) {
             // (each tab's list its own)
             let places = places.clone();
             key(&format!("{now:?}"), move || match now {
-                Tab::Artists => ArtistList(places.artists.clone(), bottom),
-                Tab::Albums => AlbumGrid(places.albums.clone(), wide, bottom),
-                Tab::Tracks => TrackList(places.tracks.clone(), bottom),
+                Tab::Artists => ArtistList(local_catalog(), places.artists.clone(), bottom),
+                Tab::Albums => AlbumGrid(local_catalog(), places.albums.clone(), wide, bottom),
+                Tab::Tracks => TrackList(local_catalog(), places.tracks.clone(), bottom),
                 Tab::Folders => FolderList(places.folders.clone(), bottom),
                 Tab::Devices => crate::ui::devices::DevicesTab(bottom),
             });

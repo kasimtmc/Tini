@@ -16,6 +16,13 @@
     <string name="konrul_not_ready">Konrul isn't ready yet.</string>
     <string name="device_online">Online</string>
     <string name="device_offline">Offline</string>
+    <string name="device_loading">Loading… %1$d of %2$d</string>
+    <string name="device_not_shared">This device isn't sharing its files. Turn on “Share my files” in its Konrul.</string>
+    <string name="device_no_permission">Konrul on that phone needs access to all files.</string>
+    <string name="device_unreachable">The device can't be reached.</string>
+    <string name="device_failed">Couldn't read this device's music.</string>
+    <string name="device_no_music">No music on this device.</string>
+    <string name="refresh">Refresh</string>
     <string name="search">Search</string>
     <string name="settings">Settings</string>
     <string name="back">Back</string>

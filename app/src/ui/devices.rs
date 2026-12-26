@@ -4,7 +4,7 @@
 use crate::Res;
 use crate::konrul::{KonrulState, konrul_state, read_devices, set_konrul_state};
 use crate::ui::lists::ListHeader;
-use crate::ui::shell::{BackBar, Screen, push};
+use crate::ui::shell::{Screen, push};
 use kompoz::prelude::*;
 use tini_konrul::{Device, Reason};
 
@@ -105,17 +105,4 @@ fn DeviceRow(d: Device) {
             });
         },
     );
-}
-
-/// A device's page: for now its name under a back bar (its music comes with the next step).
-#[kompozable]
-pub fn DevicePage(id: String) {
-    let name = match konrul_state() {
-        KonrulState::Ready(list) => list.into_iter().find(|d| d.id == id).map(|d| d.name),
-        _ => None,
-    }
-    .unwrap_or_default();
-    Column(modifier = Modifier.fill_max_size().window_insets_padding(WindowInsets::status_bars()), content = move || {
-        BackBar(name.clone(), None);
-    });
 }
