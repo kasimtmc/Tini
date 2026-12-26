@@ -317,3 +317,55 @@ fn restored_track_that_fails_moves_on_paused() {
     assert!(!p.is_playing());
     assert_eq!(fake.0.borrow().state, BackendState::Paused);
 }
+
+#[test]
+fn late_ended_callback_does_not_skip_a_track() {
+    let (p, fake, _, _) = player_with("late-end", vec![flac(1), flac(2), flac(3)]);
+    p.play_list(vec![1, 2, 3], 0);
+    // The engine's end: paused at the duration, seen first.
+    fake.set(BackendState::Paused, LENGTH);
+    p.tick();
+    assert_eq!(fake.opens(), vec![uri(1), uri(2)]);
+    // Its "ended" callback arrives late, once the next track is open and at its start.
+    fake.set(BackendState::Ended, 0);
+    ticks(&p, 3);
+    assert_eq!(fake.opens(), vec![uri(1), uri(2)]);
+    assert_eq!(p.current_index(), Some(1));
+}
+
+#[test]
+fn tracks_failing_on_first_decode_stop_after_one_pass() {
+    let (p, fake, _, _) = player_with("decode-fail", vec![flac(1), flac(2), flac(3)]);
+    p.set_repeat(Repeat::All);
+    p.play_list(vec![1, 2, 3], 0);
+    // Each track opens and reports playing, then fails before it has really played.
+    // (a tick sees it playing first, then the failure)
+    for _ in 0..30 {
+        let playing = fake.0.borrow().state == BackendState::Playing;
+        p.tick();
+        if playing {
+            fake.set(BackendState::Failed("decode".into()), 500);
+        }
+    }
+    assert_eq!(fake.opens(), vec![uri(1), uri(2), uri(3)]);
+    assert!(!p.is_playing());
+    assert!(matches!(p.take_notice(), Some(Notice::SkippedUnplayable { .. })));
+    assert_eq!(p.take_notice(), None);
+}
+
+#[test]
+fn seek_after_a_failure_stop_does_not_skip_again() {
+    let (p, fake, _, _) = player_with("seek-after-fail", vec![flac(1), flac(2)]);
+    fake.fail(1);
+    fake.fail(2);
+    p.play_list(vec![1, 2], 0);
+    ticks(&p, 5);
+    assert_eq!(fake.opens(), vec![uri(1), uri(2)]);
+    p.seek(10_000);
+    ticks(&p, 5);
+    assert_eq!(fake.opens(), vec![uri(1), uri(2)]);
+    assert!(!p.is_playing());
+    // One notice for the one run: the seek didn't act on the failure again.
+    assert!(matches!(p.take_notice(), Some(Notice::SkippedUnplayable { .. })));
+    assert_eq!(p.take_notice(), None);
+}

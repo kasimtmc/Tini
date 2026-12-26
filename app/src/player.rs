@@ -7,7 +7,7 @@
 //! when the backend's state changes ([`PlayerTicker`]): it moves on at a track's end, and skips a track that fails.
 //! Failures in a row are one *run*: the user is told once (a [`Notice`]), each failed track is tried once, and the
 //! run stops at the queue's end or at a track that failed already (never looping over the same failures). A track
-//! that starts playing ends the run.
+//! that has really played (2 s in) ends the run.
 //!
 //! An AAC file that fails is likely ALAC in an `.m4a` that MediaStore calls AAC: its id is kept in
 //! `cache_dir()/unplayable.txt` (one id a line) and it is never queued again ([`Player::known_unplayable`]).
@@ -24,12 +24,14 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use tini_library::{Format, Library, Queue, Repeat, Track};
 
 /// Within this of its duration, a track paused by the engine (not by the user) has ended.
 const END_SLACK_MS: u64 = 250;
+/// Played this far, a track has really played: a run of failures ends (a track failing on its first decodes,
+/// after it reported playing, stays in the run).
+const PLAYED_MS: u64 = 2_000;
 /// Further in than this, "previous" starts the track over.
 const RESTART_AFTER_MS: u64 = 3_000;
 
@@ -320,7 +322,10 @@ impl Player {
         {
             let mut i = self.inner.borrow_mut();
             i.pending_seek = (!ready).then_some(ms);
-            i.handled = false;
+            // (only a seek applied leaves the end or failure acted on: a failed track's seek does nothing)
+            if ready {
+                i.handled = false;
+            }
         }
         self.bump();
     }
@@ -524,24 +529,33 @@ impl Player {
             return;
         }
         match state {
-            BackendState::Playing => self.inner.borrow_mut().run.clear(),
+            BackendState::Playing => {
+                if self.backend.position_ms() >= PLAYED_MS {
+                    self.inner.borrow_mut().run.clear();
+                }
+            }
             BackendState::Failed(_) => {
                 self.inner.borrow_mut().handled = true;
                 self.skip_failed();
             }
-            BackendState::Ended => {
+            // (an end reported late, for the previous track, finds the new one far from its end: ignored)
+            BackendState::Ended if self.at_end() => {
                 self.inner.borrow_mut().handled = true;
                 self.ended();
             }
-            BackendState::Paused => {
-                let duration = self.backend.duration_ms();
-                if want && duration > 0 && self.backend.position_ms() + END_SLACK_MS >= duration {
-                    self.inner.borrow_mut().handled = true;
-                    self.ended();
-                }
+            BackendState::Paused if want && self.at_end() => {
+                self.inner.borrow_mut().handled = true;
+                self.ended();
             }
+            BackendState::Ended | BackendState::Paused => {}
             BackendState::Idle | BackendState::Buffering => {}
         }
+    }
+
+    /// Whether the open track's position is at its end.
+    fn at_end(&self) -> bool {
+        let duration = self.backend.duration_ms();
+        duration > 0 && self.backend.position_ms() + END_SLACK_MS >= duration
     }
 
     fn ended(&self) {
@@ -621,26 +635,21 @@ pub fn PlayerTicker() {
 
 /// KompozR's `AudioPlayer` as the backend, made on the first track (no engine before anything plays).
 ///
-/// Its states map as: an `error()` → `Failed` (it stays until the next `play_url`; the state is then IDLE); the
-/// playback's `on_playback_ended` → `Ended` (until the next open, play or seek; the state is then PAUSED at the
-/// duration); else PLAYING, PAUSED, BUFFERING and IDLE as they are.
+/// Its states map as: an `error()` → `Failed` (it stays until the next `play_url`; the state is then IDLE); else
+/// PLAYING, PAUSED, BUFFERING and IDLE as they are. It never reports `Ended`: the engine's end is PAUSED at the
+/// duration (set at once), which the player takes as the end; its `on_playback_ended` callback comes later (a
+/// launched job), possibly after the next track opened, so it isn't used.
 pub struct KompozBackend {
     player: OnceCell<AudioPlayer>,
-    ended: Rc<Cell<bool>>,
 }
 
 impl KompozBackend {
     pub fn new() -> KompozBackend {
-        KompozBackend { player: OnceCell::new(), ended: Rc::new(Cell::new(false)) }
+        KompozBackend { player: OnceCell::new() }
     }
 
     fn player(&self) -> &AudioPlayer {
-        self.player.get_or_init(|| {
-            let p = AudioPlayer::new(AudioMode::default(), CacheConfig::default());
-            let ended = self.ended.clone();
-            p.playback().set_on_playback_ended(Some(Rc::new(move || ended.set(true))));
-            p
-        })
+        self.player.get_or_init(|| AudioPlayer::new(AudioMode::default(), CacheConfig::default()))
     }
 }
 
@@ -652,12 +661,10 @@ impl Default for KompozBackend {
 
 impl Backend for KompozBackend {
     fn open(&self, uri: &str) {
-        self.ended.set(false);
         self.player().play_url(uri);
     }
 
     fn play(&self) {
-        self.ended.set(false);
         self.player().play();
     }
 
@@ -666,7 +673,6 @@ impl Backend for KompozBackend {
     }
 
     fn seek(&self, ms: u64) {
-        self.ended.set(false);
         self.player().seek_to(ms as i64);
     }
 
@@ -674,9 +680,6 @@ impl Backend for KompozBackend {
         let Some(p) = self.player.get() else { return BackendState::Idle };
         if let Some(e) = p.error() {
             return BackendState::Failed(e.message());
-        }
-        if self.ended.get() {
-            return BackendState::Ended;
         }
         match p.state() {
             AudioPlayerState::PLAYING => BackendState::Playing,
