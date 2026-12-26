@@ -379,6 +379,12 @@ pub fn save(ids: &[i64], edit: Edit) {
     bridge().ask_tags_consent(&uris);
 }
 
+/// The edit waiting for the user's consent, if any (a test's).
+#[doc(hidden)]
+pub fn pending_edit() -> Option<Edit> {
+    lock(pending()).as_ref().map(|p| p.edit.clone())
+}
+
 /// One file written: opened for writing, its tags read, the edit applied, saved.
 fn write(uri: &str, edit: &Edit) -> Result<(), TagError> {
     let file = bridge().open_track(uri, true).ok_or_else(|| TagError::Io("not opened".into()))?;

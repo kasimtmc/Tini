@@ -85,6 +85,8 @@ pub enum Screen {
     Settings,
     NowPlaying,
     Queue,
+    /// The tag editor of these tracks (one: a track's; several: an album's).
+    TagEditor(Vec<i64>),
 }
 
 fn stack() -> &'static MutableState<Vec<Screen>> {
@@ -321,6 +323,10 @@ pub fn Shell() {
             Screen::Settings => crate::ui::settings::SettingsScreen(),
             Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
             Screen::Queue => crate::ui::queue::QueueScreen(),
+            s @ Screen::TagEditor(_) => key(&format!("{s:?}"), move || {
+                let Screen::TagEditor(ids) = s.clone() else { return };
+                crate::ui::tag_editor::TagEditor(Rc::new(ids))
+            }),
         }
         // (a page's mini player: the home screen has its own, over its pill)
         let page = is_page(&top);

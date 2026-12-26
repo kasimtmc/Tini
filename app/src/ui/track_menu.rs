@@ -1,5 +1,5 @@
 //! A track's long-press menu: Play next, Add to queue. Another device's track is made known to the player first,
-//! and may be downloaded to this phone.
+//! and may be downloaded to this phone; a local one may be added to a playlist, sent, and have its info edited.
 
 use crate::Res;
 use crate::player::player;
@@ -69,6 +69,18 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
                 on_click = move || {
                     e.set(false);
                     crate::ui::send::send(vec![id]);
+                },
+            );
+        }
+        // (only a local track whose tags Tını writes: another device's isn't on this phone)
+        if d3.is_none() && crate::library::library().get(id).is_some_and(crate::tags::may_edit) {
+            let g = open.clone();
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::edit_info())),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::Outlined::Edit(), None)) as std::rc::Rc<dyn Fn()>),
+                on_click = move || {
+                    g.set(false);
+                    crate::ui::tag_editor::open_editor(vec![id]);
                 },
             );
         }

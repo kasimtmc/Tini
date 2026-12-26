@@ -109,4 +109,17 @@
     <string name="save_queue_as_playlist">Save queue as playlist</string>
     <string name="tags_refused">Tını can&apos;t change these files</string>
     <string name="tags_failed">Couldn&apos;t save the info</string>
+    <string name="edit_info">Edit info</string>
+    <string name="edit_album">Edit album</string>
+    <string name="different_values">Different values</string>
+    <string name="title">Title</string>
+    <string name="artist">Artist</string>
+    <string name="album">Album</string>
+    <string name="album_artist">Album artist</string>
+    <string name="track_no">Track</string>
+    <string name="disc_no">Disc</string>
+    <string name="of_total">of</string>
+    <string name="year">Year</string>
+    <string name="genre">Genre</string>
+    <string name="save">Save</string>
 </resources>

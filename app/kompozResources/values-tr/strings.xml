@@ -109,4 +109,17 @@
     <string name="save_queue_as_playlist">Sırayı liste olarak kaydet</string>
     <string name="tags_refused">Tını bu dosyaları değiştiremiyor</string>
     <string name="tags_failed">Bilgiler kaydedilemedi</string>
+    <string name="edit_info">Bilgileri düzenle</string>
+    <string name="edit_album">Albümü düzenle</string>
+    <string name="different_values">Farklı değerler</string>
+    <string name="title">Ad</string>
+    <string name="artist">Sanatçı</string>
+    <string name="album">Albüm</string>
+    <string name="album_artist">Albüm sanatçısı</string>
+    <string name="track_no">Parça</string>
+    <string name="disc_no">Disk</string>
+    <string name="of_total">/</string>
+    <string name="year">Yıl</string>
+    <string name="genre">Tür</string>
+    <string name="save">Kaydet</string>
 </resources>

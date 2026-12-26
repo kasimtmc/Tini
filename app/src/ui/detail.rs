@@ -1,14 +1,17 @@
 //! An album's, an artist's or a folder's page: its name (an album's cover), "Play" and "Shuffle", and its tracks.
-//! The phone's, or another device's artist or album (from that device's catalog).
+//! The phone's, or another device's artist or album (from that device's catalog). A local album whose tags Tını
+//! writes has a menu to edit them.
 
 use crate::Res;
 use crate::library::Catalog;
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
+use crate::ui::glass::{menu_shape, overlay_glass};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
 use kompoz::prelude::*;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Plays `ids` (of `device`, another device's, if any: made known to the player first) in order from the first, or
 /// shuffled from one picked at random.
@@ -88,9 +91,16 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         let send: Option<Rc<dyn Fn()>> = match (&device, &page) {
             (None, Some(p)) => {
                 let ids = p.ids.clone();
+                // (an album whose every track's tags Tını writes can be edited)
+                let editable = matches!(screen, Screen::Album(_))
+                    && !ids.is_empty()
+                    && ids.iter().all(|id| cat.lib.get(*id).is_some_and(crate::tags::may_edit));
                 Some(Rc::new(move || {
                     crate::ui::add_to_playlist::AddAllButton(ids.clone());
                     crate::ui::send::SendButton(ids.clone());
+                    if editable {
+                        AlbumMenu(ids.clone());
+                    }
                 }))
             }
             _ => None,
@@ -104,6 +114,31 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), wide)
         });
         Tracks(cat.clone(), state.clone(), ids, numbers, crate::ui::shell::page_bottom(), header);
+    });
+}
+
+/// An album page's overflow menu: Edit album.
+#[kompozable]
+fn AlbumMenu(ids: Rc<Vec<i64>>) {
+    let open = remember(|| mutable_state_of(false));
+    Box(content = move || {
+        let (opener, shut, menu, ids) = (open.clone(), open.clone(), open.clone(), ids.clone());
+        IconButton(modifier = Modifier.test_tag("album_menu"), on_click = move || opener.set(true), content = || {
+            VectorIcon(Icons::Filled::MoreVert(), Some(string_resource(Res::string::more_options())));
+        });
+        DropdownMenu(
+            container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
+            expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
+            let (menu, ids) = (menu.clone(), ids.clone());
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::edit_album())),
+                leading_icon = Some(Rc::new(|| VectorIcon(Icons::Outlined::Edit(), None)) as Rc<dyn Fn()>),
+                on_click = move || {
+                    menu.set(false);
+                    crate::ui::tag_editor::open_editor(ids.to_vec());
+                },
+            );
+        });
     });
 }
 
