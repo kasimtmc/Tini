@@ -5,4 +5,34 @@
     <string name="permission_allow">İzin ver</string>
     <string name="open_settings">Ayarları aç</string>
     <string name="library_empty">Bu telefonda müzik bulunamadı. Telefona kopyaladığın şarkılar burada görünür.</string>
+    <string name="tab_artists">Sanatçılar</string>
+    <string name="tab_albums">Albümler</string>
+    <string name="tab_tracks">Parçalar</string>
+    <string name="tab_folders">Klasörler</string>
+    <string name="tab_devices">Cihazlar</string>
+    <string name="devices_coming">Diğer cihazlarındaki müzikleri çalma özelliği yakında geliyor.</string>
+    <string name="search">Ara</string>
+    <string name="settings">Ayarlar</string>
+    <string name="back">Geri</string>
+    <string name="now_playing">Şimdi çalıyor</string>
+    <string name="queue">Sıra</string>
+    <string name="play">Çal</string>
+    <string name="shuffle">Karışık çal</string>
+    <string name="play_next">Sıradaki olarak çal</string>
+    <string name="add_to_queue">Sıraya ekle</string>
+    <string name="not_supported_yet">%1$s: henüz desteklenmiyor</string>
+    <string name="format_unknown">Bilinmeyen biçim</string>
+    <string name="skipped_unplayable">“%1$s” çalınamadı, atlandı</string>
+    <string name="unknown_artist">Bilinmeyen sanatçı</string>
+    <string name="unknown_album">Bilinmeyen albüm</string>
+    <string name="root_folder">Ana klasör</string>
+    <string name="subtitle_pair">%1$s · %2$s</string>
+    <plurals name="track_count">
+        <item quantity="one">%1$d parça</item>
+        <item quantity="other">%1$d parça</item>
+    </plurals>
+    <plurals name="album_count">
+        <item quantity="one">%1$d albüm</item>
+        <item quantity="other">%1$d albüm</item>
+    </plurals>
 </resources>

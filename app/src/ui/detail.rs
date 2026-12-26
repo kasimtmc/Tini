@@ -1,0 +1,133 @@
+//! An album's, an artist's or a folder's page: its name (an album's cover), "Play" and "Shuffle", and its tracks.
+
+use crate::Res;
+use crate::library::{library, status, views};
+use crate::player::player;
+use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
+use crate::ui::shell::{BackBar, Screen, drain_notices};
+use kompoz::prelude::*;
+use std::rc::Rc;
+
+/// Plays `ids` in order from the first, or shuffled from one picked at random.
+pub fn play_all(ids: &[i64], shuffle: bool) {
+    if ids.is_empty() {
+        return;
+    }
+    let p = player();
+    if p.shuffle() != shuffle {
+        p.set_shuffle(shuffle);
+    }
+    let start = if shuffle {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        now as usize % ids.len()
+    } else {
+        0
+    };
+    p.play_list(ids.to_vec(), start);
+    drain_notices();
+}
+
+/// What a page shows.
+struct Page {
+    title: String,
+    subtitle: String,
+    ids: Rc<Vec<i64>>,
+    /// An album's: its id and a track's uri (its cover).
+    cover: Option<(i64, String)>,
+}
+
+/// The page of `screen` (an artist, an album or a folder). One gone from the library shows empty.
+#[kompozable]
+pub fn Detail(screen: Screen, wide: bool) {
+    let _ = status().revision;
+    let v = views();
+    let page = match &screen {
+        Screen::Album(id) => v.albums.iter().find(|a| a.id == *id).map(|a| Page {
+            title: match &a.title {
+                Some(t) => t.clone(),
+                None => string_resource(Res::string::unknown_album()),
+            },
+            subtitle: {
+                let artist = match &a.artist {
+                    Some(n) => n.clone(),
+                    None => string_resource(Res::string::unknown_artist()),
+                };
+                string_resource_formatted(Res::string::subtitle_pair(), &[&artist, &track_count(a.track_ids.len())])
+            },
+            ids: Rc::new(a.track_ids.clone()),
+            cover: a.track_ids.first().and_then(|t| library().get(*t).map(|t| (a.id, t.uri.clone()))),
+        }),
+        Screen::Artist(name) => v.artists.iter().find(|a| a.name == *name).map(|a| Page {
+            title: match &a.name {
+                Some(n) => n.clone(),
+                None => string_resource(Res::string::unknown_artist()),
+            },
+            subtitle: artist_counts(a),
+            ids: Rc::new(a.track_ids.clone()),
+            cover: None,
+        }),
+        Screen::Folder(path) => v.folders.iter().find(|f| f.path == *path).map(|f| Page {
+            title: folder_name(&f.path),
+            subtitle: string_resource_formatted(Res::string::subtitle_pair(), &[&f.path, &track_count(f.track_ids.len())]),
+            ids: Rc::new(f.track_ids.clone()),
+            cover: None,
+        }),
+        _ => None,
+    };
+    let numbers = matches!(screen, Screen::Album(_));
+    let state = remember_lazy_list_state();
+    Column(modifier = Modifier.fill_max_size(), content = move || {
+        BackBar(String::new());
+        let Some(page) = page.as_ref() else { return };
+        let ids = page.ids.clone();
+        let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());
+        let header: Rc<dyn Fn()> = Rc::new(move || {
+            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), wide)
+        });
+        Tracks(state.clone(), ids, numbers, 16.dp(), header);
+    });
+}
+
+/// The page's top: the cover (an album's), the name, what it holds, and its buttons.
+#[kompozable]
+fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, wide: bool) {
+    Column(
+        modifier = Modifier.fill_max_width().padding_sides(start = 24.dp(), end = 24.dp(), bottom = 12.dp()),
+        horizontal_alignment = Alignment::CenterHorizontally,
+        content = move || {
+            if let Some((album_id, uri)) = cover.clone() {
+                let side = if wide { 260.dp() } else { 220.dp() };
+                Cover(album_id, uri, BIG_COVER_PX, Modifier.size(side), 16.dp());
+                Spacer(modifier = Modifier.height(16.dp()));
+            }
+            Text(
+                title.clone(),
+                style = MaterialTheme::typography().headline_medium,
+                text_align = TextAlign::Center,
+                max_lines = 2,
+                overflow = TextOverflow::Ellipsis,
+            );
+            Text(
+                subtitle.clone(),
+                style = MaterialTheme::typography().body_large,
+                color = MaterialTheme::color_scheme().on_surface_variant,
+                text_align = TextAlign::Center,
+                modifier = Modifier.padding_sides(top = 4.dp(), bottom = 16.dp()),
+            );
+            let (a, b) = (ids.clone(), ids.clone());
+            Row(horizontal_arrangement = Arrangement::spaced_by(12.dp()), content = move || {
+                let (a, b) = (a.clone(), b.clone());
+                Button(on_click = move || play_all(&a, false), content = || {
+                    VectorIcon(Icons::Filled::PlayArrow(), None, modifier = Modifier.size(20.dp()));
+                    Spacer(modifier = Modifier.width(8.dp()));
+                    Text(string_resource(Res::string::play()));
+                });
+                FilledTonalButton(on_click = move || play_all(&b, true), content = || {
+                    VectorIcon(Icons::Filled::Shuffle(), None, modifier = Modifier.size(20.dp()));
+                    Spacer(modifier = Modifier.width(8.dp()));
+                    Text(string_resource(Res::string::shuffle()));
+                });
+            });
+        },
+    );
+}

@@ -1,0 +1,407 @@
+//! The screens and how they lead to one another: the tabs (artists, albums, tracks, folders, devices) in a pill
+//! floating over the bottom, or a rail at the side of a wide window (600 dp and more); an artist's, an album's or a
+//! folder's page over them; back goes back. Search, settings, Now playing and the queue are pushed the same way.
+//!
+//! The stack and the tab are the app's (states outside the composition): a page pushed stays while the activity is
+//! made again, and anything can [`push`] or [`pop`]. Short messages (a format not supported yet, a track skipped)
+//! show as a snackbar ([`notify`]).
+
+use crate::Res;
+use crate::player::{Notice, player};
+use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
+use kompoz::prelude::*;
+use kompoz::ui::draw::{BlurType, BlurredEdgeTreatment, DrawScope};
+use std::sync::OnceLock;
+
+/// The home screen's tabs, in the bar's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Artists,
+    Albums,
+    Tracks,
+    Folders,
+    /// Another device's music (Konrul): not in this version, shown disabled.
+    Devices,
+}
+
+pub const TABS: [Tab; 5] = [Tab::Artists, Tab::Albums, Tab::Tracks, Tab::Folders, Tab::Devices];
+
+impl Tab {
+    pub fn icon(self, selected: bool) -> ImageVector {
+        match (self, selected) {
+            (Tab::Artists, true) => Icons::Filled::Person(),
+            (Tab::Artists, false) => Icons::Outlined::Person(),
+            (Tab::Albums, true) => Icons::Filled::Album(),
+            (Tab::Albums, false) => Icons::Outlined::Album(),
+            (Tab::Tracks, true) => Icons::Filled::MusicNote(),
+            (Tab::Tracks, false) => Icons::Outlined::MusicNote(),
+            (Tab::Folders, true) => Icons::Filled::Folder(),
+            (Tab::Folders, false) => Icons::Outlined::Folder(),
+            (Tab::Devices, true) => Icons::Filled::Devices(),
+            (Tab::Devices, false) => Icons::Outlined::Devices(),
+        }
+    }
+
+    /// Whether it can be picked (Devices can't yet: a tap says it is coming).
+    pub fn enabled(self) -> bool {
+        self != Tab::Devices
+    }
+}
+
+#[kompozable]
+pub fn tab_name(tab: Tab) -> String {
+    string_resource(match tab {
+        Tab::Artists => Res::string::tab_artists(),
+        Tab::Albums => Res::string::tab_albums(),
+        Tab::Tracks => Res::string::tab_tracks(),
+        Tab::Folders => Res::string::tab_folders(),
+        Tab::Devices => Res::string::tab_devices(),
+    })
+}
+
+/// What shows: the tabs, or a page over them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Tabs,
+    /// An artist's tracks (`None`: the unknown artist's).
+    Artist(Option<String>),
+    Album(i64),
+    Folder(String),
+    Search,
+    Settings,
+    NowPlaying,
+    Queue,
+}
+
+fn stack() -> &'static MutableState<Vec<Screen>> {
+    static STATE: OnceLock<MutableState<Vec<Screen>>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(Vec::new()))
+}
+
+fn tab_state() -> &'static MutableState<Tab> {
+    static STATE: OnceLock<MutableState<Tab>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(Tab::Artists))
+}
+
+/// Shows `s` over what shows now.
+pub fn push(s: Screen) {
+    let st = stack();
+    let mut v = st.peek();
+    if s == Screen::Tabs {
+        v.clear();
+    } else if v.last() != Some(&s) {
+        v.push(s);
+    }
+    st.set(v);
+}
+
+/// Goes back one screen; false if the tabs showed already.
+pub fn pop() -> bool {
+    let st = stack();
+    let mut v = st.peek();
+    let popped = v.pop().is_some();
+    if popped {
+        st.set(v);
+    }
+    popped
+}
+
+/// What shows now (a state).
+pub fn top() -> Screen {
+    stack().get().last().cloned().unwrap_or(Screen::Tabs)
+}
+
+/// The home screen's tab (a state).
+pub fn tab() -> Tab {
+    tab_state().get()
+}
+
+/// Picks a tab (Devices: only says it is coming).
+pub fn set_tab(t: Tab) {
+    if t.enabled() {
+        tab_state().set(t);
+    } else {
+        notify(Message::DevicesComing);
+    }
+}
+
+// ---- messages ----
+
+/// A short message for the user (its text is the strings', made where it shows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// A format Tını can't play yet: its label (`None`: a format it doesn't know).
+    NotSupported(Option<&'static str>),
+    /// A track that failed was skipped.
+    Skipped(String),
+    DevicesComing,
+}
+
+/// The message to show, numbered (the same message twice shows twice).
+fn message_state() -> &'static MutableState<Option<(u64, Message)>> {
+    static STATE: OnceLock<MutableState<Option<(u64, Message)>>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(None))
+}
+
+/// Shows `m` as a snackbar (in place of one showing).
+pub fn notify(m: Message) {
+    let st = message_state();
+    let n = st.peek().map_or(0, |(n, _)| n.wrapping_add(1));
+    st.set(Some((n, m)));
+}
+
+/// What the player has to tell, as messages (after something was asked of it, and as it moves on).
+pub fn drain_notices() {
+    while let Some(n) = player().take_notice() {
+        notify(match n {
+            Notice::SkippedUnplayable { title } => Message::Skipped(title),
+            Notice::NotSupportedYet { format } => {
+                // (a format the player doesn't know is the strings' "unknown format", not its own word for it)
+                let known = format != tini_library::Format::Other.label();
+                Message::NotSupported(known.then_some(format))
+            }
+        });
+    }
+}
+
+/// The text of `m`, in the user's language.
+#[kompozable]
+fn message_text(m: Message) -> String {
+    match m {
+        Message::NotSupported(label) => crate::ui::lists::not_supported_text(label),
+        Message::Skipped(title) => string_resource_formatted(Res::string::skipped_unplayable(), &[&title]),
+        Message::DevicesComing => string_resource(Res::string::devices_coming()),
+    }
+}
+
+/// The player's messages as it moves on (a failed track skipped), shown. Its own scope: the player's changes
+/// recompose only it.
+#[kompozable]
+fn NoticeDrain() {
+    let revision = player().revision();
+    LaunchedEffect(revision, async move { drain_notices() });
+}
+
+/// The snackbar showing the messages, one at a time.
+#[kompozable]
+fn Messages(modifier: Modifier) {
+    let host = remember(SnackbarHostState::new);
+    let shown = message_state().get().map(|(n, m)| (n, message_text(m)));
+    let h = host.clone();
+    LaunchedEffect(shown.clone(), async move {
+        if let Some((_, text)) = shown
+            && !text.is_empty()
+        {
+            named_args!(h.show_snackbar(text)).await;
+        }
+    });
+    SnackbarHost(host, modifier = modifier);
+}
+
+// ---- the shell ----
+
+/// The window's width in dp (the rail from 600).
+#[kompozable]
+pub fn window_width_dp() -> f32 {
+    let density = LocalDensity.current();
+    let px = LocalWindowInfo.current().container_size().width as f32;
+    px / density.density
+}
+
+/// The width (dp) from which the tabs are a rail (Material's medium window).
+pub const WIDE_FROM_DP: f32 = 600.0;
+
+/// The screens over the library.
+#[kompozable]
+pub fn Shell() {
+    let top = top();
+    BackHandler(enabled = top != Screen::Tabs, on_back = || {
+        pop();
+    });
+    NoticeDrain();
+    let wide = window_width_dp() >= WIDE_FROM_DP;
+    // (the lists' places, kept while a page is over them)
+    let places = Places {
+        artists: remember_lazy_list_state(),
+        albums: remember_lazy_grid_state(),
+        tracks: remember_lazy_list_state(),
+        folders: remember_lazy_list_state(),
+    };
+    let colors = MaterialTheme::color_scheme();
+    Box(modifier = Modifier.fill_max_size().draw_behind(glow(&colors)), content = move || {
+        match top.clone() {
+            Screen::Tabs => Home(wide, places.clone()),
+            s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => crate::ui::detail::Detail(s, wide),
+            Screen::Search => Placeholder(Res::string::search()),
+            Screen::Settings => Placeholder(Res::string::settings()),
+            Screen::NowPlaying => Placeholder(Res::string::now_playing()),
+            Screen::Queue => Placeholder(Res::string::queue()),
+        }
+        // (over the pill on a phone)
+        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() };
+        Messages(
+            Modifier.align(Alignment::BottomCenter)
+                .window_insets_padding(WindowInsets::navigation_bars())
+                .padding_sides(bottom = bottom),
+        );
+    });
+}
+
+/// Where each list of the home screen is scrolled to.
+#[derive(Clone)]
+pub struct Places {
+    pub artists: LazyListState,
+    pub albums: LazyGridState,
+    pub tracks: LazyListState,
+    pub folders: LazyListState,
+}
+
+/// The home screen: the tab's list, search and settings at the top, the tabs in a pill (a rail when wide).
+#[kompozable]
+fn Home(wide: bool, places: Places) {
+    let now = tab();
+    Row(modifier = Modifier.fill_max_size(), content = move || {
+        if wide {
+            crate::ui::rail::Rail(now);
+        }
+        let places = places.clone();
+        Box(modifier = Modifier.weight(1.0).fill_max_height(), content = move || {
+            let bottom = if wide { 16.dp() } else { 112.dp() };
+            // (each tab's list its own)
+            let places = places.clone();
+            key(&format!("{now:?}"), move || match now {
+                Tab::Artists => ArtistList(places.artists.clone(), bottom),
+                Tab::Albums => AlbumGrid(places.albums.clone(), wide, bottom),
+                Tab::Tracks => TrackList(places.tracks.clone(), bottom),
+                Tab::Folders => FolderList(places.folders.clone(), bottom),
+                Tab::Devices => {}
+            });
+            TopActions(Modifier.align(Alignment::TopEnd));
+            if !wide {
+                Box(
+                    modifier = Modifier.align(Alignment::BottomCenter)
+                        .window_insets_padding(WindowInsets::navigation_bars())
+                        .padding_sides(bottom = 16.dp()),
+                    content = move || TabPill(now),
+                );
+            }
+        });
+    });
+}
+
+/// Search and settings, over the top of the list.
+#[kompozable]
+fn TopActions(modifier: Modifier) {
+    Row(modifier = modifier.window_insets_padding(WindowInsets::status_bars()).padding(8.dp()), content = || {
+        IconButton(
+            on_click = || push(Screen::Search),
+            content = || VectorIcon(Icons::Outlined::Search(), Some(string_resource(Res::string::search()))),
+        );
+        IconButton(
+            on_click = || push(Screen::Settings),
+            content = || VectorIcon(Icons::Outlined::Settings(), Some(string_resource(Res::string::settings()))),
+        );
+    });
+}
+
+/// The tabs as icons in a pill of frosted glass (Sergi's): what is behind it is blurred, its icons are sharp.
+#[kompozable]
+fn TabPill(now: Tab) {
+    let colors = MaterialTheme::color_scheme();
+    let shape = RoundedCornerShape(50.dp());
+    Row(
+        modifier = Modifier
+            .test_tag("tab_pill")
+            .blur(24.dp(), edge_treatment = BlurredEdgeTreatment(shape.clone()), blur_type = BlurType::Morph)
+            .clip(shape)
+            .background(colors.surface_container_highest.copy(alpha = 0.55))
+            .padding_hv(16.dp(), 6.dp()),
+        horizontal_arrangement = Arrangement::spaced_by(8.dp()),
+        vertical_alignment = Alignment::CenterVertically,
+        content = move || {
+            for each in TABS {
+                let on = now == each;
+                let alpha = if on {
+                    1.0
+                } else if each.enabled() {
+                    0.6
+                } else {
+                    0.3
+                };
+                IconButton(
+                    on_click = move || set_tab(each),
+                    content = move || {
+                        VectorIcon(
+                            each.icon(on),
+                            Some(tab_name(each)),
+                            tint = colors.on_surface.copy(alpha = alpha),
+                            modifier = Modifier.size(26.dp()),
+                        )
+                    },
+                );
+            }
+        },
+    );
+}
+
+/// A screen of a later version: its title and back.
+#[kompozable]
+fn Placeholder(title: StringResource) {
+    Column(modifier = Modifier.fill_max_size(), content = move || {
+        BackBar(string_resource(title.clone()));
+    });
+}
+
+/// A page's top bar: back, and the title.
+#[kompozable]
+pub fn BackBar(title: String) {
+    TopAppBar(
+        colors = TopAppBarDefaults.top_app_bar_colors(
+            container_color = Color::Transparent,
+            scrolled_container_color = Color::Transparent
+        ),
+        title = move || Text(title.clone(), max_lines = 1, overflow = TextOverflow::Ellipsis),
+        navigation_icon = || {
+            IconButton(
+                on_click = || {
+                    pop();
+                },
+                content = || {
+                    VectorIcon(Icons::AutoMirrored::Filled::ArrowBack(), Some(string_resource(Res::string::back())))
+                },
+            );
+        },
+    );
+}
+
+/// The ground (Sergi's): the theme's background with soft glows of its colours spread over it, so the glass of the
+/// pill has something to show through.
+fn glow(colors: &ColorScheme) -> impl Fn(&mut DrawScope<'_>) + 'static {
+    let base = colors.background;
+    // (where each glow sits, as fractions of the screen, how far it reaches, its colour and strength)
+    let lights = [
+        (0.70, 0.12, 0.55, colors.primary, 0.45),
+        (0.05, 0.05, 0.45, colors.tertiary, 0.40),
+        (0.20, 0.60, 0.55, colors.secondary, 0.30),
+        (0.95, 0.90, 0.50, colors.tertiary_container, 0.35),
+    ];
+    move |s: &mut DrawScope<'_>| {
+        s.draw_rect(base);
+        let size = s.size();
+        let reach = size.width.max(size.height);
+        for (x, y, r, color, strength) in lights {
+            let center = Offset::new(size.width * x, size.height * y);
+            let brush = Brush::radial_gradient_stops(
+                &[
+                    (0.0, named_args!(color.copy(alpha = strength))),
+                    (0.45, named_args!(color.copy(alpha = strength * 0.45))),
+                    (1.0, named_args!(color.copy(alpha = 0.0))),
+                ],
+                center,
+                reach * r,
+                TileMode::Clamp,
+            );
+            named_args!(s.draw_rect(brush, size = size));
+        }
+    }
+}

@@ -79,6 +79,8 @@ pub struct Player {
     backend: Box<dyn Backend>,
     /// The folders a test gave; none: the platform's, asked each time (Android's aren't there before `nativeInit`).
     dirs: Option<(PathBuf, PathBuf)>,
+    /// The platform's cache folder, asked once it is ready (not a call to the platform each time).
+    platform_cache: OnceCell<PathBuf>,
     inner: RefCell<Inner>,
     /// Bumped on every change: the UI reads it to follow the queue.
     revision: MutableState<u64>,
@@ -120,7 +122,7 @@ impl Player {
 
     pub fn with_backend(backend: Box<dyn Backend>, data_dir: PathBuf, cache_dir: PathBuf) -> Player {
         let dirs = Some((data_dir, cache_dir));
-        Player { backend, dirs, inner: RefCell::new(Inner::default()), revision: mutable_state_of(0) }
+        Player { backend, dirs, platform_cache: OnceCell::new(), inner: RefCell::new(Inner::default()), revision: mutable_state_of(0) }
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -128,7 +130,18 @@ impl Player {
     }
 
     fn cache_dir(&self) -> PathBuf {
-        self.dirs.as_ref().map_or_else(|| bridge().cache_dir(), |d| d.1.clone())
+        if let Some(d) = &self.dirs {
+            return d.1.clone();
+        }
+        if let Some(d) = self.platform_cache.get() {
+            return d.clone();
+        }
+        let b = bridge();
+        let dir = b.cache_dir();
+        if b.is_ready() {
+            let _ = self.platform_cache.set(dir.clone());
+        }
+        dir
     }
 
     fn bump(&self) {
@@ -407,6 +420,11 @@ impl Player {
         self.inner.borrow().queue.current()
     }
 
+    /// One more on every change of the queue or of what plays (a state: what reads it follows the player).
+    pub fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     /// Whether there is a queue at all (the player's UI shows then).
     pub fn has_queue(&self) -> bool {
         self.revision.get();
@@ -440,10 +458,9 @@ impl Player {
     /// The tracks known to fail (AAC files that are really ALAC): greyed out, never queued.
     pub fn known_unplayable(&self) -> HashSet<i64> {
         let mut i = self.inner.borrow_mut();
-        let path = self.cache_dir().join("unplayable.txt");
         i.unplayable
             .get_or_insert_with(|| {
-                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let text = std::fs::read_to_string(self.cache_dir().join("unplayable.txt")).unwrap_or_default();
                 text.lines().filter_map(|l| l.trim().parse().ok()).collect()
             })
             .clone()

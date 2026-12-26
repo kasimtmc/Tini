@@ -1,0 +1,272 @@
+//! The shell and the library's lists: tabs, an album's page, greyed rows, back, the rail of a wide window. A fake
+//! bridge gives a library of 12 tracks (3 albums, one ALAC file); a fake backend records what the player opens. Its
+//! own process: the tests run one after the other on one UI thread (KompozR's), where the installed player lives.
+
+use kompoz::named_args;
+use kompoz::resources::{
+    DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
+    get_string_in, run_blocking,
+};
+use kompoz::test::{KompozTestRule, has_content_description, has_role, has_text, on_the_ui_thread};
+use kompoz::ui::semantics::Role;
+use kompoz::prelude::IntSize;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use tini::Res;
+use tini::platform::{Bridge, Permission, install_bridge};
+use tini::player::{Backend, BackendState, Player, install_player};
+use tini_library::{Library, Track};
+
+struct FakeBridge {
+    dir: PathBuf,
+}
+
+impl Bridge for FakeBridge {
+    fn query_audio(&self) -> Vec<Track> {
+        tracks()
+    }
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+    fn data_dir(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+}
+
+fn dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("tini-shell-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        install_bridge(Box::leak(Box::new(FakeBridge { dir: dir.clone() })));
+        dir
+    })
+}
+
+fn uri(id: i64) -> String {
+    format!("content://media/external/audio/media/{id}")
+}
+
+/// Three albums of four tracks; album 101's track numbers run backwards (its first track is id 4); id 12 is ALAC.
+fn tracks() -> Vec<Track> {
+    let albums = [(101, "First Light", "Ayla", "Folder One"), (102, "Second Wind", "Ayla", "Folder One"), (103, "Third Coast", "Berk", "Folder Two")];
+    let mut out = Vec::new();
+    for (a, (album_id, album, artist, folder)) in albums.into_iter().enumerate() {
+        for n in 0..4 {
+            let id = (a * 4 + n + 1) as i64;
+            let alac = id == 12;
+            let name = if alac { format!("{id}.m4a") } else { format!("{id}.flac") };
+            out.push(Track {
+                id,
+                uri: uri(id),
+                path: format!("/storage/emulated/0/Music/{folder}/{name}"),
+                mime: if alac { "audio/alac".into() } else { "audio/flac".into() },
+                title: if alac { "Aaa Lossless".into() } else { format!("Song {id}") },
+                artist: Some(artist.into()),
+                album: Some(album.into()),
+                album_id,
+                track: if album_id == 101 { 4 - n as u32 } else { n as u32 + 1 },
+                duration_ms: 180_000,
+                name,
+                ..Track::default()
+            });
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct FakeState {
+    opens: Vec<String>,
+    state: BackendState,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>);
+
+impl Backend for Fake {
+    fn open(&self, uri: &str) {
+        let mut s = self.0.borrow_mut();
+        s.opens.push(uri.to_string());
+        s.state = BackendState::Playing;
+    }
+    fn play(&self) {}
+    fn pause(&self) {
+        self.0.borrow_mut().state = BackendState::Paused;
+    }
+    fn seek(&self, _: u64) {}
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+    fn position_ms(&self) -> u64 {
+        0
+    }
+    fn duration_ms(&self) -> u64 {
+        180_000
+    }
+}
+
+/// A fresh player on a fake backend, knowing the library, installed on this thread; the shell back at its tabs.
+fn setup() -> Fake {
+    let root = dir().join(format!("player-{}", COUNT.with(|c| c.replace(c.get() + 1))));
+    let fake = Fake::default();
+    let p = Player::with_backend(Box::new(fake.clone()), root.join("data"), root.join("cache"));
+    p.library_reloaded(Arc::new(Library::new(tracks())));
+    install_player(p);
+    while tini::ui::shell::pop() {}
+    tini::ui::shell::set_tab(tini::ui::shell::Tab::Artists);
+    fake
+}
+
+thread_local! {
+    static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The string as the test host shows it (in English, whatever the machine's language).
+fn text(r: StringResource) -> String {
+    let english = ResourceEnvironment::new(
+        LanguageQualifier::new("en"),
+        RegionQualifier::new(""),
+        ThemeQualifier::select_by_value(false),
+        DensityQualifier::Mdpi,
+    );
+    run_blocking(get_string_in(&english, &r)).unwrap()
+}
+
+/// Waits (the clock advancing: the library is read on a worker) until `t` shows.
+fn wait_for_text(rule: &KompozTestRule, t: &str) {
+    let t2 = t.to_string();
+    named_args!(rule.wait_until(
+        condition_description = Some(t),
+        timeout_millis = 5_000,
+        condition = || !rule.on_all_nodes_with_text(&t2).is_empty()
+    ));
+}
+
+/// Clicks a tab: the pill's icon (its description), or the rail's item (its label, a tab to accessibility).
+fn open_tab(rule: &KompozTestRule, name: StringResource) {
+    let name = text(name);
+    let matcher = has_content_description(&name, false, false).or(has_text(&name, false, false).and(has_role(Role::Tab)));
+    named_args!(rule.on_node(matcher)).perform_click();
+}
+
+#[test]
+fn tabs_switch_lists() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_text("Berk").assert_exists();
+
+        open_tab(&rule, Res::string::tab_albums());
+        wait_for_text(&rule, "First Light");
+        // (the artists' rows gone: the one "Berk" is an album's cell)
+        rule.on_node_with_text("Berk").assert_text_contains("Third Coast");
+
+        open_tab(&rule, Res::string::tab_tracks());
+        wait_for_text(&rule, "Aaa Lossless");
+        rule.on_node_with_text("First Light").assert_does_not_exist();
+
+        open_tab(&rule, Res::string::tab_folders());
+        wait_for_text(&rule, "Folder One");
+        rule.on_node_with_text("Folder Two").assert_exists();
+        rule.on_node_with_text("Aaa Lossless").assert_does_not_exist();
+    });
+}
+
+#[test]
+fn album_opens_detail_and_play_starts_first_track() {
+    on_the_ui_thread(|| {
+        let fake = setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        open_tab(&rule, Res::string::tab_albums());
+        wait_for_text(&rule, "First Light");
+        rule.on_node_with_text("First Light").perform_click();
+        let play = text(Res::string::play());
+        wait_for_text(&rule, &play);
+        assert_eq!(tini::ui::shell::top(), tini::ui::shell::Screen::Album(101));
+        // (the album's tracks, in track-number order: id 4 first)
+        rule.on_node_with_text("Song 4").assert_exists();
+        rule.on_node_with_text(&play).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(fake.0.borrow().opens, vec![uri(4)]);
+    });
+}
+
+#[test]
+fn unsupported_row_is_greyed_and_does_not_play() {
+    on_the_ui_thread(|| {
+        let fake = setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        open_tab(&rule, Res::string::tab_tracks());
+        wait_for_text(&rule, "Aaa Lossless");
+        // The row says why (its label), and is greyed.
+        let label = text(Res::string::not_supported_yet()).replace("%1$s", "ALAC");
+        rule.on_all_nodes_with_text(&label).assert_count_equals(1);
+        rule.on_node_with_tag("unsupported").assert_exists();
+        rule.on_node_with_text("Aaa Lossless").perform_click();
+        // A snackbar says it too; nothing plays.
+        named_args!(rule.wait_until(
+            condition_description = Some("the snackbar"),
+            timeout_millis = 5_000,
+            condition = || rule.on_all_nodes_with_text(&label).len() == 2
+        ));
+        assert!(fake.0.borrow().opens.is_empty());
+        // A playable row plays.
+        rule.on_node_with_text("Song 1").perform_click();
+        rule.wait_for_idle();
+        assert_eq!(fake.0.borrow().opens, vec![uri(1)]);
+    });
+}
+
+#[test]
+fn back_pops_detail() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_text("Ayla").perform_click();
+        let shuffle = text(Res::string::shuffle());
+        wait_for_text(&rule, &shuffle);
+        assert_eq!(tini::ui::shell::top(), tini::ui::shell::Screen::Artist(Some("Ayla".into())));
+        rule.on_node_with_content_description(&text(Res::string::back())).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(tini::ui::shell::top(), tini::ui::shell::Screen::Tabs);
+        rule.on_node_with_text(&shuffle).assert_does_not_exist();
+        rule.on_node_with_text("Berk").assert_exists();
+        // With nothing pushed, there is nothing to pop.
+        assert!(!tini::ui::shell::pop());
+    });
+}
+
+#[test]
+fn wide_window_shows_rail() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_tag("tab_pill").assert_exists();
+        rule.on_node_with_tag("rail").assert_does_not_exist();
+        drop(rule);
+
+        let wide = KompozTestRule::with_viewport(tini::App, IntSize::new(1_000, 800));
+        wait_for_text(&wide, "Ayla");
+        wide.on_node_with_tag("rail").assert_exists();
+        wide.on_node_with_tag("tab_pill").assert_does_not_exist();
+        // The rail's tabs work as the pill's.
+        open_tab(&wide, Res::string::tab_albums());
+        wait_for_text(&wide, "First Light");
+    });
+}

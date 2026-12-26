@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
-use tini_library::Library;
+use tini_library::{Album, Artist, Folder, Library};
 
 /// How long a change waits for the next of a burst (a copy of an album announces each file).
 const DEBOUNCE_MS: u64 = 500;
@@ -41,6 +41,29 @@ static LIBRARY: LazyLock<RwLock<Arc<Library>>> = LazyLock::new(|| RwLock::new(Ar
 /// The current library, shared (not copied).
 pub fn library() -> Arc<Library> {
     LIBRARY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The library's lists, sorted once per read (on the worker that read it, not on the UI thread).
+#[derive(Debug, Default)]
+pub struct Views {
+    pub artists: Vec<Artist>,
+    pub albums: Vec<Album>,
+    /// Every track, by title.
+    pub tracks: Vec<i64>,
+    pub folders: Vec<Folder>,
+}
+
+impl Views {
+    pub fn new(lib: &Library) -> Views {
+        Views { artists: lib.artists(), albums: lib.albums(), tracks: lib.tracks_sorted(), folders: lib.folders() }
+    }
+}
+
+static VIEWS: LazyLock<RwLock<Arc<Views>>> = LazyLock::new(|| RwLock::new(Arc::new(Views::default())));
+
+/// The current library's lists, shared (they change with [`Status::revision`]).
+pub fn views() -> Arc<Views> {
+    VIEWS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn status_state() -> &'static MutableState<Status> {
@@ -94,7 +117,8 @@ pub fn LibraryLoader() {
                 return (permission, None);
             }
             let lib = Library::new(b.query_audio());
-            (permission, Some(Arc::new(lib)))
+            let views = Views::new(&lib);
+            (permission, Some((Arc::new(lib), Arc::new(views))))
         })
         .await;
         read(permission, lib);
@@ -110,14 +134,15 @@ pub fn save_queue() {
 }
 
 /// A read's result, on the UI thread.
-fn read(permission: Permission, lib: Option<Arc<Library>>) {
+fn read(permission: Permission, read: Option<(Arc<Library>, Arc<Views>)>) {
     let before = status_state().peek();
-    let Some(lib) = lib else {
+    let Some((lib, views)) = read else {
         // (without the permission nothing is read: what was is kept, the explainer shows)
         status_state().set(Status { checked: true, permission, ..before });
         return;
     };
     *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = lib.clone();
+    *VIEWS.write().unwrap_or_else(|e| e.into_inner()) = views;
     let p = crate::player::player();
     p.library_reloaded(lib.clone());
     if !RESTORED.with(|r| r.replace(true)) {
@@ -134,8 +159,10 @@ fn read(permission: Permission, lib: Option<Arc<Library>>) {
 
 // ---- covers ----
 
-/// The covers asked for and not on disk: being made, or known to have none.
+/// The covers known on disk, and those asked for and not there: being made, or known to have none. A row looks a
+/// cover up here (a hash lookup), never on disk or through the platform once it was asked.
 struct Covers {
+    found: Mutex<HashSet<(i64, u32)>>,
     asked: Mutex<HashSet<(i64, u32)>>,
     jobs: Mutex<Sender<(i64, String, u32)>>,
 }
@@ -155,8 +182,10 @@ fn covers() -> &'static Covers {
                     let part = path.with_extension("part");
                     let made = bridge().cover(album_id, &uri, size, &part) && std::fs::rename(&part, &path).is_ok();
                     if made {
-                        // (asked again it is found on disk; the UI looks again)
-                        covers().asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&(album_id, size));
+                        // (found from now on; the UI looks again)
+                        let c = covers();
+                        c.found.lock().unwrap_or_else(|e| e.into_inner()).insert((album_id, size));
+                        c.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&(album_id, size));
                         let r = cover_revision();
                         r.set(r.peek().wrapping_add(1));
                     } else {
@@ -165,7 +194,7 @@ fn covers() -> &'static Covers {
                 }
             })
             .expect("tini: the covers' worker");
-        Covers { asked: Mutex::new(HashSet::new()), jobs: Mutex::new(jobs) }
+        Covers { found: Mutex::new(HashSet::new()), asked: Mutex::new(HashSet::new()), jobs: Mutex::new(jobs) }
     })
 }
 
@@ -175,21 +204,44 @@ fn cover_revision() -> &'static MutableState<u64> {
     STATE.get_or_init(|| mutable_state_of(0))
 }
 
+/// `cache_dir()/covers`, asked of the platform once it is ready (before, each time: its answer is a placeholder).
+fn covers_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(d) = DIR.get() {
+        return d.clone();
+    }
+    let b = bridge();
+    let dir = b.cache_dir().join("covers");
+    if b.is_ready() {
+        let _ = DIR.set(dir.clone());
+    }
+    dir
+}
+
 fn cover_file(album_id: i64, size: u32) -> PathBuf {
-    bridge().cache_dir().join("covers").join(format!("{album_id}-{size}.jpg"))
+    covers_dir().join(format!("{album_id}-{size}.jpg"))
 }
 
 /// The album's cover, `size` pixels at most, from the disk cache (`cache_dir()/covers/<album_id>-<size>.jpg`). Not
 /// there yet: none now, and a worker asks the platform for it (once: an album without a cover isn't asked again
-/// while the app runs); read in a composition, that composition runs again when it lands.
+/// while the app runs); read in a composition, that composition runs again when it lands. The disk is looked at
+/// once per cover; after that it is a lookup in memory.
 pub fn cover_path(album_id: i64, track_uri: &str, size: u32) -> Option<PathBuf> {
     let _ = cover_revision().get();
+    let key = (album_id, size);
+    let c = covers();
+    if c.found.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+        return Some(cover_file(album_id, size));
+    }
+    if c.asked.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+        return None;
+    }
     let path = cover_file(album_id, size);
     if path.is_file() {
+        c.found.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
         return Some(path);
     }
-    let c = covers();
-    if c.asked.lock().unwrap_or_else(|e| e.into_inner()).insert((album_id, size)) {
+    if c.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
         let _ = c.jobs.lock().unwrap_or_else(|e| e.into_inner()).send((album_id, track_uri.to_string(), size));
     }
     None
