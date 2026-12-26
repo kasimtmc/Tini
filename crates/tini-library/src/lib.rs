@@ -2,12 +2,14 @@
 
 mod format;
 mod library;
+mod queue;
 mod rows;
 mod text;
 mod track;
 
 pub use format::{Format, format_of};
-pub use rows::{ROW_FIELDS, tracks_from_rows};
-pub use track::Track;
 pub use library::{Album, Artist, Folder, Library, SearchResult};
+pub use queue::{Queue, Repeat};
+pub use rows::{ROW_FIELDS, tracks_from_rows};
 pub use text::{fold, sort_key};
+pub use track::Track;
