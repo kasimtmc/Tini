@@ -24,11 +24,13 @@ pub enum Tab {
     Albums,
     Tracks,
     Folders,
+    /// The saved playlists (M3U files).
+    Playlists,
     /// The devices Konrul has paired.
     Devices,
 }
 
-pub const TABS: [Tab; 5] = [Tab::Artists, Tab::Albums, Tab::Tracks, Tab::Folders, Tab::Devices];
+pub const TABS: [Tab; 6] = [Tab::Artists, Tab::Albums, Tab::Tracks, Tab::Folders, Tab::Playlists, Tab::Devices];
 
 impl Tab {
     pub fn icon(self, selected: bool) -> ImageVector {
@@ -41,6 +43,8 @@ impl Tab {
             (Tab::Tracks, false) => Icons::Outlined::MusicNote(),
             (Tab::Folders, true) => Icons::Filled::Folder(),
             (Tab::Folders, false) => Icons::Outlined::Folder(),
+            (Tab::Playlists, true) => Icons::AutoMirrored::Filled::QueueMusic(),
+            (Tab::Playlists, false) => Icons::AutoMirrored::Outlined::QueueMusic(),
             (Tab::Devices, true) => Icons::Filled::Devices(),
             (Tab::Devices, false) => Icons::Outlined::Devices(),
         }
@@ -55,6 +59,7 @@ pub fn tab_name(tab: Tab) -> String {
         Tab::Albums => Res::string::tab_albums(),
         Tab::Tracks => Res::string::tab_tracks(),
         Tab::Folders => Res::string::tab_folders(),
+        Tab::Playlists => Res::string::tab_playlists(),
         Tab::Devices => Res::string::tab_devices(),
     })
 }
@@ -67,6 +72,8 @@ pub enum Screen {
     Artist(Option<String>),
     Album(i64),
     Folder(String),
+    /// A saved playlist's page (by the list's id).
+    Playlist(String),
     /// A paired device's page (by its Konrul id).
     Device(String),
     /// An artist of a device's music (the device's id; `None`: the unknown artist).
@@ -263,6 +270,7 @@ pub fn Shell() {
         albums: remember_lazy_grid_state(),
         tracks: remember_lazy_list_state(),
         folders: remember_lazy_list_state(),
+        playlists: remember_lazy_list_state(),
     };
     // (whether the mini player shows: changes with the queue's being empty, not on each of the player's changes)
     let queued = remember(|| derived_state_of(|| player().has_queue()));
@@ -274,6 +282,10 @@ pub fn Shell() {
             s @ (Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_)) => {
                 key(&format!("{s:?}"), move || crate::ui::detail::Detail(s.clone(), local_catalog(), wide))
             }
+            s @ Screen::Playlist(_) => key(&format!("{s:?}"), move || {
+                let Screen::Playlist(id) = s.clone() else { return };
+                crate::ui::playlist::PlaylistPage(id)
+            }),
             Screen::Device(id) => crate::ui::device::DevicePage(id, wide),
             s @ (Screen::DeviceArtist(..) | Screen::DeviceAlbum(..)) => {
                 key(&format!("{s:?}"), move || crate::ui::device::DeviceDetail(s.clone(), wide))
@@ -324,7 +336,13 @@ const TOP_BAR_DP: f32 = 64.0;
 fn is_page(s: &Screen) -> bool {
     matches!(
         s,
-        Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_) | Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..)
+        Screen::Artist(_)
+            | Screen::Album(_)
+            | Screen::Folder(_)
+            | Screen::Playlist(_)
+            | Screen::Device(_)
+            | Screen::DeviceArtist(..)
+            | Screen::DeviceAlbum(..)
     )
 }
 
@@ -342,6 +360,7 @@ pub struct Places {
     pub albums: LazyGridState,
     pub tracks: LazyListState,
     pub folders: LazyListState,
+    pub playlists: LazyListState,
 }
 
 /// The home screen: the tab's list, search and settings at the top, the tabs in a pill (a rail when wide), the mini
@@ -364,6 +383,7 @@ fn Home(wide: bool, places: Places, queued: bool) {
                 Tab::Albums => AlbumGrid(local_catalog(), places.albums.clone(), wide, bottom),
                 Tab::Tracks => TrackList(local_catalog(), places.tracks.clone(), bottom),
                 Tab::Folders => FolderList(places.folders.clone(), bottom),
+                Tab::Playlists => crate::ui::playlist::PlaylistList(places.playlists.clone(), bottom),
                 Tab::Devices => crate::ui::devices::DevicesTab(bottom),
             });
             TopActions(Modifier.align(Alignment::TopEnd));

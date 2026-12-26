@@ -9,6 +9,7 @@
     <string name="tab_albums">Albümler</string>
     <string name="tab_tracks">Parçalar</string>
     <string name="tab_folders">Klasörler</string>
+    <string name="tab_playlists">Listeler</string>
     <string name="tab_devices">Cihazlar</string>
     <string name="konrul_missing">Tını diğer cihazlarına Konrul ile ulaşır. Burada görmek için Konrul'u yükle.</string>
     <string name="konrul_no_devices">Eşleşmiş cihaz yok. Önce Konrul'da bir cihaz eşleştir.</string>
@@ -90,5 +91,8 @@
     <string name="playlist_read_only">Tını bu listeyi değiştiremiyor</string>
     <string name="playlist_changed">Liste değişti, yeniden deneyin</string>
     <string name="playlist_failed">Liste kaydedilemedi</string>
+    <string name="no_playlists">Henüz liste yok</string>
+    <string name="playlist_missing">Bulunamadı</string>
+    <string name="remove_from_playlist">Listeden çıkar</string>
     <string name="playlist_added">%1$s listesine eklendi</string>
 </resources>

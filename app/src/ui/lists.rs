@@ -123,7 +123,7 @@ fn CatalogHeader(device: bool, title: String, subtitle: String, inset: Dp) {
 
 /// A row's two lines and what leads it.
 #[kompozable]
-fn RowBody(title: String, subtitle: String, leading: impl Fn() + 'static) {
+pub fn RowBody(title: String, subtitle: String, leading: impl Fn() + 'static) {
     Row(
         modifier = Modifier.fill_max_width().padding_hv(16.dp(), 8.dp()),
         vertical_alignment = Alignment::CenterVertically,
@@ -147,7 +147,7 @@ fn RowBody(title: String, subtitle: String, leading: impl Fn() + 'static) {
 
 /// An icon in a 48 dp circle (artists, folders).
 #[kompozable]
-fn RoundIcon(icon: ImageVector) {
+pub fn RoundIcon(icon: ImageVector) {
     let colors = MaterialTheme::color_scheme();
     Box(
         modifier = Modifier.size(48.dp()).clip(CircleShape).background(colors.secondary_container),

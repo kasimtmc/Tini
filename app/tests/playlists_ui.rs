@@ -1,0 +1,283 @@
+//! The Playlists tab and a playlist's page: a fake bridge keeps the playlist files in memory, a fake backend records
+//! what the player opens. Its own process: the tests run one after the other on one UI thread (KompozR's).
+
+use kompoz::named_args;
+use kompoz::prelude::Offset;
+use kompoz::ui::input::PointerType;
+use kompoz::resources::{
+    DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
+    get_string_in, run_blocking,
+};
+use kompoz::test::{KompozTestRule, has_content_description, on_the_ui_thread};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
+use tini::Res;
+use tini::platform::{Bridge, Permission, PlaylistFile, Written, install_bridge};
+use tini::player::{Backend, BackendState, Player, install_player, player};
+use tini::playlists;
+use tini::ui::shell::{Screen, Tab, pop, push, set_tab};
+use tini_library::{Library, Track};
+
+#[derive(Default)]
+struct Files {
+    files: Vec<(PlaylistFile, Vec<u8>)>,
+}
+
+fn files() -> &'static Mutex<Files> {
+    static F: OnceLock<Mutex<Files>> = OnceLock::new();
+    F.get_or_init(|| Mutex::new(Files::default()))
+}
+
+struct FakeBridge;
+
+impl Bridge for FakeBridge {
+    fn query_audio(&self) -> Vec<Track> {
+        tracks()
+    }
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("tini-pl-ui-{}", std::process::id())).join("cache")
+    }
+    fn data_dir(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("tini-pl-ui-{}", std::process::id())).join("data")
+    }
+    fn playlists(&self) -> Vec<PlaylistFile> {
+        files().lock().unwrap().files.iter().map(|(f, _)| f.clone()).collect()
+    }
+    fn read_playlist(&self, id: &str) -> Option<Vec<u8>> {
+        files().lock().unwrap().files.iter().find(|(f, _)| f.id == id).map(|(_, b)| b.clone())
+    }
+    fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
+        let mut f = files().lock().unwrap();
+        match id {
+            Some(id) => {
+                let slot = f.files.iter_mut().find(|(p, _)| p.id == id).unwrap();
+                slot.1 = text.as_bytes().to_vec();
+                Written::Done(id.into())
+            }
+            None => {
+                let id = format!("content://files/{name}");
+                f.files.push((PlaylistFile { id: id.clone(), name: name.into(), own: true }, text.as_bytes().to_vec()));
+                Written::Done(id)
+            }
+        }
+    }
+    fn rename_playlist(&self, id: &str, _: &str) -> Written {
+        Written::Done(id.into())
+    }
+    fn trash_playlist(&self, id: &str) -> Written {
+        Written::Done(id.into())
+    }
+    fn ask_consent(&self, _: &str, _: bool) {}
+}
+
+fn tracks() -> Vec<Track> {
+    [(1, "Music/A/1.flac", "One"), (2, "Music/B/2.flac", "Two"), (3, "Music/B/3.flac", "Three")]
+        .into_iter()
+        .map(|(id, path, title)| Track {
+            id,
+            uri: format!("content://media/external/audio/media/{id}"),
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            mime: "audio/flac".into(),
+            title: title.into(),
+            artist: Some("Sia".into()),
+            duration_ms: 61_500,
+            ..Track::default()
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct FakeState {
+    opens: Vec<String>,
+    state: BackendState,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>);
+
+impl Backend for Fake {
+    fn open(&self, uri: &str) {
+        let mut s = self.0.borrow_mut();
+        s.opens.push(uri.to_string());
+        s.state = BackendState::Playing;
+    }
+    fn play(&self) {}
+    fn pause(&self) {
+        self.0.borrow_mut().state = BackendState::Paused;
+    }
+    fn seek(&self, _: u64) {}
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+    fn position_ms(&self) -> u64 {
+        0
+    }
+    fn duration_ms(&self) -> u64 {
+        180_000
+    }
+}
+
+thread_local! {
+    static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A fresh player on a fake backend and these files (`name`, own, bytes); the shell at its tabs.
+fn setup(lists: Vec<(&str, bool, &[u8])>) -> Fake {
+    install_bridge(Box::leak(Box::new(FakeBridge)));
+    *files().lock().unwrap() = Files {
+        files: lists
+            .into_iter()
+            .map(|(name, own, bytes)| {
+                (PlaylistFile { id: format!("content://files/{name}"), name: name.into(), own }, bytes.to_vec())
+            })
+            .collect(),
+    };
+    let root = std::env::temp_dir()
+        .join(format!("tini-pl-ui-player-{}-{}", std::process::id(), COUNT.with(|c| c.replace(c.get() + 1))));
+    let fake = Fake::default();
+    let p = Player::with_backend(Box::new(fake.clone()), root.join("data"), root.join("cache"));
+    p.library_reloaded(Arc::new(Library::new(tracks())));
+    install_player(p);
+    tini::library::install_library(Library::new(tracks()));
+    playlists::reload();
+    while pop() {}
+    set_tab(Tab::Artists);
+    fake
+}
+
+fn text(r: StringResource) -> String {
+    let english = ResourceEnvironment::new(
+        LanguageQualifier::new("en"),
+        RegionQualifier::new(""),
+        ThemeQualifier::select_by_value(false),
+        DensityQualifier::Mdpi,
+    );
+    run_blocking(get_string_in(&english, &r)).unwrap()
+}
+
+fn wait_for(rule: &KompozTestRule, what: &str, cond: impl Fn() -> bool) {
+    named_args!(rule.wait_until(condition_description = Some(what), timeout_millis = 5_000, condition = cond));
+}
+
+fn wait_for_text(rule: &KompozTestRule, t: &str) {
+    wait_for(rule, t, || !rule.on_all_nodes_with_text(t).is_empty());
+}
+
+fn id(name: &str) -> String {
+    format!("content://files/{name}")
+}
+
+fn file_text(name: &str) -> String {
+    let f = files().lock().unwrap();
+    String::from_utf8(f.files.iter().find(|(p, _)| p.name == name).unwrap().1.clone()).unwrap()
+}
+
+const LIST: &[u8] = b"#EXTM3U\n#EXTINF:1,One\n../A/1.flac\n#EXTINF:1,Gone song\n../Gone/x.mp3\n#EXTINF:1,Two\n../B/2.flac\n";
+
+#[test]
+fn playlists_tab_lists_files() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST), ("Ev.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        named_args!(rule.on_node(has_content_description(&text(Res::string::tab_playlists()), false, false)))
+            .perform_click();
+        wait_for_text(&rule, "Yol");
+        rule.on_node_with_text("Ev").assert_exists();
+        rule.on_node_with_text("3 tracks").assert_exists();
+        rule.on_node_with_text("1 track").assert_exists();
+        rule.on_node_with_text("Yol").perform_click();
+        wait_for_text(&rule, &text(Res::string::play()));
+        assert_eq!(tini::ui::shell::top(), Screen::Playlist(id("Yol.m3u8")));
+    });
+}
+
+#[test]
+fn page_plays_resolved_tracks_only() {
+    on_the_ui_thread(|| {
+        let fake = setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        rule.on_node_with_text(&text(Res::string::playlist_missing())).assert_exists();
+        rule.on_node_with_text(&text(Res::string::play())).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(player().queue_ids(), vec![1, 2]);
+        assert_eq!(fake.0.borrow().opens.len(), 1);
+    });
+}
+
+#[test]
+fn swipe_removes_from_the_file() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, "Gone song");
+        rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| s.swipe_left());
+        wait_for(&rule, "the line gone", || !file_text("Yol.m3u8").contains("Gone"));
+        assert_eq!(file_text("Yol.m3u8"), "#EXTM3U\n#EXTINF:1,One\n../A/1.flac\n#EXTINF:1,Two\n../B/2.flac\n");
+    });
+}
+
+#[test]
+fn read_only_list_has_no_handles() {
+    on_the_ui_thread(|| {
+        setup(vec![("Latin.m3u", false, b"#EXTM3U\n#EXTINF:1,Caf\xe9\n../A/1.flac\n")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Latin.m3u")));
+        wait_for_text(&rule, &text(Res::string::playlist_read_only()));
+        assert!(named_args!(rule.on_all_nodes_with_tag("drag_handle", use_unmerged_tree = true)).is_empty());
+    });
+}
+
+#[test]
+fn editable_list_has_handles_and_a_drag_moves() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n../B/2.flac\n../B/3.flac\n")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        wait_for(&rule, "handles", || named_args!(rule.on_all_nodes_with_tag("drag_handle", use_unmerged_tree = true)).len() == 3);
+        let row = rule.on_node_with_tag("playlist_row_1").get_bounds_in_root().height();
+        let at = named_args!(rule.on_all_nodes_with_tag("drag_handle", use_unmerged_tree = true)).get(0).get_bounds_in_root();
+        let (x, y) = ((at.left + at.right) / 2.0, (at.top + at.bottom) / 2.0);
+        let host = rule.host();
+        host.pointer_down(Offset::new(x, y), -1, 0, PointerType::Touch);
+        for step in 1..=30 {
+            rule.advance_frame();
+            host.pointer_move(Offset::new(x, y + row * 2.4 * step as f32 / 30.0), -1, 0);
+        }
+        rule.advance_frame();
+        rule.advance_frame();
+        host.pointer_up(Offset::new(x, y + row * 2.4), -1, 0);
+        rule.wait_for_idle();
+        assert_eq!(file_text("Yol.m3u8"), "#EXTM3U\n../B/2.flac\n../B/3.flac\n../A/1.flac\n");
+    });
+}
+
+#[test]
+fn tab_pill_has_six_tabs() {
+    on_the_ui_thread(|| {
+        setup(vec![]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        assert_eq!(tini::ui::shell::TABS.len(), 6);
+        assert_eq!(rule.on_node_with_tag("tab_pill").on_children().len(), 6);
+    });
+}

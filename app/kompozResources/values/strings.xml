@@ -9,6 +9,7 @@
     <string name="tab_albums">Albums</string>
     <string name="tab_tracks">Tracks</string>
     <string name="tab_folders">Folders</string>
+    <string name="tab_playlists">Playlists</string>
     <string name="tab_devices">Devices</string>
     <string name="konrul_missing">Tını uses Konrul to reach your other devices. Install Konrul to see them here.</string>
     <string name="konrul_no_devices">No paired devices. Pair a device in Konrul first.</string>
@@ -90,5 +91,8 @@
     <string name="playlist_read_only">Tını can&apos;t change this playlist</string>
     <string name="playlist_changed">The playlist changed; try again</string>
     <string name="playlist_failed">Couldn&apos;t save the playlist</string>
+    <string name="no_playlists">No playlists yet</string>
+    <string name="playlist_missing">Not found</string>
+    <string name="remove_from_playlist">Remove from playlist</string>
     <string name="playlist_added">Added to %1$s</string>
 </resources>

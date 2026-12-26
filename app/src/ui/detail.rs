@@ -107,7 +107,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
 /// The page's top: the cover (an album's), the name, what it holds, and its buttons (playing its tracks, `device`'s
 /// for another device's).
 #[kompozable]
-fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, device: Option<String>, wide: bool) {
+pub fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, device: Option<String>, wide: bool) {
     Column(
         modifier = Modifier.fill_max_width().padding_sides(start = 24.dp(), end = 24.dp(), bottom = 12.dp()),
         horizontal_alignment = Alignment::CenterHorizontally,

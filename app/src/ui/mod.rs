@@ -7,6 +7,7 @@ pub mod lists;
 pub mod mini_player;
 pub mod now_playing;
 pub mod permission;
+pub mod playlist;
 pub mod queue;
 pub mod rail;
 pub mod root;
