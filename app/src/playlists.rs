@@ -401,23 +401,27 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     }
 }
 
+/// A picture moved from `from` to `to`; one whose names differ only in case goes through a name of its own (the
+/// phone's storage calls `yol.jpg` taken by `Yol.jpg`), and is put back if the second step fails.
+fn move_image(from: &str, to: &str) -> bool {
+    if !case_only(from, to) {
+        return matches!(rename_image(from, to), Written::Done(_));
+    }
+    let tmp = format!("{}.tini.jpg", to.strip_suffix(".jpg").unwrap_or(to).to_lowercase());
+    matches!(rename_image(from, &tmp), Written::Done(_))
+        && (matches!(rename_image(&tmp, to), Written::Done(_)) || {
+            rename_image(&tmp, from);
+            false
+        })
+}
+
 /// After a list's rename: Tını's own picture `own` takes the list's new name and the list's line follows it (a
 /// best effort: a picture that can't be moved stays where it is, its line unchanged).
 fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     let Some(old) = own else { return };
     let b = bridge();
     let new = format!("{COVER_DIR}/{}.jpg", list_name(file_name));
-    let moved = if case_only(&old, &new) {
-        // (through a name of its own, as the list's: the phone's storage calls `yol.jpg` taken by `Yol.jpg`)
-        let tmp = format!("{COVER_DIR}/{}.tini.jpg", list_name(file_name));
-        matches!(rename_image(&old, &tmp), Written::Done(_))
-            && (matches!(rename_image(&tmp, &new), Written::Done(_)) || {
-                rename_image(&tmp, &old);
-                false
-            })
-    } else {
-        new != old && matches!(rename_image(&old, &new), Written::Done(_))
-    };
+    let moved = new != old && move_image(&old, &new);
     if !moved {
         return;
     }
@@ -430,8 +434,8 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
         matches!(b.write_playlist(Some(new_id), file_name, &out), Written::Done(_)).then_some(())
     })();
     if linked.is_none() {
-        // (the line still names the old picture: it goes back)
-        rename_image(&new, &old);
+        // (the line still names the old picture: it goes back, the way it came)
+        move_image(&new, &old);
     }
 }
 

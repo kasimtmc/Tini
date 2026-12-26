@@ -32,6 +32,10 @@ struct Files {
     /// Names kept as the phone's storage keeps them: renames rename, and a name differing only in case from one
     /// there is taken (a list's rename then answers done and changes nothing, a picture's fails).
     case_insensitive: bool,
+    /// Writes of a list's lines fail.
+    fail_writes: bool,
+    /// Picture names a rename can't take.
+    fail_picture_names: Vec<String>,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -71,6 +75,9 @@ impl Bridge for FakeBridge {
     }
     fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
         let mut f = files().lock().unwrap();
+        if f.fail_writes {
+            return Written::Failed;
+        }
         if let Some(id) = id {
             if f.locked.iter().any(|l| l == id) {
                 return Written::NeedsConsent;
@@ -126,6 +133,9 @@ impl Bridge for FakeBridge {
     fn rename_image(&self, from: &str, to: &str) -> Written {
         let mut f = files().lock().unwrap();
         f.renamed_pictures.push((from.into(), to.into()));
+        if f.fail_picture_names.iter().any(|n| n == to) {
+            return Written::Failed;
+        }
         if f.case_insensitive && f.pictures.iter().any(|(p, _)| p != to && p.to_lowercase() == to.to_lowercase()) {
             return Written::Failed;
         }
@@ -712,5 +722,39 @@ fn a_rename_of_case_only_takes_the_list_and_its_picture() {
         drop(f);
         assert_eq!(text_of("yol.m3u8"), "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/yol.jpg\n../A/1.flac\n");
         assert_eq!(playlists::get(&id("Yol.m3u8")).unwrap().name, "yol");
+    });
+}
+
+#[test]
+fn a_case_only_rename_whose_line_write_fails_puts_the_picture_back_through_a_name_of_its_own() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes())]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        {
+            let mut f = files().lock().unwrap();
+            f.case_insensitive = true;
+            f.fail_writes = true;
+        }
+        let _ = playlists::rename(&id("Yol.m3u8"), "yol");
+        let f = files().lock().unwrap();
+        assert_eq!(f.pictures, vec![("Pictures/Tını/Listeler/Yol.jpg".to_string(), b"pic".to_vec())]);
+        drop(f);
+        assert!(text_of("yol.m3u8").contains("Listeler/Yol.jpg"));
+    });
+}
+
+#[test]
+fn a_case_only_rename_whose_second_step_fails_puts_the_picture_back() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n".as_bytes())]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        {
+            let mut f = files().lock().unwrap();
+            f.case_insensitive = true;
+            f.fail_picture_names = vec!["Pictures/Tını/Listeler/yol.jpg".to_string()];
+        }
+        let _ = playlists::rename(&id("Yol.m3u8"), "yol");
+        let f = files().lock().unwrap();
+        assert_eq!(f.pictures, vec![("Pictures/Tını/Listeler/Yol.jpg".to_string(), b"pic".to_vec())]);
     });
 }
