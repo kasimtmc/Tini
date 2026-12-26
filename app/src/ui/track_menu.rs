@@ -5,7 +5,9 @@ use crate::Res;
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::shell::drain_notices;
+use crate::ui::glass::{menu_shape, overlay_glass};
 use kompoz::prelude::*;
+use std::sync::Arc;
 
 /// Makes track `id` of `device` (another device's, if any) known to the player.
 fn know(device: &Option<String>, id: i64) {
@@ -18,7 +20,9 @@ fn know(device: &Option<String>, id: i64) {
 #[kompozable]
 pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
     let close = open.clone();
-    DropdownMenu(expanded = open.get(), on_dismiss_request = move || close.set(false), content = move || {
+    DropdownMenu(
+            container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
+            expanded = open.get(), on_dismiss_request = move || close.set(false), content = move || {
         let (a, b) = (open.clone(), open.clone());
         let (d1, d2, d3) = (device.clone(), device.clone(), device.clone());
         let c = open.clone();

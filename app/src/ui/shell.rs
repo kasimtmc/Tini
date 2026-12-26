@@ -9,10 +9,11 @@
 use crate::Res;
 use crate::library::local_catalog;
 use crate::player::{Notice, player};
+use crate::ui::glass::glass;
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
 use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
 use kompoz::prelude::*;
-use kompoz::ui::draw::{BlurType, BlurredEdgeTreatment, DrawScope};
+use kompoz::ui::draw::DrawScope;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -430,9 +431,7 @@ fn TabPill(now: Tab) {
     Row(
         modifier = Modifier
             .test_tag("tab_pill")
-            .blur(24.dp(), edge_treatment = BlurredEdgeTreatment(shape.clone()), blur_type = BlurType::Morph)
-            .clip(shape)
-            .background(colors.surface_container_highest.copy(alpha = 0.55))
+            .then(glass(Modifier, shape, 0.55))
             .padding_hv(16.dp(), 6.dp()),
         horizontal_arrangement = Arrangement::spaced_by(8.dp()),
         vertical_alignment = Alignment::CenterVertically,

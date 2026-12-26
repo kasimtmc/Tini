@@ -3,11 +3,11 @@
 
 use crate::Res;
 use crate::player::player;
+use crate::ui::glass::glass;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::seek_bar::ProgressLine;
 use crate::ui::shell::{Screen, drain_notices, push};
 use kompoz::prelude::*;
-use kompoz::ui::draw::{BlurType, BlurredEdgeTreatment};
 
 /// Its height, for what it must leave room for.
 pub const MINI_PLAYER_HEIGHT_DP: f32 = 66.0;
@@ -37,14 +37,11 @@ pub fn MiniPlayer(modifier: Modifier) {
     let p = player();
     let Some(t) = p.current() else { return };
     let playing = p.is_playing();
-    let colors = MaterialTheme::color_scheme();
     let shape = RoundedCornerShape(20.dp());
     Column(
         modifier = modifier
             .test_tag("mini_player")
-            .blur(24.dp(), edge_treatment = BlurredEdgeTreatment(shape.clone()), blur_type = BlurType::Morph)
-            .clip(shape)
-            .background(colors.surface_container_highest.copy(alpha = 0.72))
+            .then(glass(Modifier, shape, 0.72))
             .clickable(on_click = || push(Screen::NowPlaying)),
         content = move || {
             let t = t.clone();

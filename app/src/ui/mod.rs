@@ -4,6 +4,7 @@ pub mod add_to_playlist;
 pub mod detail;
 pub mod device;
 pub mod devices;
+pub mod glass;
 pub mod lists;
 pub mod mini_player;
 pub mod now_playing;

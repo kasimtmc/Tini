@@ -696,3 +696,37 @@ fn menu_remove_cover() {
         wait_for(&rule, "the line gone", || !file_text("Yol.m3u8").contains("#EXTIMG"));
     });
 }
+
+/// Whether a blur of what is behind (frosted glass) was drawn within the bounds of the node tagged "glass".
+fn glass_drawn(rule: &KompozTestRule) -> bool {
+    let glass = rule.on_node_with_tag(tini::ui::glass::GLASS_TAG).get_bounds_in_root();
+    let canvas = rule.draw();
+    canvas.backdrops.iter().any(|b| {
+        b.bounds.left >= glass.left - 1.0 && b.bounds.top >= glass.top - 1.0 && b.bounds.right <= glass.right + 1.0 && b.bounds.bottom <= glass.bottom + 1.0 && b.bounds.width() > 0.0
+    })
+}
+
+#[test]
+fn a_menu_is_drawn_as_frosted_glass() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        open_page_menu(&rule);
+        wait_for_text(&rule, &text(Res::string::rename()));
+        assert!(glass_drawn(&rule));
+    });
+}
+
+#[test]
+fn a_dialog_is_drawn_as_frosted_glass() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, LIST)]);
+        let rule = KompozTestRule::new(tini::App);
+        open_page_menu(&rule);
+        wait_for_text(&rule, &text(Res::string::rename()));
+        rule.on_node_with_text(&text(Res::string::rename())).perform_click();
+        wait_for(&rule, "the name field", || !rule.on_all_nodes_with_tag("playlist_name").is_empty());
+        assert_eq!(rule.on_all_nodes_with_tag(tini::ui::glass::GLASS_TAG).len(), 1, "only the dialog's glass is up");
+        assert!(glass_drawn(&rule));
+    });
+}

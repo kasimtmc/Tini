@@ -9,7 +9,9 @@ use crate::ui::detail::DetailHeaderArt;
 use crate::ui::lists::{BIG_COVER_PX, Cover, ListHeader, ROW_COVER_PX, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::shell::{BackBar, Screen, WIDE_FROM_DP, page_bottom, pop, push, window_width_dp};
+use crate::ui::glass::{dialog_shape, menu_shape, overlay_glass};
 use kompoz::prelude::*;
+use std::sync::Arc;
 use std::rc::Rc;
 
 /// The tab: a row per list, its name and how many lines it holds; a tap opens its page.
@@ -142,7 +144,9 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
         IconButton(modifier = Modifier.test_tag("playlist_menu"), on_click = move || opener.set(true), content = || {
             VectorIcon(Icons::Filled::MoreVert(), Some(string_resource(Res::string::more_options())));
         });
-        DropdownMenu(expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
+        DropdownMenu(
+            container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
+            expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
             let (a, b, ra, da) = (to_rename.clone(), to_delete.clone(), rename_dialog.clone(), delete_dialog.clone());
             let (pick_shut, remove_shut, id, id2) = (to_rename.clone(), to_rename.clone(), list.id.clone(), list.id.clone());
             DropdownMenuItem(
@@ -191,6 +195,7 @@ fn RenameDialog(list: Rc<Playlist>, asking: MutableState<Asking>) {
     let field = remember_text_field_state(initial_text = list.name.clone());
     let (typed, tapped, shut, cancel) = (field.clone(), field.clone(), asking.clone(), asking.clone());
     AlertDialog(
+        container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, dialog_shape()), shape = Arc::new(dialog_shape()),
         on_dismiss_request = move || shut.set(Asking::Nothing),
         confirm_button = move || {
             let (typed, asking, list) = (typed.clone(), asking.clone(), list.clone());
@@ -234,6 +239,7 @@ fn DeleteDialog(list: Rc<Playlist>, asking: MutableState<Asking>) {
     let (shut, cancel) = (asking.clone(), asking.clone());
     let question = string_resource(Res::string::delete_playlist_question()).replace("%1$s", &list.name);
     AlertDialog(
+        container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, dialog_shape()), shape = Arc::new(dialog_shape()),
         on_dismiss_request = move || shut.set(Asking::Nothing),
         confirm_button = move || {
             let (asking, list) = (asking.clone(), list.clone());

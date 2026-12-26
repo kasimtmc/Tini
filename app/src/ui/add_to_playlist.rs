@@ -4,7 +4,9 @@
 use crate::Res;
 use crate::playlists::{self, Refusal};
 use crate::ui::shell::{Message, notify};
+use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
+use std::sync::Arc;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -82,6 +84,7 @@ fn ChooseDialog(ids: Vec<i64>) {
         playlists::all().iter().filter(|p| p.editable).map(|p| (p.id.clone(), p.name.clone())).collect();
     let new_ids = ids.clone();
     AlertDialog(
+        container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, dialog_shape()), shape = Arc::new(dialog_shape()),
         on_dismiss_request = close,
         confirm_button = || TextButton(on_click = close, content = || Text(string_resource(Res::string::cancel()))),
         title = Some(Rc::new(|| Text(string_resource(Res::string::add_to_playlist()))) as Rc<dyn Fn()>),
@@ -126,6 +129,7 @@ fn NewListDialog(ids: Vec<i64>) {
     let field = remember_text_field_state(initial_text = String::new());
     let (typed, tapped) = (field.clone(), field.clone());
     AlertDialog(
+        container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, dialog_shape()), shape = Arc::new(dialog_shape()),
         on_dismiss_request = close,
         confirm_button = move || {
             let (typed, ids) = (typed.clone(), ids.clone());

@@ -10,7 +10,9 @@ use crate::platform::bridge;
 use crate::player::player;
 use crate::transfers::{self, Kind};
 use crate::ui::shell::{Message, notify};
+use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use tini_konrul::{Device, SendTarget, send_target};
 
@@ -83,6 +85,7 @@ pub fn SendPicker() {
         _ => Vec::new(),
     };
     AlertDialog(
+        container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, dialog_shape()), shape = Arc::new(dialog_shape()),
         on_dismiss_request = || pending().set(None),
         confirm_button = || TextButton(on_click = || pending().set(None), content = || Text(string_resource(Res::string::cancel()))),
         title = Some(std::rc::Rc::new(|| Text(string_resource(Res::string::send_to()))) as std::rc::Rc<dyn Fn()>),
