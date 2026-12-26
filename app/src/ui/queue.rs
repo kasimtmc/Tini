@@ -29,8 +29,17 @@ pub fn QueueScreen() {
             async {}
         },
     );
+    // (the queue's local tracks, saved as a new list: another device's aren't on this phone)
+    let local = ids.clone();
+    let save_button: Rc<dyn Fn()> = Rc::new(move || {
+        let local = local.clone();
+        IconButton(on_click = move || crate::ui::add_to_playlist::open_new(local.to_vec()), enabled = !local.is_empty(), content = || {
+            VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), Some(string_resource(Res::string::save_queue_as_playlist())));
+        });
+    });
     Column(modifier = Modifier.fill_max_size(), content = move || {
-        BackBar(string_resource(Res::string::queue()));
+        let save = save_button.clone();
+        BackBar(string_resource(Res::string::queue()), actions = Some(save));
         let (ids, keys, reorder) = (ids.clone(), keys.clone(), reorder.clone());
         LazyColumn(
             modifier = Modifier.fill_max_size(),

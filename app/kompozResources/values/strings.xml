@@ -95,4 +95,10 @@
     <string name="playlist_missing">Not found</string>
     <string name="remove_from_playlist">Remove from playlist</string>
     <string name="playlist_added">Added to %1$s</string>
+    <string name="add_to_playlist">Add to playlist</string>
+    <string name="add_to_playlist_menu">Add to playlist…</string>
+    <string name="new_playlist">New playlist</string>
+    <string name="create">Create</string>
+    <string name="add_all_to_playlist">Add all to playlist</string>
+    <string name="save_queue_as_playlist">Save queue as playlist</string>
 </resources>

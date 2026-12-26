@@ -257,6 +257,7 @@ pub fn Shell() {
     NoticeDrain();
     crate::transfers::TransferWatcher();
     crate::ui::send::SendPicker();
+    crate::ui::add_to_playlist::PlaylistPicker();
     // (Konrul's devices kept fresh while they or a device's page show)
     if matches!(top, Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..))
         || (top == Screen::Tabs && tab() == Tab::Devices)

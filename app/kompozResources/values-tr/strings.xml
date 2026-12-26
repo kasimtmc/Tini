@@ -95,4 +95,10 @@
     <string name="playlist_missing">Bulunamadı</string>
     <string name="remove_from_playlist">Listeden çıkar</string>
     <string name="playlist_added">%1$s listesine eklendi</string>
+    <string name="add_to_playlist">Listeye ekle</string>
+    <string name="add_to_playlist_menu">Listeye ekle…</string>
+    <string name="new_playlist">Yeni liste</string>
+    <string name="create">Oluştur</string>
+    <string name="add_all_to_playlist">Tümünü listeye ekle</string>
+    <string name="save_queue_as_playlist">Sırayı liste olarak kaydet</string>
 </resources>

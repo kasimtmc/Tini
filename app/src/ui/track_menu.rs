@@ -42,6 +42,18 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
                 drain_notices();
             },
         );
+        // (only a local track: another device's isn't on this phone)
+        if d3.is_none() {
+            let f = open.clone();
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::add_to_playlist_menu())),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::PlaylistAdd(), None)) as std::rc::Rc<dyn Fn()>),
+                on_click = move || {
+                    f.set(false);
+                    crate::ui::add_to_playlist::open_picker(vec![id]);
+                },
+            );
+        }
         // (only a local track: another device's isn't on this phone, and there must be a device to send to)
         if d3.is_none() && crate::ui::send::can_send() {
             let e = open.clone();

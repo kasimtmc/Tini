@@ -92,6 +92,10 @@ fn tracks() -> Vec<Track> {
             title: title.into(),
             artist: Some("Sia".into()),
             duration_ms: 61_500,
+            // (two and three are an album's, in this order)
+            album: (id > 1).then(|| "Alb".to_string()),
+            album_id: if id > 1 { 7 } else { 0 },
+            track: id as u32,
             ..Track::default()
         })
         .collect()
@@ -151,6 +155,7 @@ fn setup(lists: Vec<(&str, bool, &[u8])>) -> Fake {
     install_player(p);
     tini::library::install_library(Library::new(tracks()));
     playlists::reload();
+    tini::ui::add_to_playlist::close();
     while pop() {}
     set_tab(Tab::Artists);
     fake
@@ -312,4 +317,121 @@ fn swiping_a_missing_line_leaves_its_twin_in_place() {
         b"#EXTM3U\n#EXTINF:1,Gone\n../G/x.mp3\n#EXTINF:1,Gone\n../H/y.mp3\n../B/2.flac\n",
         "#EXTM3U\n#EXTINF:1,Gone\n../H/y.mp3\n../B/2.flac\n"
     );
+}
+
+/// Opens the add-to-playlist picker's name field and creates `name` there.
+fn type_name_and_create(rule: &KompozTestRule, name: &str) {
+    wait_for_text(rule, &text(Res::string::new_playlist()));
+    rule.on_node_with_text(&text(Res::string::new_playlist())).perform_click();
+    wait_for(rule, "the name field", || !rule.on_all_nodes_with_tag("playlist_name").is_empty());
+    rule.on_node_with_tag("playlist_name").perform_text_input(name);
+    rule.on_node_with_text(&text(Res::string::create())).perform_click();
+    rule.wait_for_idle();
+}
+
+#[test]
+fn track_menu_adds_to_an_existing_list() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        set_tab(Tab::Tracks);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Two");
+        rule.on_node_with_text("Two").perform_touch_input(|t| named_args!(t.long_click()));
+        wait_for_text(&rule, &text(Res::string::add_to_playlist_menu()));
+        rule.on_node_with_text(&text(Res::string::add_to_playlist_menu())).perform_click();
+        wait_for_text(&rule, "Yol");
+        rule.on_node_with_text("Yol").perform_click();
+        wait_for_text(&rule, "Added to Yol");
+        assert_eq!(file_text("Yol.m3u8"), "#EXTM3U\n../A/1.flac\n#EXTINF:61,Sia - Two\n../B/2.flac\n");
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::new_playlist())).is_empty());
+    });
+}
+
+#[test]
+fn album_page_creates_a_new_list() {
+    on_the_ui_thread(|| {
+        setup(vec![]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Album(7));
+        wait_for_text(&rule, &text(Res::string::play()));
+        rule.on_node_with_content_description(&text(Res::string::add_all_to_playlist())).perform_click();
+        type_name_and_create(&rule, "Albüm");
+        wait_for_text(&rule, "Added to Albüm");
+        let body = file_text("Albüm.m3u8");
+        assert!(body.starts_with("#EXTM3U\n"), "{body}");
+        let (two, three) = (body.find("../B/2.flac").unwrap(), body.find("../B/3.flac").unwrap());
+        assert!(two < three && !body.contains("1.flac"), "{body}");
+    });
+}
+
+#[test]
+fn queue_saved_as_a_list() {
+    on_the_ui_thread(|| {
+        setup(vec![]);
+        player().play_list(vec![2, 1], 0);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Queue);
+        wait_for(&rule, "the save button", || {
+            !rule.on_all_nodes_with_content_description(&text(Res::string::save_queue_as_playlist())).is_empty()
+        });
+        rule.on_node_with_content_description(&text(Res::string::save_queue_as_playlist())).perform_click();
+        // (it opens straight on the name)
+        wait_for(&rule, "the name field", || !rule.on_all_nodes_with_tag("playlist_name").is_empty());
+        rule.on_node_with_tag("playlist_name").perform_text_input("Sıra");
+        rule.on_node_with_text(&text(Res::string::create())).perform_click();
+        wait_for_text(&rule, "Added to Sıra");
+        let body = file_text("Sıra.m3u8");
+        let (two, one) = (body.find("../B/2.flac").unwrap(), body.find("../A/1.flac").unwrap());
+        assert!(two < one, "{body}");
+        assert!(!body.contains("3.flac"), "{body}");
+    });
+}
+
+#[test]
+fn remote_track_menu_has_no_add_to_playlist() {
+    on_the_ui_thread(|| {
+        setup(vec![]);
+        let devices = tini_konrul::devices(&serde_json::json!([{ "id": "p1", "name": "PC", "platform": "linux", "online": true }]));
+        tini::konrul::set_konrul_state(tini::konrul::KonrulState::Ready(devices));
+        let remote = tini_konrul::RemoteTrack {
+            device: "p1".into(),
+            item: serde_json::json!("/m/a.flac"),
+            path: "/m/a.flac".into(),
+            name: "a.flac".into(),
+            size: 1,
+            title: "Rüzgar".into(),
+            artist: "Ayla".into(),
+            album: "Deniz".into(),
+            track: 1,
+            duration_ms: 1000,
+        };
+        tini::remote::set_device_music("p1", tini::remote::DeviceMusic::new("p1", vec![remote], 1, true, None));
+        set_tab(Tab::Devices);
+        push(Screen::Device("p1".into()));
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, &text(Res::string::tab_tracks()));
+        rule.on_node_with_text(&text(Res::string::tab_tracks())).perform_click();
+        wait_for_text(&rule, "Rüzgar");
+        rule.on_node_with_text("Rüzgar").perform_touch_input(|t| named_args!(t.long_click()));
+        wait_for_text(&rule, &text(Res::string::add_to_queue()));
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::add_to_playlist_menu())).is_empty());
+    });
+}
+
+#[test]
+fn existing_name_keeps_the_dialog_open() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Album(7));
+        wait_for_text(&rule, &text(Res::string::play()));
+        rule.on_node_with_content_description(&text(Res::string::add_all_to_playlist())).perform_click();
+        type_name_and_create(&rule, "yol");
+        wait_for_text(&rule, &text(Res::string::playlist_exists()));
+        rule.on_node_with_tag("playlist_name").assert_exists();
+        assert_eq!(files().lock().unwrap().files.len(), 1);
+    });
 }

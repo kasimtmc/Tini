@@ -88,7 +88,10 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         let send: Option<Rc<dyn Fn()>> = match (&device, &page) {
             (None, Some(p)) => {
                 let ids = p.ids.clone();
-                Some(Rc::new(move || crate::ui::send::SendButton(ids.clone())))
+                Some(Rc::new(move || {
+                    crate::ui::add_to_playlist::AddAllButton(ids.clone());
+                    crate::ui::send::SendButton(ids.clone());
+                }))
             }
             _ => None,
         };
