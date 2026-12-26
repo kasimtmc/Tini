@@ -226,11 +226,17 @@ impl Queue {
         for id in &self.order {
             s.push_str(&format!("id {id}\n"));
         }
+        if self.shuffle {
+            for id in &self.original {
+                s.push_str(&format!("orig {id}\n"));
+            }
+        }
         s
     }
 
     /// Parses the saved form. None for another header or a malformed known line.
-    /// The unshuffled order is not saved, so a restored queue treats its order as original.
+    /// While shuffle is on, `orig` lines carry the unshuffled order; if they are
+    /// missing or differ from the ids, the current order is taken as original.
     pub fn from_text(s: &str) -> Option<(Queue, u64)> {
         let mut lines = s.lines();
         if lines.next()?.trim() != "tini-queue 1" {
@@ -239,6 +245,7 @@ impl Queue {
         let mut q = Queue::new();
         let mut current = None;
         let mut position = 0;
+        let mut orig: Vec<i64> = Vec::new();
         for line in lines {
             let (key, val) = line.split_once(' ').unwrap_or((line, ""));
             let val = val.trim();
@@ -267,11 +274,20 @@ impl Queue {
                     }
                 }
                 "id" => q.order.push(val.parse().ok()?),
+                "orig" => orig.push(val.parse().ok()?),
                 _ => {}
             }
         }
         q.current = current.filter(|&c| c < q.order.len());
         q.original = q.order.clone();
+        if q.shuffle && !orig.is_empty() {
+            let (mut a, mut b) = (orig.clone(), q.order.clone());
+            a.sort_unstable();
+            b.sort_unstable();
+            if a == b {
+                q.original = orig;
+            }
+        }
         Some((q, position))
     }
 
@@ -402,6 +418,20 @@ mod tests {
         assert_eq!(e.current(), None);
         let (c, _) = Queue::from_text(&format!("{text}future thing\n")).unwrap();
         assert_eq!(c, a);
+    }
+
+    #[test]
+    fn shuffled_queue_round_trips_and_unshuffles() {
+        let ids: Vec<i64> = (1..=8).collect();
+        let mut a = q(&ids, 3);
+        a.set_shuffle(true, 7);
+        let (mut b, _) = Queue::from_text(&a.to_text(0)).unwrap();
+        assert_eq!(b.items(), a.items());
+        assert_eq!(b.current(), a.current());
+        b.set_shuffle(false, 0);
+        assert_eq!(b.items(), &ids[..]);
+        assert_eq!(b.current(), Some(3));
+        assert!(!q(&ids, 0).to_text(0).contains("orig"));
     }
 
     #[test]
