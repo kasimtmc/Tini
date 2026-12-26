@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tını</string>
+    <string name="permission_explain">Tını telefonundaki müzikleri çalar. Şarkılarını bulabilmesi için müzik dosyalarını okuma izni gerekiyor.</string>
+    <string name="permission_allow">İzin ver</string>
+    <string name="open_settings">Ayarları aç</string>
+    <string name="library_empty">Bu telefonda müzik bulunamadı. Telefona kopyaladığın şarkılar burada görünür.</string>
 </resources>

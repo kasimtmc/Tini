@@ -2,10 +2,36 @@
 //! Its own process: one UI thread (the test's), where the installed player lives.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use tini::platform::{Bridge, Permission, install_bridge};
 use tini::player::{Backend, BackendState, Notice, Player, install_player, player};
 use tini_library::{Library, Track};
+
+/// A platform that never gives the library (no permission): the app's loader leaves the test's library and queue
+/// alone.
+struct NoLibrary;
+
+impl Bridge for NoLibrary {
+    fn query_audio(&self) -> Vec<Track> {
+        Vec::new()
+    }
+    fn permission(&self) -> Permission {
+        Permission::None
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+    fn data_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+}
 
 #[derive(Default)]
 struct FakeState {
@@ -67,6 +93,7 @@ fn flac(id: i64) -> Track {
 
 #[test]
 fn the_ticker_ticks_while_playing() {
+    install_bridge(&NoLibrary);
     let root = std::env::temp_dir().join(format!("tini-ticker-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let fake = Fake::default();

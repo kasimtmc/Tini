@@ -3,7 +3,7 @@
 //! development host only in this version).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 #[cfg(target_os = "android")]
 mod android;
@@ -32,13 +32,30 @@ pub trait Bridge: Send + Sync {
     fn cache_dir(&self) -> PathBuf;
     /// The app's own lasting files (the settings).
     fn data_dir(&self) -> PathBuf;
+    /// Whether the platform is there yet (Android's: not before the activity's `nativeInit`): until then its
+    /// answers are placeholders (no permission, a temporary folder) that must not be kept.
+    fn is_ready(&self) -> bool {
+        true
+    }
 }
 
+/// A test's bridge in place of the platform's ([`install_bridge`]).
+static INSTALLED: RwLock<Option<&'static dyn Bridge>> = RwLock::new(None);
+
 pub fn bridge() -> &'static dyn Bridge {
+    if let Some(b) = *INSTALLED.read().unwrap_or_else(|e| e.into_inner()) {
+        return b;
+    }
     #[cfg(target_os = "android")]
     return android::bridge();
     #[cfg(not(target_os = "android"))]
     return desktop::bridge();
+}
+
+/// Makes `b` the app's bridge (a UI test's fake platform).
+#[doc(hidden)]
+pub fn install_bridge(b: &'static dyn Bridge) {
+    *INSTALLED.write().unwrap_or_else(|e| e.into_inner()) = Some(b);
 }
 
 type OnChange = Box<dyn Fn() + Send + Sync>;

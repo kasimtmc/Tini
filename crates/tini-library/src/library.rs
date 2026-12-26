@@ -1,6 +1,5 @@
 //! The library as lists: artists, albums, tracks, folders, and search.
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use crate::text::{fold, sort_key};
@@ -55,16 +54,6 @@ fn artist_of(t: &Track) -> Option<&String> {
     non_empty(&t.album_artist).or_else(|| non_empty(&t.artist))
 }
 
-/// Alphabetical, with `None` last.
-fn cmp_opt(a: &Option<String>, b: &Option<String>) -> Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => sort_key(a).cmp(&sort_key(b)),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
-}
-
 fn folder_of(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
@@ -105,7 +94,7 @@ impl Library {
                 track_ids: Self::by_title(tracks),
             })
             .collect();
-        out.sort_by(|a, b| cmp_opt(&a.name, &b.name));
+        out.sort_by_cached_key(|a| (a.name.is_none(), a.name.as_deref().map(sort_key)));
         out
     }
 
@@ -125,18 +114,25 @@ impl Library {
         let mut out: Vec<Album> = order
             .into_iter()
             .map(|id| {
-                let tracks = &groups[&id];
+                let tracks = groups.remove(&id).unwrap_or_default();
                 Album {
                     id,
                     title: tracks.iter().find_map(|t| non_empty(&t.album)).cloned(),
                     artist: tracks.iter().find_map(|t| artist_of(t)).cloned(),
                     year: tracks.iter().map(|t| t.year).find(|&y| y > 0).unwrap_or(0),
-                    track_ids: self.album_tracks(id),
+                    track_ids: Self::in_album_order(tracks),
                 }
             })
             .collect();
-        out.sort_by(|a, b| cmp_opt(&a.title, &b.title).then(a.id.cmp(&b.id)));
+        // (unknown last: `None` sorts after every `Some` key)
+        out.sort_by_cached_key(|a| (a.title.is_none(), a.title.as_deref().map(sort_key), a.id));
         out
+    }
+
+    /// Ids of one album's `tracks` by disc, track number, then title.
+    fn in_album_order(mut tracks: Vec<&Track>) -> Vec<i64> {
+        tracks.sort_by_cached_key(|t| (t.disc, t.track, sort_key(&t.title), t.id));
+        tracks.into_iter().map(|t| t.id).collect()
     }
 
     /// By folder path.
@@ -160,9 +156,7 @@ impl Library {
 
     /// One album's tracks by disc, track number, then title.
     pub fn album_tracks(&self, album_id: i64) -> Vec<i64> {
-        let mut tracks: Vec<&Track> = self.tracks.iter().filter(|t| t.album_id == album_id).collect();
-        tracks.sort_by_cached_key(|t| (t.disc, t.track, sort_key(&t.title), t.id));
-        tracks.into_iter().map(|t| t.id).collect()
+        Self::in_album_order(self.tracks.iter().filter(|t| t.album_id == album_id).collect())
     }
 
     /// Case- and accent-insensitive substring search. Tracks match on title, artist or
@@ -313,5 +307,35 @@ mod tests {
         assert_eq!(folders[0].path, "Download");
         assert_eq!(folders[1].path, "Music/Rock");
         assert_eq!(folders[1].track_ids, [1, 2]);
+    }
+
+    #[test]
+    fn twenty_thousand_tracks_group_quickly() {
+        // 2 000 albums of 10 tracks, 500 artists: the size of a big phone library.
+        let tracks: Vec<Track> = (1..=20_000)
+            .map(|id| {
+                let album = id / 10;
+                let mut tr = t(
+                    id,
+                    &format!("Şarkı {id}"),
+                    Some(&format!("Sanatçı {}", album % 500)),
+                    Some(&format!("Albüm {album}")),
+                    album,
+                );
+                (tr.disc, tr.track, tr.path) = (1, (id % 10) as u32, format!("Music/{}/{id}.flac", album % 300));
+                tr
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let lib = Library::new(tracks);
+        let albums = lib.albums();
+        let artists = lib.artists();
+        let took = started.elapsed();
+        assert_eq!(albums.len(), 2_001);
+        assert_eq!(artists.len(), 500);
+        assert_eq!(albums.iter().map(|a| a.track_ids.len()).sum::<usize>(), 20_000);
+        // (well under a second when optimised; a debug build is several times slower)
+        let bound = if cfg!(debug_assertions) { std::time::Duration::from_secs(3) } else { std::time::Duration::from_secs(1) };
+        assert!(took < bound, "grouping 20 000 tracks took {took:?}");
     }
 }

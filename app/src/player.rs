@@ -77,8 +77,8 @@ pub enum Notice {
 /// The queue and the backend playing it. One per app ([`player`]); a test makes its own ([`Player::with_backend`]).
 pub struct Player {
     backend: Box<dyn Backend>,
-    data_dir: PathBuf,
-    cache_dir: PathBuf,
+    /// The folders a test gave; none: the platform's, asked each time (Android's aren't there before `nativeInit`).
+    dirs: Option<(PathBuf, PathBuf)>,
     inner: RefCell<Inner>,
     /// Bumped on every change: the UI reads it to follow the queue.
     revision: MutableState<u64>,
@@ -113,12 +113,22 @@ fn fresh_seed() -> u64 {
 impl Player {
     /// The app's player: KompozR's `AudioPlayer` (made on the first track), the app's folders, an empty library.
     pub fn new() -> Player {
-        let b = bridge();
-        Player::with_backend(Box::new(KompozBackend::new()), b.data_dir(), b.cache_dir())
+        let mut p = Player::with_backend(Box::new(KompozBackend::new()), PathBuf::new(), PathBuf::new());
+        p.dirs = None;
+        p
     }
 
     pub fn with_backend(backend: Box<dyn Backend>, data_dir: PathBuf, cache_dir: PathBuf) -> Player {
-        Player { backend, data_dir, cache_dir, inner: RefCell::new(Inner::default()), revision: mutable_state_of(0) }
+        let dirs = Some((data_dir, cache_dir));
+        Player { backend, dirs, inner: RefCell::new(Inner::default()), revision: mutable_state_of(0) }
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.dirs.as_ref().map_or_else(|| bridge().data_dir(), |d| d.0.clone())
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.dirs.as_ref().map_or_else(|| bridge().cache_dir(), |d| d.1.clone())
     }
 
     fn bump(&self) {
@@ -430,7 +440,7 @@ impl Player {
     /// The tracks known to fail (AAC files that are really ALAC): greyed out, never queued.
     pub fn known_unplayable(&self) -> HashSet<i64> {
         let mut i = self.inner.borrow_mut();
-        let path = self.cache_dir.join("unplayable.txt");
+        let path = self.cache_dir().join("unplayable.txt");
         i.unplayable
             .get_or_insert_with(|| {
                 let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -446,8 +456,9 @@ impl Player {
         if let Some(set) = self.inner.borrow_mut().unplayable.as_mut() {
             set.insert(id);
         }
-        let _ = std::fs::create_dir_all(&self.cache_dir);
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(self.cache_dir.join("unplayable.txt"));
+        let dir = self.cache_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("unplayable.txt"));
         if let Ok(mut f) = file {
             let _ = writeln!(f, "{id}");
         }
@@ -478,13 +489,14 @@ impl Player {
     /// Keeps the queue and the position in `data_dir()/queue.txt`.
     pub fn save(&self) {
         let text = self.inner.borrow().queue.to_text(self.position_ms());
-        let _ = std::fs::create_dir_all(&self.data_dir);
-        let _ = std::fs::write(self.data_dir.join("queue.txt"), text);
+        let dir = self.data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("queue.txt"), text);
     }
 
     /// The saved queue back, paused at its position (opened once its track is in the library).
     pub fn restore(&self) {
-        let text = std::fs::read_to_string(self.data_dir.join("queue.txt")).unwrap_or_default();
+        let text = std::fs::read_to_string(self.data_dir().join("queue.txt")).unwrap_or_default();
         let Some((queue, position)) = Queue::from_text(&text) else { return };
         let id = {
             let mut i = self.inner.borrow_mut();

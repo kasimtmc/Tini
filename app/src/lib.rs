@@ -3,6 +3,7 @@
 
 #![allow(non_snake_case)]
 
+pub mod library;
 pub mod platform;
 pub mod player;
 pub mod settings;
@@ -10,7 +11,7 @@ pub mod ui;
 
 use kompoz::prelude::*;
 
-kompoz_resources!();
+kompoz_resources!(public = true);
 
 /// The app's name: its window's title (the text the user reads is the resources' `app_name`).
 pub const TITLE: &str = "Tını";

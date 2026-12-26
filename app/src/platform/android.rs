@@ -42,6 +42,9 @@ impl Bridge for NotReady {
     fn data_dir(&self) -> PathBuf {
         std::env::temp_dir()
     }
+    fn is_ready(&self) -> bool {
+        false
+    }
 }
 
 pub fn bridge() -> &'static dyn Bridge {
@@ -76,7 +79,9 @@ impl Android {
 
 impl Bridge for Android {
     fn query_audio(&self) -> Vec<tini_library::Track> {
-        self.text_call(c"queryAudio").map(|rows| tini_library::tracks_from_rows(&rows)).unwrap_or_default()
+        let tracks = self.text_call(c"queryAudio").map(|rows| tini_library::tracks_from_rows(&rows)).unwrap_or_default();
+        log(&format!("library: {} tracks", tracks.len()));
+        tracks
     }
 
     fn permission(&self) -> Permission {
@@ -115,6 +120,22 @@ impl Bridge for Android {
 
     fn data_dir(&self) -> PathBuf {
         self.path_call(c"filesDir").unwrap_or_else(|| self.cache_dir().join("data"))
+    }
+}
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(priority: std::ffi::c_int, tag: *const std::ffi::c_char, text: *const std::ffi::c_char)
+    -> std::ffi::c_int;
+}
+
+/// A line into logcat under the tag `tini` (info).
+fn log(text: &str) {
+    const INFO: std::ffi::c_int = 4;
+    let Ok(text) = std::ffi::CString::new(text) else { return };
+    // SAFETY: both strings are NUL-terminated and live through the call; liblog copies them.
+    unsafe {
+        __android_log_write(INFO, c"tini".as_ptr(), text.as_ptr());
     }
 }
 

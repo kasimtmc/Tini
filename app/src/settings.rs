@@ -4,6 +4,7 @@
 use crate::platform::bridge;
 use kompoz::prelude::*;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
@@ -53,12 +54,30 @@ impl Settings {
     }
 }
 
+static STATE: OnceLock<MutableState<Settings>> = OnceLock::new();
+
+/// Whether the settings were read from the platform's real folder (Android's isn't there before `nativeInit`: what
+/// was read before it, from a temporary folder, is read again by [`bridge_ready`]).
+static READ_READY: AtomicBool = AtomicBool::new(false);
+
+fn read() -> Settings {
+    let b = bridge();
+    READ_READY.store(b.is_ready(), Ordering::Relaxed);
+    Settings::parse(&std::fs::read_to_string(b.data_dir().join("settings.txt")).unwrap_or_default())
+}
+
 fn state() -> &'static MutableState<Settings> {
-    static STATE: OnceLock<MutableState<Settings>> = OnceLock::new();
-    STATE.get_or_init(|| {
-        let text = std::fs::read_to_string(bridge().data_dir().join("settings.txt")).unwrap_or_default();
-        mutable_state_of(Settings::parse(&text))
-    })
+    STATE.get_or_init(|| mutable_state_of(read()))
+}
+
+/// The platform is there now: settings read before it are read again from its folder.
+pub fn bridge_ready() {
+    if let Some(state) = STATE.get()
+        && !READ_READY.load(Ordering::Relaxed)
+        && bridge().is_ready()
+    {
+        state.set(read());
+    }
 }
 
 /// The settings (a state: the UI follows it).
