@@ -546,10 +546,14 @@ fn choosing() -> &'static Mutex<Option<String>> {
     CHOOSING.get_or_init(|| Mutex::new(None))
 }
 
-/// Opens the system's photo picker for the list's picture (a read-only list is told so instead).
+/// Opens the system's photo picker for the list's picture (a read-only list is told so instead, and so is a pick
+/// that couldn't be saved now: another list's consent still waits).
 pub fn choose_cover(id: &str) {
     if !get(id).is_some_and(|p| p.editable) {
         return tell(Refusal::ReadOnly);
+    }
+    if lock(pending()).is_some() {
+        return tell(Refusal::Failed);
     }
     *lock(choosing()) = Some(id.to_string());
     bridge().pick_image();

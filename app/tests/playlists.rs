@@ -599,9 +599,13 @@ fn nothing_is_saved_while_another_consent_waits() {
         setup(vec![("PA.m3u8", false, b"#EXTM3U\n"), ("PB.m3u8", true, b"#EXTM3U\n")]);
         files().lock().unwrap().locked.push(id("PA.m3u8"));
         assert_eq!(playlists::add(&id("PA.m3u8"), &[1]), Err(Refusal::Pending));
+        let told = tini::ui::shell::messages_told();
+        // (refused before the picker opens, as the picker's answer would be)
         playlists::choose_cover(&id("PB.m3u8"));
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
         playlists::picked(Picked::Jpeg(b"jpg".to_vec()));
         let f = files().lock().unwrap();
+        assert_eq!(f.picks, 0);
         assert!(f.saved_pictures.is_empty() && f.pictures.is_empty());
         drop(f);
         assert_eq!(text_of("PB.m3u8"), "#EXTM3U\n");
