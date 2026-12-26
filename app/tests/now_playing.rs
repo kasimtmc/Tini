@@ -327,6 +327,43 @@ fn queue_swipe_removes_and_keeps_current() {
 }
 
 #[test]
+fn queue_shows_a_remote_track() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let r = tini_konrul::RemoteTrack {
+            device: "d1".into(),
+            item: serde_json::json!(8),
+            path: "/home/k/Music/q.flac".into(),
+            name: "q.flac".into(),
+            size: 1,
+            title: "Queued Far".into(),
+            artist: "Cem".into(),
+            album: "Away".into(),
+            track: 1,
+            duration_ms: LENGTH,
+        };
+        let id = r.to_track().id;
+        player().know(vec![r]);
+        player().add(&[id]);
+        let rule = app_at(Screen::Queue);
+        let tag = format!("queue_{id}");
+        wait_for_tag(&rule, &tag);
+        rule.on_node_with_tag(&tag).assert_text_contains("Queued Far");
+        rule.on_node_with_text("Cem").assert_exists();
+        // Swiped away, it leaves the queue.
+        rule.on_node_with_tag(&tag).perform_touch_input(|s| s.swipe_left());
+        wait_for(&rule, "the remote row gone", || player().queue_ids() == vec![1, 2, 3]);
+        // Queued again and tapped, it plays.
+        player().add(&[id]);
+        wait_for_tag(&rule, &tag);
+        rule.on_node_with_text("Queued Far").perform_click();
+        rule.wait_for_idle();
+        assert_eq!(player().current().map(|t| t.id), Some(id));
+        rule.on_node_with_tag("current").assert_text_contains("Queued Far");
+    });
+}
+
+#[test]
 fn time_format_hours() {
     use tini::ui::seek_bar::format_time;
     assert_eq!(format_time(3_725_000), "1:02:05");

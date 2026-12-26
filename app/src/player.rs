@@ -135,6 +135,8 @@ struct Inner {
     generation: u64,
     /// The loaded remote track's URL was asked for again already (it went stale once).
     retried: bool,
+    /// The open track's position last seen while it played (a failed stream's backend may say 0 after it failed).
+    last_position: u64,
 }
 
 impl Inner {
@@ -266,6 +268,7 @@ impl Player {
             i.handled = false;
             i.want_playing = play;
             i.pending_seek = seek;
+            i.last_position = 0;
         }
         self.save();
         self.bump();
@@ -543,6 +546,12 @@ impl Player {
         i.queue.current_id().and_then(|id| i.track(id)).cloned()
     }
 
+    /// Track `id` as the player knows it: the library's, else a remote one it was told of ([`Player::know`]).
+    pub fn track(&self, id: i64) -> Option<Track> {
+        self.revision.get();
+        self.inner.borrow().track(id).cloned()
+    }
+
     /// The current track's device (its Konrul id), when it is another device's.
     pub fn current_device(&self) -> Option<String> {
         self.revision.get();
@@ -785,6 +794,12 @@ impl Player {
             }
             (i.handled, i.want_playing, i.pending_seek)
         };
+        if state == BackendState::Playing && pending.is_none() {
+            let position = self.backend.position_ms();
+            if position > 0 {
+                self.inner.borrow_mut().last_position = position;
+            }
+        }
         match &state {
             BackendState::Playing | BackendState::Paused => {
                 if let Some(ms) = pending {
@@ -828,9 +843,11 @@ impl Player {
     /// A remote track's URL failing for the first time since it loaded (Konrul restarted: its URLs died): asked for
     /// again, to carry on where it was. False if it isn't remote or was asked again already.
     fn ask_again(&self) -> bool {
-        let position = self.backend.position_ms();
+        let now = self.backend.position_ms();
         {
             let mut i = self.inner.borrow_mut();
+            // (a backend that failed may say 0: the last position seen playing, then)
+            let position = if now > 0 { now } else { i.last_position };
             let Some(id) = i.loaded else { return false };
             if i.retried || !i.remote.contains_key(&id) || !i.ask(id) {
                 return false;

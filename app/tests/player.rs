@@ -481,8 +481,8 @@ fn rid(n: u32) -> i64 {
 }
 
 impl Fake {
-    fn fail_url(&self, url: &str) {
-        self.0.borrow_mut().failing.insert(url.to_string());
+    fn seeks(&self) -> Vec<u64> {
+        self.0.borrow().seeks.clone()
     }
 }
 
@@ -536,19 +536,27 @@ fn stale_stream_url_is_asked_again_once() {
     p.know(vec![remote(1), remote(2)]);
     p.play_list(vec![rid(1), rid(2)], 0);
     let req = p.pending_stream().unwrap();
-    // Konrul restarted: the URL it gave is dead.
-    fake.fail_url(URL_A);
     p.stream_ready(req.generation, Ok(URL_A.into()));
+    ticks(&p, 2);
+    // It plays a while; then Konrul restarts: the URL dies, and the backend says 0 once it failed.
+    fake.set(BackendState::Playing, 42_000);
+    ticks(&p, 2);
+    fake.set(BackendState::Failed("connection refused".into()), 0);
     ticks(&p, 3);
     let again = p.pending_stream().expect("asked again");
     assert_ne!(again.generation, req.generation);
     assert_eq!(again.path, "/home/k/Music/1.flac");
     assert_eq!(p.current().map(|t| t.id), Some(rid(1)));
     assert_eq!(p.take_notice(), None);
+    // The new URL opens where it was (the last position seen playing).
+    p.stream_ready(again.generation, Ok(URL_B.into()));
+    ticks(&p, 2);
+    assert_eq!(fake.seeks(), vec![42_000]);
+    assert_eq!(p.position_ms(), 42_000);
     // The new one fails too: skipped, said once.
-    p.stream_ready(again.generation, Ok(URL_A.into()));
+    fake.set(BackendState::Failed("connection refused".into()), 0);
     ticks(&p, 3);
-    assert_eq!(fake.opens(), vec![URL_A.to_string(), URL_A.to_string()]);
+    assert_eq!(fake.opens(), vec![URL_A.to_string(), URL_B.to_string()]);
     assert_eq!(p.current().map(|t| t.id), Some(rid(2)));
     assert_eq!(p.pending_stream().map(|r| r.path), Some("/home/k/Music/2.flac".into()));
     assert_eq!(p.take_notice(), Some(Notice::SkippedUnplayable { title: "Remote 1".into() }));

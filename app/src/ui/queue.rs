@@ -2,7 +2,6 @@
 //! away to remove it, tapped to play it.
 
 use crate::Res;
-use crate::library::library;
 use crate::player::player;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::mini_player::artist_or_unknown;
@@ -59,7 +58,8 @@ pub fn QueueScreen() {
 /// A row of the queue: swiped either way, it leaves the queue.
 #[kompozable]
 fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
-    let Some(t) = library().get(id).cloned() else { return };
+    // (the library's track, or another device's the queue holds)
+    let Some(t) = player().track(id) else { return };
     let colors = MaterialTheme::color_scheme();
     let swipe = remember_swipe_to_dismiss_box_state();
     let tag = if current { "current".to_string() } else { format!("queue_{id}") };
