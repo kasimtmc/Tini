@@ -169,6 +169,12 @@ static NEXT_MESSAGE: AtomicU64 = AtomicU64::new(1);
 /// The last message shown (or showing): a shell made again doesn't show it again.
 static SHOWN_MESSAGE: AtomicU64 = AtomicU64::new(0);
 
+/// How many messages were asked for so far (a test's).
+#[doc(hidden)]
+pub fn messages_told() -> u64 {
+    NEXT_MESSAGE.load(Ordering::Relaxed) - 1
+}
+
 /// Shows `m` as a snackbar (in place of one showing).
 pub fn notify(m: Message) {
     let n = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);

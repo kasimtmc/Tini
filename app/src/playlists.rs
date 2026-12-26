@@ -592,10 +592,10 @@ pub fn picked(jpeg: Option<Vec<u8>>) {
     }
 }
 
-/// Drops the list's picture line; Tını's own picture of it goes to the trash, another app's is left alone.
+/// Drops the list's picture line; Tını's own picture of it goes to the trash, another app's is left alone. A refusal
+/// is the caller's to tell.
 pub fn remove_cover(id: &str) -> Result<(), Refusal> {
     if !get(id).is_some_and(|p| p.editable) {
-        tell(Refusal::ReadOnly);
         return Err(Refusal::ReadOnly);
     }
     apply(id, Op::Image(None), false)

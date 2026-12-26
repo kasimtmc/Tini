@@ -655,3 +655,14 @@ fn edits_do_not_read_the_pictures_again() {
         assert_eq!(std::fs::read(p).unwrap(), b"new");
     });
 }
+
+#[test]
+fn remove_cover_refused_tells_nothing_itself() {
+    on_the_ui_thread(|| {
+        setup(vec![("RO.m3u", false, b"#EXTM3U\n#EXTIMG:../../Pictures/x.jpg\nM\xfcrekkep.mp3\n")]);
+        let told = tini::ui::shell::messages_told();
+        // (the menu that asked tells the refusal, once)
+        assert_eq!(playlists::remove_cover(&id("RO.m3u")), Err(Refusal::ReadOnly));
+        assert_eq!(tini::ui::shell::messages_told(), told);
+    });
+}
