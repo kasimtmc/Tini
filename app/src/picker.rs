@@ -34,6 +34,15 @@ pub fn take(want: impl Fn(&PickFor) -> bool) -> Option<PickFor> {
     if s.as_ref().is_some_and(want) { s.take() } else { None }
 }
 
+/// The longest side, in pixels, the platform scales the picked picture to for what the picker is up for: a
+/// track's cover 1000, a playlist's picture 1024.
+pub fn side() -> u32 {
+    match *lock() {
+        Some(PickFor::TrackCover) => 1000,
+        _ => 1024,
+    }
+}
+
 /// The platform's answer, handed to the owner the picker was shown for (none: nothing asked, it is dropped). On the
 /// main thread, as the asks are: the slot is read here and taken by its owner.
 pub fn picked(answer: Picked) {

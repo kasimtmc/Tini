@@ -257,6 +257,10 @@ object TiniBridge {
             nativeConsent(resultCode == Activity.RESULT_OK)
             return
         }
+        if (requestCode == TAGS_CONSENT_REQUEST) {
+            nativeTagsConsent(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode == PICK_IMAGE_REQUEST) {
             picked(if (resultCode == Activity.RESULT_OK) data?.data else null)
             return
@@ -422,7 +426,9 @@ object TiniBridge {
     // writes the rows it made, so another app's picture is one it can't read)
 
     private const val PICK_IMAGE_REQUEST = 7303
-    private const val PICTURE_SIDE = 1024
+
+    /** The longest side the picture being picked is scaled to (a playlist's 1024, a track's cover 1000). */
+    @Volatile private var pickSide = 1024
 
     private val imagesUri: Uri get() = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
@@ -550,8 +556,12 @@ object TiniBridge {
         return update(row, values)
     }
 
-    /** The system's photo picker (no permission needed); its answer comes to [activityResult], on as `nativePicked`. */
-    fun pickImage() {
+    /**
+     * The system's photo picker (no permission needed), the picture to be scaled so its longest side is at most
+     * `maxPx`; its answer comes to [activityResult], on as `nativePicked`.
+     */
+    fun pickImage(maxPx: Int) {
+        pickSide = maxOf(1, maxPx)
         val photoPicker = Build.VERSION.SDK_INT >= 33 || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2
         val intent = if (photoPicker) Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
             else Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
@@ -565,7 +575,7 @@ object TiniBridge {
     }
 
     /**
-     * The picked picture decoded, scaled so its longest side is at most 1024 px, as a JPEG (quality 90) to
+     * The picked picture decoded, scaled so its longest side is at most [pickSide] px, as a JPEG (quality 90) to
      * `nativePicked` on the main thread; empty for a cancel, empty and failed for a picture that can't be read.
      */
     private fun picked(uri: Uri?) {
@@ -575,6 +585,7 @@ object TiniBridge {
         }
         val resolver = activity.contentResolver
         val main = Handler(Looper.getMainLooper())
+        val side = pickSide
         Thread {
             val jpeg = try {
                 val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
@@ -582,8 +593,8 @@ object TiniBridge {
                     val w = info.size.width
                     val h = info.size.height
                     val longest = maxOf(w, h)
-                    if (longest > PICTURE_SIDE) {
-                        val scale = PICTURE_SIDE.toDouble() / longest
+                    if (longest > side) {
+                        val scale = side.toDouble() / longest
                         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
                     }
                 }
@@ -612,6 +623,71 @@ object TiniBridge {
         canvas.drawColor(android.graphics.Color.WHITE)
         canvas.drawBitmap(bitmap, 0f, 0f, null)
         return white
+    }
+
+    // ---- a track's tags: its file opened by its library uri (content://media/external/audio/media/<id>) ----
+
+    private const val TAGS_CONSENT_REQUEST = 7304
+
+    /**
+     * The track's file opened to read its tags, or (`write`) to read and write them, as a descriptor now Rust's
+     * (it closes it); -1 when it can't be opened (gone, or another app's file without the user's consent).
+     */
+    fun openTrack(uri: ByteArray, write: Boolean): Int = try {
+        activity.contentResolver.openFileDescriptor(Uri.parse(String(uri)), if (write) "rw" else "r")?.detachFd() ?: -1
+    } catch (e: Exception) {
+        -1
+    }
+
+    /** The uris of a line each. */
+    private fun uriLines(rows: ByteArray): List<Uri> = String(rows).split('\n').filter { it.isNotEmpty() }.map { Uri.parse(it) }
+
+    /** Whether Tını made the track's file (its row's owner): it then changes it without asking. */
+    private fun ownTrack(uri: Uri): Boolean = try {
+        activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null)?.use { cur ->
+            cur.moveToFirst() && !cur.isNull(0) && cur.getString(0) == activity.packageName
+        } ?: false
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * The user's consent, one dialog for them all, to change the files of these tracks (a uri a line); Tını's own
+     * need none, so with only those the answer is yes at once. The answer goes to `nativeTagsConsent` on the main
+     * thread (the dialog's through [activityResult]).
+     */
+    fun askTagsConsent(uris: ByteArray) {
+        val all = uriLines(uris)
+        Handler(Looper.getMainLooper()).post {
+            val others = all.filterNot { ownTrack(it) }
+            if (others.isEmpty()) {
+                nativeTagsConsent(true)
+                return@post
+            }
+            try {
+                val request = MediaStore.createWriteRequest(activity.contentResolver, others)
+                @Suppress("DEPRECATION")
+                activity.startIntentSenderForResult(request.intentSender, TAGS_CONSENT_REQUEST, null, 0, 0, 0)
+            } catch (e: Exception) {
+                nativeTagsConsent(false)
+            }
+        }
+    }
+
+    /** Tells the media scanner these tracks' files changed (a uri a line); the audio observer then reloads. */
+    fun rescan(uris: ByteArray) {
+        val paths = uriLines(uris).mapNotNull { uri ->
+            try {
+                @Suppress("DEPRECATION")
+                activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null)?.use { cur ->
+                    if (cur.moveToFirst() && !cur.isNull(0)) cur.getString(0) else null
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }.filter { it.isNotEmpty() }
+        if (paths.isEmpty()) return
+        MediaScannerConnection.scanFile(activity, paths.toTypedArray(), null, null)
     }
 
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
@@ -647,4 +723,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeSent(transferId: ByteArray, error: ByteArray)
     @JvmStatic private external fun nativeConsent(granted: Boolean)
     @JvmStatic private external fun nativePicked(jpeg: ByteArray, failed: Boolean)
+    @JvmStatic private external fun nativeTagsConsent(granted: Boolean)
 }

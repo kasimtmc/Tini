@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Bridge, Permission, PlaylistFile, Shown, Written};
+use super::{Bridge, Permission, PlaylistFile, Shown, TrackFile, Written};
 use kompoz::platform::android::jni::{Env, Global, JNIEnv, JObject, MethodId, Vm, jclass, jvalue};
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -246,13 +246,49 @@ impl Bridge for Android {
     }
 
     fn pick_image(&self) {
-        self.void_call(c"pickImage");
+        let side = crate::picker::side().min(i32::MAX as u32) as i32;
+        self.call(c"pickImage", c"(I)V", |env, obj, m| env.call_void(obj, m, &[jvalue::from(side)]).then_some(()));
     }
 
     fn ask_consent(&self, id: &str, trash: bool) {
         self.call(c"askConsent", c"([BZ)V", |env, obj, m| {
             let uri = env.new_bytes(id.as_bytes())?;
             env.call_void(obj, m, &[jvalue::from(uri.object()), jvalue::from(trash)]).then_some(())
+        });
+    }
+
+    fn open_track(&self, uri: &str, write: bool) -> Option<TrackFile> {
+        let fd = self.call(c"openTrack", c"([BZ)I", |env, obj, m| {
+            let uri = env.new_bytes(uri.as_bytes())?;
+            env.call_int(obj, m, &[jvalue::from(uri.object()), jvalue::from(write)])
+        });
+        match fd {
+            Some(fd) if fd >= 0 => Some(TrackFile::Fd(fd)),
+            _ => {
+                log(if write { "tags: a track didn't open to write" } else { "tags: a track didn't open" });
+                None
+            }
+        }
+    }
+
+    fn ask_tags_consent(&self, uris: &[String]) {
+        let asked = self.call(c"askTagsConsent", c"([B)V", |env, obj, m| {
+            let bytes = env.new_bytes(uris.join("\n").as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(bytes.object())]).then_some(())
+        });
+        if asked.is_none() {
+            log("tags: the consent couldn't be asked");
+            crate::tags::consented(false);
+        }
+    }
+
+    fn rescan(&self, uris: &[String]) {
+        if uris.is_empty() {
+            return;
+        }
+        self.call(c"rescan", c"([B)V", |env, obj, m| {
+            let bytes = env.new_bytes(uris.join("\n").as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(bytes.object())]).then_some(())
         });
     }
 
@@ -322,4 +358,11 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativePicked(env: *mut JNIE
         None if failed != 0 => Picked::Failed,
         None => Picked::Cancelled,
     });
+}
+
+/// The user's answer to the consent for a tags save (the activity's result, or at once when every file is Tını's
+/// own; on the main thread as `nativeConsent`'s).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsent(_: *mut JNIEnv, _: jclass, granted: u8) {
+    crate::tags::consented(granted != 0);
 }
