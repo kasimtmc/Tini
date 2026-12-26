@@ -27,6 +27,8 @@ struct Files {
     renamed_pictures: Vec<(String, String)>,
     trashed_pictures: Vec<String>,
     picks: usize,
+    /// How many times a picture's bytes were read.
+    image_reads: usize,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -97,7 +99,8 @@ impl Bridge for FakeBridge {
         Written::Done(id.into())
     }
     fn read_image(&self, path: &str) -> Option<Vec<u8>> {
-        let f = files().lock().unwrap();
+        let mut f = files().lock().unwrap();
+        f.image_reads += 1;
         if f.unreadable_pictures.iter().any(|u| u == path) {
             return None;
         }
@@ -162,7 +165,8 @@ fn setup(lists: Vec<(&str, bool, &[u8])>) {
             .collect(),
         ..Files::default()
     };
-    playlists::reload();
+    // (the loader's fresh read: nothing of an earlier test's pictures is kept)
+    playlists::set(playlists::load(&tini::library::library()));
 }
 
 fn id(name: &str) -> String {
@@ -623,5 +627,31 @@ fn a_list_knows_it_has_a_picture_line() {
         ]);
         assert!(playlists::get(&id("A.m3u8")).unwrap().has_picture_line);
         assert!(!playlists::get(&id("B.m3u8")).unwrap().has_picture_line);
+    });
+}
+
+#[test]
+fn edits_do_not_read_the_pictures_again() {
+    on_the_ui_thread(|| {
+        let covered = "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg\n../A/1.flac\n../B/2.mp3\n";
+        let other = "#EXTM3U\n#EXTIMG:../../Pictures/Tını/Listeler/Ev.jpg\n../A/1.flac\n";
+        setup(vec![("Yol.m3u8", true, covered.as_bytes()), ("Ev.m3u8", true, other.as_bytes())]);
+        add_picture("Pictures/Tını/Listeler/Yol.jpg", b"pic");
+        add_picture("Pictures/Tını/Listeler/Ev.jpg", b"ev");
+        playlists::set(playlists::load(&tini::library::library()));
+        assert!(matches!(cover_of("Yol.m3u8"), playlists::Cover::Picture(_)));
+        let before = files().lock().unwrap().image_reads;
+        playlists::add(&id("Yol.m3u8"), &[1]).unwrap();
+        playlists::move_entry(&id("Yol.m3u8"), 0, 1).unwrap();
+        playlists::remove(&id("Yol.m3u8"), 2).unwrap();
+        playlists::add(&id("Ev.m3u8"), &[2]).unwrap();
+        assert_eq!(files().lock().unwrap().image_reads, before, "no picture read again");
+        assert!(matches!(cover_of("Yol.m3u8"), playlists::Cover::Picture(_)));
+        assert!(matches!(cover_of("Ev.m3u8"), playlists::Cover::Picture(_)));
+        // (a picture Tını changes itself is read again)
+        playlists::choose_cover(&id("Yol.m3u8"));
+        playlists::picked(Some(b"new".to_vec()));
+        let playlists::Cover::Picture(p) = cover_of("Yol.m3u8") else { panic!("not a picture") };
+        assert_eq!(std::fs::read(p).unwrap(), b"new");
     });
 }

@@ -6,7 +6,7 @@
 use crate::library::library;
 use crate::platform::{PlaylistFile, Written, bridge};
 use kompoz::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tini_library::{
@@ -141,11 +141,47 @@ fn cached_picture(path: &str, bytes: &[u8]) -> Option<PathBuf> {
     Some(file)
 }
 
+/// The pictures read, by library path: their cached copies. Kept through an edit's reload (so a swipe doesn't read
+/// every list's picture again); a picture Tını saves, renames or trashes is forgotten, and the loader's read starts
+/// afresh. A picture that couldn't be read isn't kept: it is asked for again.
+fn pictures() -> &'static Mutex<HashMap<String, PathBuf>> {
+    static PICTURES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    PICTURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn forget_picture(path: &str) {
+    lock(pictures()).remove(path);
+}
+
+/// The cached copy of the picture at `path`, read once.
+fn picture_of(path: &str) -> Option<PathBuf> {
+    if let Some(p) = lock(pictures()).get(path).filter(|p| p.is_file()) {
+        return Some(p.clone());
+    }
+    let bytes = bridge().read_image(path)?;
+    let cached = cached_picture(path, &bytes)?;
+    lock(pictures()).insert(path.to_string(), cached.clone());
+    Some(cached)
+}
+
+fn save_image(path: &str, jpeg: &[u8]) -> Written {
+    forget_picture(path);
+    bridge().save_image(path, jpeg)
+}
+
+fn rename_image(from: &str, to: &str) -> Written {
+    forget_picture(from);
+    forget_picture(to);
+    bridge().rename_image(from, to)
+}
+
+fn trash_image(path: &str) -> Written {
+    forget_picture(path);
+    bridge().trash_image(path)
+}
+
 fn cover_of(lib: &Library, m: &M3u, entries: &[Entry]) -> Cover {
-    let picture = image_path(m).and_then(|p| {
-        let bytes = bridge().read_image(&p)?;
-        cached_picture(&p, &bytes)
-    });
+    let picture = image_path(m).and_then(|p| picture_of(&p));
     if let Some(p) = picture {
         return Cover::Picture(p);
     }
@@ -161,8 +197,14 @@ fn cover_of(lib: &Library, m: &M3u, entries: &[Entry]) -> Cover {
     Cover::Albums(albums)
 }
 
-/// Reads every list through the platform (blocking: the loader's worker, or an edit's thread).
+/// Reads every list and its picture through the platform (blocking: the loader's worker).
 pub fn load(lib: &Library) -> Vec<Playlist> {
+    lock(pictures()).clear();
+    read_all(lib)
+}
+
+/// Reads every list through the platform, the pictures already read taken as they are (an edit's reload).
+fn read_all(lib: &Library) -> Vec<Playlist> {
     let b = bridge();
     let refused = lock(refused()).clone();
     let mut readable = 0;
@@ -197,7 +239,7 @@ pub fn set(lists: Vec<Playlist>) {
 
 /// Reads the lists again.
 pub fn reload() {
-    set(load(&library()));
+    set(read_all(&library()));
 }
 
 /// What an edit does to a list.
@@ -258,15 +300,16 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     if bytes.as_deref().is_some_and(|x| decode(x).is_none()) {
         return Err(Refusal::ReadOnly);
     }
-    // (Tını's own picture of the list, which goes with it)
-    let own = file_of(id).and_then(|f| {
+    // (the list's file now, asked once; and Tını's own picture of the list, which goes with it)
+    let file = file_of(id);
+    let own = file.as_ref().and_then(|f| {
         let m = M3u::parse(&decode(bytes.as_deref()?)?);
         own_picture(&f.name, image_path(&m).as_deref())
     });
     let mut renamed_to = String::new();
     let written = match &op {
         Op::Rename(name) => {
-            let file = file_of(id).ok_or(Refusal::Failed)?;
+            let file = file.as_ref().ok_or(Refusal::Failed)?;
             let target = target_name(name, Some(id), list_name_ext(&file.name))?;
             renamed_to = target.clone();
             b.rename_playlist(id, &target)
@@ -313,7 +356,7 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                 reload();
                 return Err(r);
             }
-            let name = file_of(id).map(|f| f.name).unwrap_or_default();
+            let name = file.map(|f| f.name).unwrap_or_default();
             // (a BOM the file had stays)
             let out = if bom { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
             b.write_playlist(Some(id), &name, &out)
@@ -325,12 +368,12 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                 Op::Rename(_) => move_picture(&new_id, &renamed_to, own),
                 Op::Trash => {
                     if let Some(p) = own {
-                        b.trash_image(&p);
+                        trash_image(&p);
                     }
                 }
                 Op::Image(None) => {
                     if let Some(p) = own {
-                        b.trash_image(&p);
+                        trash_image(&p);
                     }
                 }
                 _ => {}
@@ -349,7 +392,7 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     let Some(old) = own else { return };
     let b = bridge();
     let new = format!("{COVER_DIR}/{}.jpg", list_name(file_name));
-    if new == old || !matches!(b.rename_image(&old, &new), Written::Done(_)) {
+    if new == old || !matches!(rename_image(&old, &new), Written::Done(_)) {
         return;
     }
     let linked = (|| {
@@ -362,7 +405,7 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     })();
     if linked.is_none() {
         // (the line still names the old picture: it goes back)
-        b.rename_image(&new, &old);
+        rename_image(&new, &old);
     }
 }
 
@@ -373,7 +416,7 @@ pub fn consented(granted: bool) {
     let Some(p) = lock(pending()).take() else { return };
     if !granted {
         if let Some(pic) = &p.saved {
-            bridge().trash_image(pic);
+            trash_image(pic);
         }
         lock(refused()).insert(p.id);
         reload();
@@ -382,7 +425,7 @@ pub fn consented(granted: bool) {
     }
     if matches!(p.op, Op::Trash) {
         if let Some(pic) = p.picture {
-            bridge().trash_image(&pic);
+            trash_image(&pic);
         }
         reload();
         return;
@@ -398,7 +441,7 @@ pub fn consented(granted: bool) {
         Ok(()) => {}
         Err(r) => {
             if let Some(pic) = &saved {
-                bridge().trash_image(pic);
+                trash_image(pic);
             }
             tell(r)
         }
@@ -530,7 +573,7 @@ pub fn picked(jpeg: Option<Vec<u8>>) {
     let path = format!("{COVER_DIR}/{}.jpg", list_name(&file.name));
     // (a picture already there is the list's own, overwritten: it stays whatever happens)
     let fresh = b.read_image(&path).is_none();
-    if !matches!(b.save_image(&path, &jpeg), Written::Done(_)) {
+    if !matches!(save_image(&path, &jpeg), Written::Done(_)) {
         return tell(Refusal::Failed);
     }
     match apply(&id, Op::Image(Some(path.clone())), false) {
@@ -542,7 +585,7 @@ pub fn picked(jpeg: Option<Vec<u8>>) {
         }
         Err(r) => {
             if fresh {
-                b.trash_image(&path);
+                trash_image(&path);
             }
             tell(r);
         }
