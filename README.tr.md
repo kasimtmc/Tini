@@ -11,13 +11,14 @@ English: [README.md](README.md).
 
 ## Durum
 
-0.1.0 sürümü Android için (11 veya üstü, arm64) ilk sürümdür.
+0.2.0 sürümü Android içindir (11 veya üstü, arm64). [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
 
 - FLAC, MP3, Opus, Vorbis, WAV ve AAC çalar. Müziğin sanatçı, albüm, parça ve klasör olarak gösterilir; arama, çalma sırası, mini oynatıcı ve çalan parça ekranı vardır.
 - ALAC, AIFF, DSD, WavPack ve APE dosyaları "henüz desteklenmiyor" diye gösterilir ve çalınmaz.
 - Arka planda çalma henüz yok: müzik Tını açıkken çalar.
 - Arka planda çalma ve bildirimi, boşluksuz çalma, etiket okuyucu, ALAC, AIFF, DSD, WavPack ve APE desteği ve yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
-- [Konrul](https://github.com/kasimtmc/Konrul) özellikleri (öteki cihazların müziği, akış, gönderme) sonraki bir sürümde gelecek.
+- Konrul kurulu ve eşlenmişse: Devices sekmesi cihazlarını listeler; bir cihazın müziğine kapaklarıyla göz atılır ve indirmeden çalınır (Konrul akıtır); parçalar `Music/Tını` klasörüne indirilir; çalan parça tek dokunuşla bir cihaza gönderilir; telefonu sallayınca çalan parça gönderilir.
+- Konrul yoksa Tını eskisi gibi çalışır ve Devices sekmesi nasıl edineceğini söyler.
 
 ## Derleme
 

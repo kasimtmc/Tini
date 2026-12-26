@@ -11,13 +11,14 @@ Türkçesi: [README.tr.md](README.tr.md).
 
 ## Status
 
-Version 0.1.0 is the first release, for Android (11 or newer, arm64).
+Version 0.2.0 is for Android (11 or newer, arm64). It works with [Konrul](https://github.com/kasimtmc/Konrul).
 
 - Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen.
 - Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.
 - No background playback yet: the music plays while Tını is open.
 - Background playback and its notification, gapless playback, a tag reader, ALAC, AIFF, DSD, WavPack and APE support, and hi-res output wait for KompozR's stage 21.
-- [Konrul](https://github.com/kasimtmc/Konrul) features (other devices' music, streaming, sending) come in a later release.
+- With Konrul installed and paired: a Devices tab lists your devices; browse a device's music with covers and play it without downloading (Konrul streams it); download tracks to `Music/Tını`; send the playing track to a device with one tap; flinging the phone sends the playing track.
+- Without Konrul, Tını works as before and the Devices tab says how to get it.
 
 ## Building
 
