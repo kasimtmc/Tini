@@ -69,6 +69,7 @@
     <string name="downloaded">Downloaded to Music/Tını</string>
     <string name="saved_in_konrul">Saved in Konrul&apos;s download folder: Konrul has no access to all files.</string>
     <string name="transfer_failed">Couldn&apos;t finish: %1$s</string>
+    <string name="transfer_failed_unknown">Couldn&apos;t finish.</string>
     <plurals name="track_count">
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>

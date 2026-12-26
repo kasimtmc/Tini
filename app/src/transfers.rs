@@ -8,7 +8,15 @@ use crate::ui::shell::{Message, notify};
 use kompoz::prelude::*;
 use serde_json::json;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tini_konrul::{Transfer, TransferState, find_transfer, got_paths};
+
+/// This many polls in a row without an answer or without the transfer's row (Konrul restarted, the device is gone):
+/// the transfer is given up (3 s).
+const MAX_MISSES: u32 = 6;
+
+/// The polls in a row that found nothing.
+static MISSES: AtomicU32 = AtomicU32::new(0);
 
 /// What the running transfer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +58,7 @@ fn begin(r: Running) -> bool {
     if st.peek().is_some() {
         return false;
     }
+    MISSES.store(0, Ordering::Relaxed);
     st.set(Some(r));
     true
 }
@@ -81,16 +90,22 @@ fn start_download(device: &str, paths: &[String]) {
     }
 }
 
-fn failed(why: &str) {
+/// Ends the running transfer as failed. Konrul's error code isn't text for the user: it goes to the log, and the
+/// message says it plainly.
+fn failed(code: &str) {
+    bridge().log(&format!("transfer: failed ({code})"));
     state().set(None);
-    notify(Message::TransferFailed(why.to_string()));
+    notify(Message::TransferFailed(String::new()));
 }
 
 /// Cancels the running transfer (Konrul's `cancel`, on a worker); the watcher sees it end.
 pub fn cancel() {
     let Some(r) = running().filter(|r| !r.id.is_empty()) else { return };
     std::thread::spawn(move || {
-        let _ = call("cancel", json!({ "transfer_id": r.id }));
+        // (Konrul can't be asked: the transfer is let go here, or the bar would stay for good)
+        if call("cancel", json!({ "transfer_id": r.id })).is_err() && running().is_some_and(|now| now.id == r.id) {
+            state().set(None);
+        }
     });
 }
 
@@ -98,14 +113,25 @@ pub fn cancel() {
 /// running, and what its end says is said ([`finish`]).
 pub fn poll() {
     let Some(r) = running().filter(|r| !r.id.is_empty()) else { return };
-    let Ok(all) = call("transfers", json!({})) else { return };
-    let Some(t) = find_transfer(&all, &r.id) else { return };
+    let row = call("transfers", json!({})).ok().and_then(|all| find_transfer(&all, &r.id));
+    let Some(t) = row else {
+        if MISSES.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_MISSES && running().is_some_and(|now| now.id == r.id) {
+            MISSES.store(0, Ordering::Relaxed);
+            if r.kind == Kind::Download {
+                failed("lost");
+            } else {
+                state().set(None);
+            }
+        }
+        return;
+    };
+    MISSES.store(0, Ordering::Relaxed);
     if t.is_finished() {
-        finish(r.kind, &t);
-        // (only if it is still this one that runs)
+        // (the bar goes first, then the message)
         if running().is_some_and(|now| now.id == r.id) {
             state().set(None);
         }
+        finish(r.kind, &t);
     } else {
         state().set(Some(Running { transfer: Some(t), ..r }));
     }

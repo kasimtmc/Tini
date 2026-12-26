@@ -183,6 +183,7 @@ fn message_text(m: Message) -> String {
         Message::Skipped(title) => string_resource_formatted(Res::string::skipped_unplayable(), &[&title]),
         Message::Downloaded => string_resource(Res::string::downloaded()),
         Message::SavedInKonrul => string_resource(Res::string::saved_in_konrul()),
+        Message::TransferFailed(why) if why.is_empty() => string_resource(Res::string::transfer_failed_unknown()),
         Message::TransferFailed(why) => string_resource_formatted(Res::string::transfer_failed(), &[&why]),
     }
 }

@@ -27,6 +27,7 @@ struct Script {
     events: Value,
     calls: Vec<Value>,
     scanned: Vec<String>,
+    fail_cancel: bool,
 }
 
 fn script() -> &'static Mutex<Script> {
@@ -76,6 +77,7 @@ impl Bridge for FakeBridge {
                 json!([row])
             }
             "events" => s.events.clone(),
+            "cancel" if s.fail_cancel => return Some(format!(r#"{{"id":{id},"error":{{"code":"device_offline"}}}}"#)),
             "cancel" => json!({}),
             _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
         };
@@ -185,6 +187,7 @@ fn finished_download_scans_and_says_where() {
         assert_eq!(transfers::running().map(|r| r.kind), Some(Kind::Download));
         wait_for_text(&rule, &text(Res::string::downloaded()));
         assert_eq!(script().lock().unwrap().scanned, vec![got]);
+        // (the bar is gone before the message shows)
         assert!(transfers::running().is_none());
     });
 }
@@ -215,6 +218,35 @@ fn failed_transfer_says_why() {
         transfers::download("p1", vec!["/m/a.flac".into()]);
         wait_for_text(&rule, "Couldn't finish: disk full");
         assert!(script().lock().unwrap().scanned.is_empty());
+    });
+}
+
+#[test]
+fn a_vanished_transfer_ends_the_bar() {
+    on_the_ui_thread(|| {
+        install();
+        // (the rows never have transfer t1: Konrul restarted)
+        set_script(vec![json!({ "id": "other", "state": "running" })], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::transfer_failed_unknown()));
+        assert!(transfers::running().is_none());
+    });
+}
+
+#[test]
+fn cancel_clears_the_bar_when_konrul_cannot_be_asked() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("running", "")], json!([]));
+        script().lock().unwrap().fail_cancel = true;
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::cancel()));
+        transfers::cancel();
+        wait_idle(&rule);
     });
 }
 
