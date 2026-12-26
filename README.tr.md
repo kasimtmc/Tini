@@ -17,8 +17,8 @@ English: [README.md](README.md).
 - ALAC, AIFF, DSD, WavPack ve APE dosyaları "henüz desteklenmiyor" diye gösterilir ve çalınmaz.
 - Arka planda çalma henüz yok: müzik Tını açıkken çalar.
 - Arka planda çalma ve bildirimi, boşluksuz çalma, etiket okuyucu, ALAC, AIFF, DSD, WavPack ve APE desteği ve yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
-- Konrul kurulu ve eşlenmişse: Devices sekmesi cihazlarını listeler; bir cihazın müziğine kapaklarıyla göz atılır ve indirmeden çalınır (Konrul akıtır); parçalar `Music/Tını` klasörüne indirilir; çalan parça tek dokunuşla bir cihaza gönderilir; telefonu sallayınca çalan parça gönderilir.
-- Konrul yoksa Tını eskisi gibi çalışır ve Devices sekmesi nasıl edineceğini söyler.
+- Konrul kurulu ve eşlenmişse: Cihazlar sekmesi cihazlarını listeler; bir cihazın müziğine kapaklarıyla göz atılır ve indirmeden çalınır (Konrul akıtır); parçalar `Music/Tını` klasörüne indirilir; telefondaki çalan parça tek dokunuşla bir cihaza gönderilir; telefonu fırlatınca da gönderilir. Başka bir cihazdan akıtılan parça gönderilmez.
+- Konrul yoksa Tını eskisi gibi çalışır ve Cihazlar sekmesi nasıl edineceğini söyler.
 
 ## Derleme
 

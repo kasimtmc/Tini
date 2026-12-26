@@ -17,7 +17,7 @@ Version 0.2.0 is for Android (11 or newer, arm64). It works with [Konrul](https:
 - Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.
 - No background playback yet: the music plays while Tını is open.
 - Background playback and its notification, gapless playback, a tag reader, ALAC, AIFF, DSD, WavPack and APE support, and hi-res output wait for KompozR's stage 21.
-- With Konrul installed and paired: a Devices tab lists your devices; browse a device's music with covers and play it without downloading (Konrul streams it); download tracks to `Music/Tını`; send the playing track to a device with one tap; flinging the phone sends the playing track.
+- With Konrul installed and paired: a Devices tab lists your devices; browse a device's music with covers and play it without downloading (Konrul streams it); download tracks to `Music/Tını`; send the playing track to a device with one tap, and flinging the phone sends it too. Both work for a track on this phone, not for one streamed from another device.
 - Without Konrul, Tını works as before and the Devices tab says how to get it.
 
 ## Building
