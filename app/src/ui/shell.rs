@@ -277,7 +277,16 @@ pub fn Shell() {
     // (whether the mini player shows: changes with the queue's being empty, not on each of the player's changes)
     let queued = remember(|| derived_state_of(|| player().has_queue()));
     let colors = MaterialTheme::color_scheme();
-    Box(modifier = Modifier.fill_max_size().draw_behind(glow(&colors)), content = move || {
+    let ground = image_ground();
+    let modifier = if ground {
+        Modifier.fill_max_size().background(colors.background)
+    } else {
+        Modifier.fill_max_size().draw_behind(glow(&colors))
+    };
+    Box(modifier = modifier, content = move || {
+        if ground {
+            Ground(colors.background);
+        }
         match top.clone() {
             Screen::Tabs => Home(wide, places.clone(), queued.get()),
             // (each page its own: one replacing another starts at its top)
@@ -482,7 +491,41 @@ pub fn BackBar(title: String, #[default(None)] actions: Option<Rc<dyn Fn()>>) {
     );
 }
 
-/// The ground (Sergi's): the theme's background with soft glows of its colours spread over it, so the glass of the
+static IMAGE_GROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "android"));
+
+/// Whether the pages rest on the plyGround images (Android's, and what a test asks for with [`set_image_ground`]);
+/// the desktop keeps the painted ground until its window's frosted glass replaces it.
+pub fn image_ground() -> bool {
+    IMAGE_GROUND.load(Ordering::Relaxed)
+}
+
+/// Turns the image ground on or off (the test host's).
+pub fn set_image_ground(on: bool) {
+    IMAGE_GROUND.store(on, Ordering::Relaxed);
+}
+
+/// The plyGround ground that goes with a theme whose background is `background`: the night one for a dark theme,
+/// the day one for a light one.
+pub fn ground_is_night(background: Color) -> bool {
+    background.luminance() < 0.5
+}
+
+/// The plyGround ground (Sergi's): the night or the day image cropped to fill the screen, under a veil of the
+/// theme's background at 0.3, so the glass over it has something to blur.
+#[kompozable]
+fn Ground(background: Color) {
+    let night = ground_is_night(background);
+    let painter = painter_resource(if night { Res::drawable::ground_night() } else { Res::drawable::ground_day() });
+    Image(
+        painter,
+        None,
+        modifier = Modifier.fill_max_size().test_tag(if night { "ground_night" } else { "ground_day" }),
+        content_scale = ContentScale::Crop,
+    );
+    Box(modifier = Modifier.fill_max_size().background(background.copy(alpha = 0.3)).test_tag("ground_veil"), content = || {});
+}
+
+/// The painted ground (Sergi's before its images): the theme's background with soft glows of its colours spread over it, so the glass of the
 /// pill has something to show through.
 fn glow(colors: &ColorScheme) -> impl Fn(&mut DrawScope<'_>) + 'static {
     let base = colors.background;

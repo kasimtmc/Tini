@@ -308,3 +308,44 @@ fn artists_header_counts_artists() {
         rule.on_node_with_text("2 artists · 12 tracks").assert_exists();
     });
 }
+
+#[test]
+fn the_ground_is_the_night_image_for_a_dark_theme_and_the_day_one_for_a_light() {
+    use tini::settings::Theme;
+    on_the_ui_thread(|| {
+        setup();
+        tini::ui::shell::set_image_ground(true);
+        tini::settings::change(|s| {
+            s.theme = Theme::Dark;
+            s.system_colors = false;
+        });
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        rule.on_node_with_tag("ground_night").assert_exists();
+        rule.on_node_with_tag("ground_veil").assert_exists();
+        rule.on_all_nodes_with_tag("ground_day").assert_count_equals(0);
+        // (the image is drawn, the whole screen's size)
+        let canvas = rule.draw();
+        assert!(!canvas.drawn_images.is_empty(), "no image drawn");
+
+        tini::settings::change(|s| s.theme = Theme::Light);
+        rule.wait_for_idle();
+        rule.on_node_with_tag("ground_day").assert_exists();
+        rule.on_all_nodes_with_tag("ground_night").assert_count_equals(0);
+
+        // The desktop's: no image, the painted ground stays.
+        tini::ui::shell::set_image_ground(false);
+        rule.wait_for_idle();
+        tini::settings::change(|s| s.theme = Theme::Dark);
+        rule.wait_for_idle();
+        rule.on_all_nodes_with_tag("ground_night").assert_count_equals(0);
+        rule.on_all_nodes_with_tag("ground_veil").assert_count_equals(0);
+    });
+}
+
+#[test]
+fn a_dark_background_picks_night_and_a_light_one_day() {
+    use kompoz::prelude::*;
+    assert!(tini::ui::shell::ground_is_night(dark_color_scheme().background));
+    assert!(!tini::ui::shell::ground_is_night(light_color_scheme().background));
+}
