@@ -84,7 +84,15 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
     let device = cat.device.clone();
     let state = remember_lazy_list_state();
     Column(modifier = Modifier.fill_max_size(), content = move || {
-        BackBar(String::new());
+        // (a local page's tracks can be sent; another device's are not on this phone)
+        let send: Option<Rc<dyn Fn()>> = match (&device, &page) {
+            (None, Some(p)) => {
+                let ids = p.ids.clone();
+                Some(Rc::new(move || crate::ui::send::SendButton(ids.clone())))
+            }
+            _ => None,
+        };
+        BackBar(String::new(), actions = send);
         let Some(page) = page.as_ref() else { return };
         let ids = page.ids.clone();
         let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());

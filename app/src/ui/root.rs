@@ -13,6 +13,7 @@ pub fn Root() {
     crate::konrul::KonrulLoader();
     crate::player::PlayerTicker();
     crate::player::StreamResolver();
+    crate::ui::send::ShownPublisher();
     LifecycleEventEffect(LifecycleEvent::OnPause, on_event = crate::library::save_queue);
     let status = crate::library::status();
     if explains(status) {

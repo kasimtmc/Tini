@@ -65,6 +65,9 @@
     <string name="source_url">github.com/kasimtmc/Tini</string>
     <string name="download_here">Download to this phone</string>
     <string name="downloading">Downloading %1$s</string>
+    <string name="send_to">Send to a device…</string>
+    <string name="sending">Sending %1$s</string>
+    <string name="sent">Sent to %1$s</string>
     <string name="cancel">Cancel</string>
     <string name="downloaded">Downloaded to Music/Tını</string>
     <string name="saved_in_konrul">Saved in Konrul&apos;s download folder: Konrul has no access to all files.</string>

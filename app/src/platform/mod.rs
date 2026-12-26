@@ -19,6 +19,15 @@ pub enum Permission {
     Denied,
 }
 
+/// What the phone shows for Konrul's fling: the playing local track, as a file Konrul can read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Shown {
+    /// The track's MediaStore `content://` uri.
+    pub uri: String,
+    pub mime: String,
+    pub name: String,
+}
+
 pub trait Bridge: Send + Sync {
     /// The phone's audio, as tini-library's tracks.
     fn query_audio(&self) -> Vec<tini_library::Track>;
@@ -51,6 +60,11 @@ pub trait Bridge: Send + Sync {
     /// Tells the system's media scanner about new files (`MediaScannerConnection.scanFile`), so they show up in
     /// the library.
     fn scan_files(&self, _paths: &[String]) {}
+    /// Sends the `content://` `uris` (the phone's own tracks) to `device` (a Konrul device id) through Konrul's
+    /// `SEND_TO_DEVICE`; `None`: Konrul's own fling target. The answer comes later as `ui::send::sent`.
+    fn send_to_device(&self, _uris: &[String], _device: Option<&str>) {}
+    /// What Konrul's fling gets of this phone now (`None`: nothing to send).
+    fn set_shown(&self, _shown: Option<Shown>) {}
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

@@ -140,6 +140,8 @@ pub enum Message {
     Downloaded,
     /// A download finished, but in Konrul's own download folder (it can't write elsewhere).
     SavedInKonrul,
+    /// A send finished: the device's name.
+    Sent(String),
     /// A transfer failed; Konrul's error text.
     TransferFailed(String),
 }
@@ -182,6 +184,7 @@ fn message_text(m: Message) -> String {
         Message::NotSupported(label) => crate::ui::lists::not_supported_text(label),
         Message::Skipped(title) => string_resource_formatted(Res::string::skipped_unplayable(), &[&title]),
         Message::Downloaded => string_resource(Res::string::downloaded()),
+        Message::Sent(device) => string_resource_formatted(Res::string::sent(), &[&device]),
         Message::SavedInKonrul => string_resource(Res::string::saved_in_konrul()),
         Message::TransferFailed(why) if why.is_empty() => string_resource(Res::string::transfer_failed_unknown()),
         Message::TransferFailed(why) => string_resource_formatted(Res::string::transfer_failed(), &[&why]),
@@ -240,6 +243,7 @@ pub fn Shell() {
     });
     NoticeDrain();
     crate::transfers::TransferWatcher();
+    crate::ui::send::SendPicker();
     // (Konrul's devices kept fresh while they or a device's page show)
     if matches!(top, Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..))
         || (top == Screen::Tabs && tab() == Tab::Devices)

@@ -24,7 +24,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::platform::bridge;
+use crate::platform::{Shown, bridge};
 use kompoz::audio_player::{AudioPlayer, AudioPlayerState};
 use kompoz::media_engine::{AudioMode, CacheConfig};
 use kompoz::prelude::*;
@@ -548,6 +548,15 @@ impl Player {
         self.revision.get();
         let i = self.inner.borrow();
         i.queue.current_id().and_then(|id| i.remote.get(&id)).map(|(r, _)| r.device.clone())
+    }
+
+    /// What Konrul's fling may take from this phone: the current track, if it is a local one (another device's, or no
+    /// queue at all: nothing).
+    pub fn shown(&self) -> Option<Shown> {
+        self.revision.get();
+        let i = self.inner.borrow();
+        let id = i.queue.current_id().filter(|id| !i.remote.contains_key(id))?;
+        i.track(id).map(|t| Shown { uri: t.uri.clone(), mime: t.mime.clone(), name: t.name.clone() })
     }
 
     /// Remote tracks the queue may hold (another device's, before they are played or queued).

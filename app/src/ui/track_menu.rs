@@ -42,6 +42,18 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
                 drain_notices();
             },
         );
+        // (only a local track: another device's isn't on this phone, and there must be a device to send to)
+        if d3.is_none() && crate::ui::send::can_send() {
+            let e = open.clone();
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::send_to())),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::Send(), None)) as std::rc::Rc<dyn Fn()>),
+                on_click = move || {
+                    e.set(false);
+                    crate::ui::send::send(vec![id]);
+                },
+            );
+        }
         // (only another device's track: a local one is on this phone already)
         if let Some(d) = d3 {
             DropdownMenuItem(

@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Bridge, Permission};
+use super::{Bridge, Permission, Shown};
 use kompoz::platform::android::jni::{Env, Global, JNIEnv, JObject, MethodId, Vm, jclass, jvalue};
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -145,6 +145,22 @@ impl Bridge for Android {
         });
     }
 
+    fn send_to_device(&self, uris: &[String], device: Option<&str>) {
+        self.call(c"sendToDevice", c"([B[B)V", |env, obj, m| {
+            let uris = env.new_bytes(uris.join("\n").as_bytes())?;
+            let device = env.new_bytes(device.unwrap_or_default().as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(uris.object()), jvalue::from(device.object())]).then_some(())
+        });
+    }
+
+    fn set_shown(&self, shown: Option<Shown>) {
+        let row = shown.map(|s| format!("{}\t{}\t{}", s.uri, s.mime, s.name.replace(['\t', '\n'], " "))).unwrap_or_default();
+        self.call(c"setShown", c"([B)V", |env, obj, m| {
+            let bytes = env.new_bytes(row.as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(bytes.object())]).then_some(())
+        });
+    }
+
     fn cache_dir(&self) -> PathBuf {
         self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
     }
@@ -182,4 +198,13 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeInit(env: *mut JNIEnv
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeLibraryChanged(_: *mut JNIEnv, _: jclass) {
     super::library_changed();
+}
+
+/// Konrul answered a send (the activity's result): the transfer's id, or its error code (UTF-8 bytes, empty for none).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeSent(env: *mut JNIEnv, _: jclass, transfer_id: JObject, error: JObject) {
+    // SAFETY: the env of this native call.
+    let env = unsafe { Env::from_raw(env) };
+    let text = |array: JObject| env.utf8(array).filter(|t| !t.is_empty());
+    crate::ui::send::sent(text(transfer_id), text(error));
 }

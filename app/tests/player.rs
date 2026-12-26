@@ -640,3 +640,19 @@ fn library_reload_keeps_known_remote_ids() {
     assert_eq!(p.pending_stream(), Some(req));
     assert!(fake.opens().is_empty());
 }
+
+#[test]
+fn shown_is_the_local_current_track() {
+    let (p, _, _, _) = player_with("shown", vec![flac(1)]);
+    // (no queue: nothing shown)
+    assert_eq!(p.shown(), None);
+    p.play_list(vec![1], 0);
+    assert_eq!(
+        p.shown(),
+        Some(tini::platform::Shown { uri: uri(1), mime: "audio/flac".into(), name: "1.flac".into() })
+    );
+    // (another device's track is not on this phone: nothing to fling)
+    p.know(vec![remote(2)]);
+    p.play_list(vec![rid(2)], 0);
+    assert_eq!(p.shown(), None);
+}

@@ -63,7 +63,12 @@ fn Backdrop(album_id: i64, uri: String) {
 #[kompozable]
 fn Page(current: Option<Track>, wide: bool) {
     Column(modifier = Modifier.fill_max_size(), content = move || {
-        let actions: Rc<dyn Fn()> = Rc::new(|| {
+        // (a local track only: another device's isn't on this phone)
+        let local = current.as_ref().filter(|_| player().current_device().is_none()).map(|t| t.id);
+        let actions: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(id) = local {
+                crate::ui::send::SendButton(Rc::new(vec![id]));
+            }
             IconButton(
                 on_click = || push(Screen::Queue),
                 content = || {

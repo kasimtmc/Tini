@@ -12,6 +12,7 @@ pub mod rail;
 pub mod root;
 pub mod search;
 pub mod seek_bar;
+pub mod send;
 pub mod settings;
 pub mod shell;
 pub mod track_menu;

@@ -16,6 +16,8 @@ pub enum TransferState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     pub id: String,
+    /// Where it goes or comes from (a device id; empty when Konrul doesn't say).
+    pub device: String,
     pub name: String,
     pub files_done: u32,
     pub files_total: u32,
@@ -46,6 +48,7 @@ pub fn transfer(v: &Value) -> Option<Transfer> {
     };
     (!id.is_empty()).then(|| Transfer {
         id,
+        device: text(v, "device_id"),
         name: text(v, "name"),
         files_done: number(v, "files_done") as u32,
         files_total: number(v, "files_total") as u32,
@@ -92,6 +95,7 @@ mod tests {
         .unwrap();
         assert_eq!((t.id.as_str(), t.files_total, t.state, t.error.as_deref()), ("t1", 2, TransferState::Running, None));
         assert_eq!(t.fraction(), Some(0.5));
+        assert_eq!(t.device, "p1");
         assert!(!t.is_finished());
         assert!(transfer(&json!({ "id": "t1", "state": "odd" })).is_none());
         let q = transfer(&json!({ "id": "t2", "state": "queued", "bytes_total": 10 })).unwrap();

@@ -1,5 +1,6 @@
 package com.plyg.tini
 
+import android.content.Intent
 import android.os.Bundle
 import dev.kompozr.KompozActivity
 
@@ -13,6 +14,12 @@ class MainActivity : KompozActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         TiniBridge.permissionsResult()
+    }
+
+    @Deprecated("Activity's own result path (KompozActivity is a plain Activity)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        TiniBridge.activityResult(requestCode, resultCode, data)
     }
 
     override fun onResume() {

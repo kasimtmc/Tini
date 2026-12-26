@@ -214,6 +214,55 @@ object TiniBridge {
         return ByteArray(0)
     }
 
+    // ---- sending: Konrul's SEND_TO_DEVICE (contract §1), and what its fling asks of this app (§3) ----
+
+    private const val SEND_REQUEST = 105
+
+    /** The package of the Konrul that answered (its debug build when only that one is installed). */
+    private val konrulPackage get() = if (konrulAuthority.contains("debug")) "com.plyg.airlink.debug" else "com.plyg.airlink"
+
+    /**
+     * Sends the tracks (their `content://` uris, a line each) to a device through Konrul; empty `device`: Konrul's
+     * fling target. Konrul copies them while it holds the read grant. The answer comes to [activityResult].
+     */
+    fun sendToDevice(uris: ByteArray, device: ByteArray) {
+        val list = String(uris).split('\n').filter { it.isNotEmpty() }.map { Uri.parse(it) }
+        if (list.isEmpty()) return
+        val intent = Intent("com.plyg.airlink.action.SEND_TO_DEVICE")
+            .setPackage(konrulPackage)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (list.size == 1) intent.putExtra(Intent.EXTRA_STREAM, list[0])
+        else intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(list))
+        val clip = android.content.ClipData.newRawUri(null, list[0])
+        list.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+        intent.clipData = clip
+        val id = String(device)
+        if (id.isNotEmpty()) intent.putExtra("com.plyg.airlink.extra.DEVICE_ID", id)
+        activity.runOnUiThread {
+            try {
+                @Suppress("DEPRECATION") activity.startActivityForResult(intent, SEND_REQUEST)
+            } catch (e: Exception) {
+                nativeSent(ByteArray(0), "no_device".toByteArray())
+            }
+        }
+    }
+
+    /** Konrul's answer to a send: the transfer's id, or the error's code. */
+    fun activityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != SEND_REQUEST) return
+        val id = if (resultCode == Activity.RESULT_OK) data?.getStringExtra("com.plyg.airlink.extra.TRANSFER_ID") else null
+        val error = if (resultCode == Activity.RESULT_OK) null else data?.getStringExtra("com.plyg.airlink.extra.ERROR")
+        nativeSent((id ?: "").toByteArray(), (error ?: "").toByteArray())
+    }
+
+    /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
+    @Volatile var shown: String = ""
+        private set
+
+    fun setShown(row: ByteArray) {
+        shown = String(row)
+    }
+
     /** The phone's public Music/Tını folder, made if missing (where downloads go). */
     fun musicDir(): ByteArray {
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tını")
@@ -236,4 +285,5 @@ object TiniBridge {
 
     @JvmStatic private external fun nativeInit(bridge: TiniBridge)
     @JvmStatic private external fun nativeLibraryChanged()
+    @JvmStatic private external fun nativeSent(transferId: ByteArray, error: ByteArray)
 }

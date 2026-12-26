@@ -65,6 +65,9 @@
     <string name="source_url">github.com/kasimtmc/Tini</string>
     <string name="download_here">Bu telefona indir</string>
     <string name="downloading">%1$s indiriliyor</string>
+    <string name="send_to">Bir cihaza gönder…</string>
+    <string name="sending">%1$s gönderiliyor</string>
+    <string name="sent">%1$s cihazına gönderildi</string>
     <string name="cancel">İptal</string>
     <string name="downloaded">Music/Tını klasörüne indirildi</string>
     <string name="saved_in_konrul">Konrul&apos;un indirme klasörüne kaydedildi: Konrul&apos;un tüm dosyalara erişimi yok.</string>

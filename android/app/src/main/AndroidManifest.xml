@@ -75,6 +75,14 @@
             </intent-filter>
         </activity>
 
+        <!-- What Konrul's fling asks of Tını (the playing local track), only Konrul may (its permission, which it
+             declares). -->
+        <provider
+            android:name=".KonrulShownProvider"
+            android:authorities="com.plyg.tini.airlink"
+            android:exported="true"
+            android:permission="com.plyg.permission.AIRLINK_API" />
+
         <service
             android:name="dev.kompozr.media.KompozPlaybackService"
             tools:node="remove" />

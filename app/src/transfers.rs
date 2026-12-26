@@ -1,4 +1,4 @@
-//! The one transfer running through Konrul (a download to this phone; Task 7's send follows the same way): what
+//! The one transfer running through Konrul (a download to this phone, or a send from it): what
 //! it is, its latest row, and the watcher that asks `transfers` every 500 ms until it ends and then says how it
 //! ended. One at a time: while one runs, nothing starts another. Every call to Konrul is on a worker.
 
@@ -117,11 +117,7 @@ pub fn poll() {
     let Some(t) = row else {
         if MISSES.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_MISSES && running().is_some_and(|now| now.id == r.id) {
             MISSES.store(0, Ordering::Relaxed);
-            if r.kind == Kind::Download {
-                failed("lost");
-            } else {
-                state().set(None);
-            }
+            failed("lost");
         }
         return;
     };
@@ -150,9 +146,18 @@ fn finish(kind: Kind, t: &Transfer) {
             notify(if here { Message::Downloaded } else { Message::SavedInKonrul });
         }
         (Kind::Download, _) => notify(Message::TransferFailed(t.error.clone().unwrap_or_default())),
-        // (a send's end is told by Task 7)
-        (Kind::Send, _) => {}
+        (Kind::Send, TransferState::Done) => notify(Message::Sent(device_name(&t.device))),
+        (Kind::Send, _) => notify(Message::TransferFailed(t.error.clone().unwrap_or_default())),
     }
+}
+
+/// Device `id`'s name as Konrul gave it; its id while it is unknown, and Konrul's own name when it isn't said.
+fn device_name(id: &str) -> String {
+    match crate::konrul::konrul_state() {
+        crate::konrul::KonrulState::Ready(list) => list.into_iter().find(|d| d.id == id).map(|d| d.name),
+        _ => None,
+    }
+    .unwrap_or_else(|| if id.is_empty() { "Konrul".to_string() } else { id.to_string() })
 }
 
 /// While a transfer runs: asks `transfers` every 500 ms until it ends. In the shell, always composed.
