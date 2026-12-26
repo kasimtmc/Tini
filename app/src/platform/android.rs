@@ -76,17 +76,17 @@ impl Android {
         self.call(name, c"()V", |env, obj, m| env.call_void(obj, m, &[]).then_some(()));
     }
 
-    /// A bridge method taking byte arrays (UTF-8 text, `args`) and answering a playlist change: `ok\t<uri>`,
-    /// `consent` or `failed`.
-    fn written_call(&self, name: &CStr, signature: &CStr, args: &[&str]) -> Written {
+    /// A bridge method taking byte arrays (`args`: UTF-8 text, or a picture's bytes) and answering a change of a
+    /// playlist or its picture (`what`, for the log): `ok\t<uri>`, `consent` or `failed`.
+    fn written_call(&self, what: &str, name: &CStr, signature: &CStr, args: &[&[u8]]) -> Written {
         let answer = self.call(name, signature, |env, obj, m| {
-            let arrays = args.iter().map(|a| env.new_bytes(a.as_bytes())).collect::<Option<Vec<_>>>()?;
+            let arrays = args.iter().map(|a| env.new_bytes(a)).collect::<Option<Vec<_>>>()?;
             let values: Vec<jvalue> = arrays.iter().map(|a| jvalue::from(a.object())).collect();
             env.utf8(env.call_object(obj, m, &values)?.object())
         });
         let written = written_from(answer.as_deref().unwrap_or_default());
         if written == Written::Failed {
-            log("playlist: a change failed");
+            log(&format!("{what}: a change failed"));
         }
         written
     }
@@ -212,15 +212,41 @@ impl Bridge for Android {
     }
 
     fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
-        self.written_call(c"writePlaylist", c"([B[B[B)[B", &[id.unwrap_or_default(), name, text])
+        let args = [id.unwrap_or_default().as_bytes(), name.as_bytes(), text.as_bytes()];
+        self.written_call("playlist", c"writePlaylist", c"([B[B[B)[B", &args)
     }
 
     fn rename_playlist(&self, id: &str, name: &str) -> Written {
-        self.written_call(c"renamePlaylist", c"([B[B)[B", &[id, name])
+        self.written_call("playlist", c"renamePlaylist", c"([B[B)[B", &[id.as_bytes(), name.as_bytes()])
     }
 
     fn trash_playlist(&self, id: &str) -> Written {
-        self.written_call(c"trashPlaylist", c"([B)[B", &[id])
+        self.written_call("playlist", c"trashPlaylist", c"([B)[B", &[id.as_bytes()])
+    }
+
+    fn read_image(&self, path: &str) -> Option<Vec<u8>> {
+        // (empty is the bridge's "none": no picture, or one Tını can't read)
+        self.call(c"readImage", c"([B)[B", |env, obj, m| {
+            let path = env.new_bytes(path.as_bytes())?;
+            env.bytes(env.call_object(obj, m, &[jvalue::from(path.object())])?.object())
+        })
+        .filter(|b| !b.is_empty())
+    }
+
+    fn save_image(&self, path: &str, jpeg: &[u8]) -> Written {
+        self.written_call("picture", c"saveImage", c"([B[B)[B", &[path.as_bytes(), jpeg])
+    }
+
+    fn rename_image(&self, from: &str, to: &str) -> Written {
+        self.written_call("picture", c"renameImage", c"([B[B)[B", &[from.as_bytes(), to.as_bytes()])
+    }
+
+    fn trash_image(&self, path: &str) -> Written {
+        self.written_call("picture", c"trashImage", c"([B)[B", &[path.as_bytes()])
+    }
+
+    fn pick_image(&self) {
+        self.void_call(c"pickImage");
     }
 
     fn ask_consent(&self, id: &str, trash: bool) {
@@ -282,4 +308,13 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeSent(env: *mut JNIEnv
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeConsent(_: *mut JNIEnv, _: jclass, granted: u8) {
     crate::playlists::consented(granted != 0);
+}
+
+/// The photo picker's answer (the activity's result, on the main thread as `nativeConsent`'s): the picture as a
+/// JPEG, empty when cancelled or unreadable.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativePicked(env: *mut JNIEnv, _: jclass, jpeg: JObject) {
+    // SAFETY: the env of this native call.
+    let env = unsafe { Env::from_raw(env) };
+    crate::playlists::picked(env.bytes(jpeg).filter(|b| !b.is_empty()));
 }

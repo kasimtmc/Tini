@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -17,9 +18,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -254,6 +257,10 @@ object TiniBridge {
             nativeConsent(resultCode == Activity.RESULT_OK)
             return
         }
+        if (requestCode == PICK_IMAGE_REQUEST) {
+            picked(if (resultCode == Activity.RESULT_OK) data?.data else null)
+            return
+        }
         if (requestCode != SEND_REQUEST) return
         val id = if (resultCode == Activity.RESULT_OK) data?.getStringExtra("com.plyg.airlink.extra.TRANSFER_ID") else null
         val error = if (resultCode == Activity.RESULT_OK) null else data?.getStringExtra("com.plyg.airlink.extra.ERROR")
@@ -410,6 +417,191 @@ object TiniBridge {
         }
     }
 
+    // ---- a playlist's picture: Tını's own JPEGs in Pictures/Tını/Listeler, through MediaStore's Images ----
+    // (paths are library-relative, `Pictures/Tını/Listeler/Yol.jpg`; with READ_MEDIA_AUDIO only, Tını sees and
+    // writes the rows it made, so another app's picture is one it can't read)
+
+    private const val PICK_IMAGE_REQUEST = 7303
+    private const val PICTURE_SIDE = 1024
+
+    private val imagesUri: Uri get() = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+
+    /** A path's folder as MediaStore keeps it (`Pictures/Tını/Listeler/`) and its file name. */
+    private fun splitPath(path: String): Pair<String, String> {
+        val cut = path.lastIndexOf('/')
+        return if (cut < 0) Pair("", path) else Pair(path.substring(0, cut + 1), path.substring(cut + 1))
+    }
+
+    /** The Images row at `path` that Tını can see (its own), or none. */
+    private fun imageRow(path: String): Uri? {
+        val (dir, name) = splitPath(path)
+        if (name.isEmpty()) return null
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(dir, name))
+        }
+        return try {
+            activity.contentResolver.query(imagesUri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { cur ->
+                if (cur.moveToFirst()) ContentUris.withAppendedId(imagesUri, cur.getLong(0)) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** The row's file name and folder now (MediaStore may have changed the name it was given), or none. */
+    private fun imagePath(row: Uri): String? = try {
+        val columns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME)
+        // (its own pending row too: a picture just made is pending until written)
+        val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE) }
+        activity.contentResolver.query(row, columns, args, null)?.use { cur ->
+            if (cur.moveToFirst() && !cur.isNull(0) && !cur.isNull(1)) cur.getString(0) + cur.getString(1) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** The picture's bytes; empty when there is none Tını can read. */
+    fun readImage(path: ByteArray): ByteArray {
+        val row = imageRow(String(path)) ?: return ByteArray(0)
+        return try {
+            activity.contentResolver.openInputStream(row)?.use { it.readBytes() } ?: ByteArray(0)
+        } catch (e: Exception) {
+            ByteArray(0)
+        }
+    }
+
+    /** Creates or overwrites Tını's picture at `path`; answers `ok\t<uri>`, `consent` or `failed`. */
+    fun saveImage(path: ByteArray, jpeg: ByteArray): ByteArray {
+        val wanted = String(path)
+        val resolver = activity.contentResolver
+        imageRow(wanted)?.let { row ->
+            return try {
+                val out = resolver.openOutputStream(row, "wt") ?: return failed
+                out.use { it.write(jpeg) }
+                ok(row)
+            } catch (e: SecurityException) {
+                consent
+            } catch (e: Exception) {
+                failed
+            }
+        }
+        val (dir, name) = splitPath(wanted)
+        if (name.isEmpty()) return failed
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, dir)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val made = try {
+            resolver.insert(imagesUri, values)
+        } catch (e: Exception) {
+            null
+        } ?: return failed
+        return try {
+            // (a file of that name Tını can't see, another app's: MediaStore names this one `Yol (1).jpg`, not ours)
+            if (imagePath(made) != wanted) throw java.io.IOException("named otherwise")
+            val out = resolver.openOutputStream(made, "w") ?: throw java.io.IOException("no stream")
+            out.use { it.write(jpeg) }
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (resolver.update(made, done, null, null) == 0) throw java.io.IOException("not published")
+            ok(made)
+        } catch (e: Exception) {
+            try { resolver.delete(made, null, null) } catch (e: Exception) {}
+            failed
+        }
+    }
+
+    /** Renames (or moves) Tını's picture `from` to `to`; answers as [saveImage]. */
+    fun renameImage(from: ByteArray, to: ByteArray): ByteArray {
+        val wanted = String(to)
+        val row = imageRow(String(from)) ?: return failed
+        val (dir, name) = splitPath(wanted)
+        if (name.isEmpty()) return failed
+        // (with the type, as renamePlaylist's: MediaStore keeps the extension then)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, dir)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        }
+        val answer = update(row, values)
+        if (String(answer).startsWith("ok\t") && imagePath(row) != wanted) {
+            // (renamed otherwise, a name taken: put back)
+            val back = splitPath(String(from))
+            val undo = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, back.second)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, back.first)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            }
+            update(row, undo)
+            return failed
+        }
+        return answer
+    }
+
+    /** Moves Tını's picture to the trash; answers as [saveImage]. */
+    fun trashImage(path: ByteArray): ByteArray {
+        val row = imageRow(String(path)) ?: return failed
+        val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+        return update(row, values)
+    }
+
+    /** The system's photo picker (no permission needed); its answer comes to [activityResult], on as `nativePicked`. */
+    fun pickImage() {
+        val photoPicker = Build.VERSION.SDK_INT >= 33 || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2
+        val intent = if (photoPicker) Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+            else Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+        activity.runOnUiThread {
+            try {
+                @Suppress("DEPRECATION") activity.startActivityForResult(intent, PICK_IMAGE_REQUEST)
+            } catch (e: Exception) {
+                nativePicked(ByteArray(0))
+            }
+        }
+    }
+
+    /**
+     * The picked picture decoded, scaled so its longest side is at most 1024 px, as a JPEG (quality 90) to
+     * `nativePicked` on the main thread; empty for a cancel or a picture that can't be read.
+     */
+    private fun picked(uri: Uri?) {
+        if (uri == null) {
+            nativePicked(ByteArray(0))
+            return
+        }
+        val resolver = activity.contentResolver
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            val jpeg = try {
+                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > PICTURE_SIDE) {
+                        val scale = PICTURE_SIDE.toDouble() / longest
+                        decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
+                    }
+                }
+                try {
+                    val out = ByteArrayOutputStream()
+                    if (bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) out.toByteArray() else ByteArray(0)
+                } finally {
+                    bitmap.recycle()
+                }
+            } catch (e: Exception) {
+                ByteArray(0)
+            } catch (e: OutOfMemoryError) {
+                ByteArray(0)
+            }
+            main.post { nativePicked(jpeg) }
+        }.start()
+    }
+
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
     @Volatile var shown: String = ""
         private set
@@ -442,4 +634,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeLibraryChanged()
     @JvmStatic private external fun nativeSent(transferId: ByteArray, error: ByteArray)
     @JvmStatic private external fun nativeConsent(granted: Boolean)
+    @JvmStatic private external fun nativePicked(jpeg: ByteArray)
 }
