@@ -35,8 +35,9 @@ impl Bridge for FakeBridge {
     }
     fn request_permission(&self) {}
     fn open_app_settings(&self) {}
-    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
-        false
+    /// Album 202's cover only.
+    fn cover(&self, album_id: i64, _: &str, _: u32, out: &Path) -> bool {
+        album_id == 202 && std::fs::write(out, b"jpeg").is_ok()
     }
     fn cache_dir(&self) -> PathBuf {
         self.dir.join("cache")
@@ -60,9 +61,9 @@ fn uri(id: i64) -> String {
     format!("content://media/external/audio/media/{id}")
 }
 
-/// One album of three FLAC tracks (44.1 kHz, 16-bit).
+/// One album of three FLAC tracks (44.1 kHz, 16-bit), without a cover; track 4 alone in album 202, with one.
 fn tracks() -> Vec<Track> {
-    (1..=3)
+    (1..=4)
         .map(|id| Track {
             id,
             uri: uri(id),
@@ -71,8 +72,8 @@ fn tracks() -> Vec<Track> {
             mime: "audio/flac".into(),
             title: format!("Song {id}"),
             artist: Some("Ayla".into()),
-            album: Some("First Light".into()),
-            album_id: 101,
+            album: Some(if id == 4 { "Covered".into() } else { "First Light".into() }),
+            album_id: if id == 4 { 202 } else { 101 },
             track: id as u32,
             duration_ms: LENGTH,
             sample_rate: 44_100,
@@ -377,5 +378,22 @@ fn swiping_one_copy_keeps_the_other() {
         // The other copy shows where it belongs, not swiped off with the first.
         let left = rule.on_node_with_tag("queue_3").assert_is_displayed().get_bounds_in_root().left;
         assert!(left.abs() < 1.0, "{left}");
+    });
+}
+
+#[test]
+fn backdrop_is_the_blurred_cover() {
+    on_the_ui_thread(|| {
+        setup(false);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        // A track whose album has a cover: it lands (on the covers' worker), the backdrop shows it.
+        player().play_list(vec![4], 0);
+        push(Screen::NowPlaying);
+        wait_for_tag(&rule, "np_backdrop");
+        // One without: the screen's usual ground, following the track change.
+        player().play_list(vec![1, 2, 3], 0);
+        wait_for(&rule, "no backdrop", || rule.on_all_nodes_with_tag("np_backdrop").is_empty());
+        rule.on_node_with_text("Song 1").assert_exists();
     });
 }

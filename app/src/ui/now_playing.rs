@@ -1,9 +1,10 @@
 //! Now playing: the current track's large cover, title, artist, album and format, the seek bar with its times, and
 //! the controls (previous, play/pause, next, shuffle, repeat: off → all → one). The queue's button opens it. Side by
-//! side in a wide window.
+//! side in a wide window. Over the track's cover, blurred to the screen's edges, when it has one.
 
 use crate::Res;
 use crate::player::player;
+use crate::library::cover_path;
 use crate::ui::lists::{BIG_COVER_PX, Cover};
 use crate::ui::mini_player::{PlayPauseIcon, artist_or_unknown};
 use crate::ui::seek_bar::SeekBar;
@@ -30,6 +31,36 @@ fn act(f: impl Fn(&crate::player::Player)) {
 #[kompozable]
 pub fn NowPlaying(wide: bool) {
     let current = player().current();
+    let ground = current.clone();
+    Box(modifier = Modifier.fill_max_size(), content = move || {
+        if let Some(t) = ground.clone() {
+            Backdrop(t.album_id, t.uri.clone());
+        }
+        Page(current.clone(), wide);
+    });
+}
+
+/// The cover of `album_id`, if it has one, blurred past reading and filling the screen under a scrim (the theme's
+/// surface: the text over it keeps its contrast). None: the shell's ground shows, as on the other screens. Looked at
+/// again when a cover lands.
+#[kompozable]
+fn Backdrop(album_id: i64, uri: String) {
+    let Some(path) = cover_path(album_id, &uri, BIG_COVER_PX) else { return };
+    let scrim = MaterialTheme::color_scheme().surface.copy(alpha = 0.55);
+    Box(modifier = Modifier.fill_max_size().test_tag("np_backdrop"), content = move || {
+        AsyncImage(
+            path.to_string_lossy().to_string(),
+            None,
+            modifier = Modifier.fill_max_size().blur(64.dp()),
+            content_scale = ContentScale::Crop,
+        );
+        Box(modifier = Modifier.fill_max_size().background(scrim));
+    });
+}
+
+/// The screen over its ground.
+#[kompozable]
+fn Page(current: Option<Track>, wide: bool) {
     Column(modifier = Modifier.fill_max_size(), content = move || {
         let actions: Rc<dyn Fn()> = Rc::new(|| {
             IconButton(
