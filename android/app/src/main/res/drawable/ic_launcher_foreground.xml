@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A placeholder mark until Tını has its icon: a note (stem, flag and head), in the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M56,32 h6 v34 h-6z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M62,32 c6,2 12,6 12,14 c-3,-4 -7,-6 -12,-6z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M50,58 a9,7 -20 1,1 0,14 a9,7 -20 1,1 0,-14z" />
+</vector>
