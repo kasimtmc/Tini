@@ -114,6 +114,23 @@ impl Bridge for Android {
         .unwrap_or(false)
     }
 
+    fn log(&self, text: &str) {
+        log(text);
+    }
+
+    fn konrul_call(&self, line: &str) -> Option<String> {
+        let text = self
+            .call(c"konrulCall", c"([B)[B", |env, obj, m| {
+                let bytes = env.new_bytes(line.as_bytes())?;
+                env.utf8(env.call_object(obj, m, &[jvalue::from(bytes.object())])?.object())
+            })
+            .filter(|t| !t.is_empty());
+        if text.is_none() {
+            log("konrul: no answer");
+        }
+        text
+    }
+
     fn cache_dir(&self) -> PathBuf {
         self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
     }

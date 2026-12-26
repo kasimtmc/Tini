@@ -3,6 +3,7 @@
 
 #![allow(non_snake_case)]
 
+pub mod konrul;
 pub mod library;
 pub mod platform;
 pub mod player;

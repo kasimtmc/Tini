@@ -10,6 +10,7 @@ use kompoz::prelude::*;
 #[kompozable]
 pub fn Root() {
     crate::library::LibraryLoader();
+    crate::konrul::KonrulLoader();
     crate::player::PlayerTicker();
     LifecycleEventEffect(LifecycleEvent::OnPause, on_event = crate::library::save_queue);
     let status = crate::library::status();

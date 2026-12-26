@@ -37,6 +37,13 @@ pub trait Bridge: Send + Sync {
     fn is_ready(&self) -> bool {
         true
     }
+    /// A line for the developer's log (Android's logcat, tag `tini`); never a name, a url or a token.
+    fn log(&self, _text: &str) {}
+    /// One line of Konrul's API and its answer line; `None` when Konrul can't be asked (not installed, or it
+    /// threw). Blocks up to 25 s: never on the UI thread.
+    fn konrul_call(&self, _line: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

@@ -186,6 +186,29 @@ object TiniBridge {
         }
     }
 
+    /** The authority of Konrul's provider that answered last (the debug build's when the release one is absent). */
+    @Volatile private var konrulAuthority = "com.plyg.airlink.api"
+
+    /**
+     * One line of Konrul's API 5 and its answer line; empty when Konrul is absent or throws. Blocks up to 25 s:
+     * called from a worker, never the UI thread.
+     */
+    fun konrulCall(line: ByteArray): ByteArray {
+        val authorities = listOf(konrulAuthority, "com.plyg.airlink.api", "com.plyg.airlink.debug.api").distinct()
+        for (authority in authorities) {
+            try {
+                val back = activity.contentResolver.call(Uri.parse("content://$authority"), "request", String(line), null)
+                konrulAuthority = authority
+                return back?.getString("response")?.toByteArray() ?: ByteArray(0)
+            } catch (e: IllegalArgumentException) {
+                // (no such provider: the next authority)
+            } catch (e: Exception) {
+                return ByteArray(0)
+            }
+        }
+        return ByteArray(0)
+    }
+
     /** The app's cache folder. */
     fun cacheDir(): ByteArray = activity.cacheDir.absolutePath.toByteArray()
 

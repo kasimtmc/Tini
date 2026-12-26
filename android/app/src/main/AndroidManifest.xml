@@ -17,6 +17,19 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Konrul's streams of another device's music, which it serves on this phone's 127.0.0.1 (the network security
+         config allows plain HTTP to that address only), and its API (the permission is declared by Konrul, whose key
+         Tını shares). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.plyg.permission.AIRLINK_API" />
+    <queries>
+        <provider android:authorities="com.plyg.airlink.api" />
+        <provider android:authorities="com.plyg.airlink.debug.api" />
+        <intent>
+            <action android:name="com.plyg.airlink.action.SEND_TO_DEVICE" />
+        </intent>
+    </queries>
+
     <!-- No background playback: Tını has no foreground service. `:kompoz-media` (v0.4.0, there for KompozR's own
          MediaCodec engine) brings Media3's playback service, its media-button receiver and their permissions; they
          are taken out of the merged manifest. -->
@@ -40,6 +53,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/KompozTheme">
 
         <!-- configChanges keeps the activity (and the app in it) across rotation, size, density, dark mode, language
