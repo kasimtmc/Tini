@@ -587,10 +587,13 @@ object TiniBridge {
                         decoder.setTargetSize(maxOf(1, (w * scale).toInt()), maxOf(1, (h * scale).toInt()))
                     }
                 }
+                // (JPEG has no transparency: a transparent picture is laid on white, else its clear parts turn black)
+                val opaque = if (bitmap.hasAlpha()) onWhite(bitmap) else bitmap
                 try {
                     val out = ByteArrayOutputStream()
-                    if (bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) out.toByteArray() else ByteArray(0)
+                    if (opaque.compress(Bitmap.CompressFormat.JPEG, 90, out)) out.toByteArray() else ByteArray(0)
                 } finally {
+                    if (opaque !== bitmap) opaque.recycle()
                     bitmap.recycle()
                 }
             } catch (e: Exception) {
@@ -600,6 +603,15 @@ object TiniBridge {
             }
             main.post { nativePicked(jpeg) }
         }.start()
+    }
+
+    /** `bitmap` drawn over white, as a new bitmap of its size. */
+    private fun onWhite(bitmap: Bitmap): Bitmap {
+        val white = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(white)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawBitmap(bitmap, 0f, 0f, null)
+        return white
     }
 
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
