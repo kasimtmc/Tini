@@ -156,6 +156,8 @@ pub enum Message {
     Playlist(crate::playlists::Refusal),
     /// Tracks were added to the playlist of this name.
     AddedTo(String),
+    /// A tags edit was refused or failed.
+    Tags(crate::tags::TagsMessage),
 }
 
 /// The message to show, numbered (the same message twice shows twice); none once it has shown.
@@ -173,6 +175,12 @@ static SHOWN_MESSAGE: AtomicU64 = AtomicU64::new(0);
 #[doc(hidden)]
 pub fn messages_told() -> u64 {
     NEXT_MESSAGE.load(Ordering::Relaxed) - 1
+}
+
+/// The message waiting to show (a test's).
+#[doc(hidden)]
+pub fn waiting_message() -> Option<Message> {
+    message_state().peek().map(|(_, m)| m)
 }
 
 /// Shows `m` as a snackbar (in place of one showing).
@@ -208,6 +216,8 @@ fn message_text(m: Message) -> String {
         Message::TransferFailed(why) => string_resource_formatted(Res::string::transfer_failed(), &[&why]),
         Message::Playlist(r) => crate::playlists::refusal_text(r).map(string_resource).unwrap_or_default(),
         Message::AddedTo(name) => string_resource_formatted(Res::string::playlist_added(), &[&name]),
+        Message::Tags(crate::tags::TagsMessage::Refused) => string_resource(Res::string::tags_refused()),
+        Message::Tags(crate::tags::TagsMessage::Failed) => string_resource(Res::string::tags_failed()),
     }
 }
 

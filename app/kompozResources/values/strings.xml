@@ -107,4 +107,6 @@
     <string name="create">Create</string>
     <string name="add_all_to_playlist">Add all to playlist</string>
     <string name="save_queue_as_playlist">Save queue as playlist</string>
+    <string name="tags_refused">Tını can&apos;t change these files</string>
+    <string name="tags_failed">Couldn&apos;t save the info</string>
 </resources>

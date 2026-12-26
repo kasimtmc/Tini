@@ -187,3 +187,306 @@ fn may_edit_by_format() {
     assert!(tags::may_edit(&track("a", "audio/flac")));
     assert!(!tags::may_edit(&track("a", "audio/x-matroska")));
 }
+
+// ---- opening, consent, saving and the rescan (over a fake bridge whose tracks are temp copies of the samples) ----
+
+use kompoz::test::on_the_ui_thread;
+use std::sync::{Mutex, OnceLock};
+use tini::picker::{self, Picked};
+use tini::platform::{Bridge, Permission, PlaylistFile, TrackFile, Written, install_bridge};
+use tini::tags::TagsMessage;
+use tini::ui::shell::{Message, waiting_message};
+use tini_library::Library;
+
+#[derive(Default)]
+struct Platform {
+    /// The tracks' files, by uri.
+    files: Vec<(String, PathBuf)>,
+    /// What each open asked: (uri, write).
+    opened: Vec<(String, bool)>,
+    consents: Vec<Vec<String>>,
+    /// The user's answer to the consent dialog.
+    deny: bool,
+    rescans: Vec<Vec<String>>,
+    picks: usize,
+    /// The playlist files (for the picker's routing) and the pictures saved.
+    lists: Vec<(PlaylistFile, Vec<u8>)>,
+    pictures: Vec<(String, Vec<u8>)>,
+}
+
+fn platform() -> &'static Mutex<Platform> {
+    static P: OnceLock<Mutex<Platform>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(Platform::default()))
+}
+
+fn cache() -> PathBuf {
+    std::env::temp_dir().join(format!("tini-tags-cache-{}", std::process::id()))
+}
+
+struct FakeBridge;
+
+impl Bridge for FakeBridge {
+    fn query_audio(&self) -> Vec<Track> {
+        Vec::new()
+    }
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        cache()
+    }
+    fn data_dir(&self) -> PathBuf {
+        cache()
+    }
+    fn open_track(&self, uri: &str, write: bool) -> Option<TrackFile> {
+        let mut p = platform().lock().unwrap();
+        p.opened.push((uri.to_string(), write));
+        p.files.iter().find(|(u, _)| u == uri).map(|(_, path)| TrackFile::Path(path.clone()))
+    }
+    fn ask_tags_consent(&self, uris: &[String]) {
+        let deny = {
+            let mut p = platform().lock().unwrap();
+            p.consents.push(uris.to_vec());
+            p.deny
+        };
+        tags::consented(!deny);
+    }
+    fn rescan(&self, uris: &[String]) {
+        platform().lock().unwrap().rescans.push(uris.to_vec());
+    }
+    fn pick_image(&self) {
+        platform().lock().unwrap().picks += 1;
+    }
+    fn playlists(&self) -> Vec<PlaylistFile> {
+        platform().lock().unwrap().lists.iter().map(|(f, _)| f.clone()).collect()
+    }
+    fn read_playlist(&self, id: &str) -> Option<Vec<u8>> {
+        platform().lock().unwrap().lists.iter().find(|(f, _)| f.id == id).map(|(_, b)| b.clone())
+    }
+    fn write_playlist(&self, id: Option<&str>, _: &str, text: &str) -> Written {
+        let mut p = platform().lock().unwrap();
+        let Some(l) = p.lists.iter_mut().find(|(f, _)| Some(f.id.as_str()) == id) else { return Written::Failed };
+        l.1 = text.as_bytes().to_vec();
+        Written::Done(l.0.id.clone())
+    }
+    fn read_image(&self, path: &str) -> Option<Vec<u8>> {
+        platform().lock().unwrap().pictures.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+    }
+    fn save_image(&self, path: &str, jpeg: &[u8]) -> Written {
+        let mut p = platform().lock().unwrap();
+        p.pictures.retain(|(x, _)| x != path);
+        p.pictures.push((path.to_string(), jpeg.to_vec()));
+        Written::Done(path.to_string())
+    }
+}
+
+fn uri(id: i64) -> String {
+    format!("content://media/external/audio/media/{id}")
+}
+
+fn local(id: i64, album_id: i64, name: &str) -> Track {
+    Track { id, album_id, uri: uri(id), name: name.into(), path: format!("Music/{name}"), ..Track::default() }
+}
+
+/// A fresh platform whose tracks 1 (FLAC) and 2 (MP3) are album 10's, 3 (M4A) album 20's, 4 a text file, 5 another
+/// device's track; each a copy of its sample in the test's own folder (`files`: uri → path).
+fn setup(test: &str) -> Vec<PathBuf> {
+    install_bridge(Box::leak(Box::new(FakeBridge)));
+    tini::library::install_library(Library::new(vec![
+        local(1, 10, "tone.flac"),
+        local(2, 10, "tone-v24.mp3"),
+        local(3, 20, "tone.m4a"),
+        local(4, 30, "notes.txt"),
+        Track {
+            id: 5,
+            album_id: 40,
+            uri: tini_konrul::remote_uri("laptop", &serde_json::json!(5)),
+            name: "tone.flac".into(),
+            ..Track::default()
+        },
+    ]));
+    let flac = sample("tone.flac", &format!("{test}-1"));
+    let mp3 = sample("tone-v24.mp3", &format!("{test}-2"));
+    let m4a = sample("tone.m4a", &format!("{test}-3"));
+    let txt = flac.with_file_name("notes.txt");
+    std::fs::write(&txt, b"not audio").unwrap();
+    let paths = vec![flac, mp3, m4a, txt];
+    *platform().lock().unwrap() = Platform {
+        files: paths.iter().enumerate().map(|(i, p)| (uri(i as i64 + 1), p.clone())).collect(),
+        ..Platform::default()
+    };
+    paths
+}
+
+fn genre(path: &Path) -> Option<String> {
+    fields(path).0.genre
+}
+
+fn pop() -> Edit {
+    Edit { genre: Some(Some("Pop".into())), ..Edit::default() }
+}
+
+#[test]
+fn save_one_track_writes_and_rescans() {
+    on_the_ui_thread(|| {
+        let paths = setup("save-one");
+        let opened = tags::open(&[1]).expect("opened");
+        assert_eq!(opened.ids, vec![1]);
+        assert_eq!(opened.fields[0].genre.as_deref(), Some("Türk Sanat Müziği"));
+        assert!(opened.cover.is_some());
+        tags::save(&[1], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));
+        let p = platform().lock().unwrap();
+        assert_eq!(p.consents, vec![vec![uri(1)]]);
+        assert_eq!(p.rescans, vec![vec![uri(1)]]);
+        assert!(p.opened.contains(&(uri(1), true)));
+    });
+}
+
+#[test]
+fn album_save_writes_every_file_and_one_consent() {
+    on_the_ui_thread(|| {
+        let paths = setup("album-save");
+        let opened = tags::open(&[1, 2, 3]).expect("opened");
+        assert_eq!(opened.fields.len(), 3);
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[1, 2, 3], pop());
+        tags::wait_saved();
+        for p in &paths[..3] {
+            assert_eq!(genre(p).as_deref(), Some("Pop"));
+        }
+        let p = platform().lock().unwrap();
+        assert_eq!(p.consents, vec![vec![uri(1), uri(2), uri(3)]]);
+        assert_eq!(p.rescans, vec![vec![uri(1), uri(2), uri(3)]]);
+        assert_eq!(tini::ui::shell::messages_told(), told);
+    });
+}
+
+#[test]
+fn denied_consent_writes_nothing() {
+    on_the_ui_thread(|| {
+        let paths = setup("denied");
+        platform().lock().unwrap().deny = true;
+        let before = std::fs::read(&paths[0]).unwrap();
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[1, 2], pop());
+        tags::wait_saved();
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), before);
+        let p = platform().lock().unwrap();
+        assert!(p.rescans.is_empty());
+        assert!(p.opened.iter().all(|(_, write)| !write));
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Refused)));
+    });
+}
+
+#[test]
+fn failure_midway_keeps_earlier_and_rescans_them() {
+    on_the_ui_thread(|| {
+        let paths = setup("midway");
+        // (the second file can't be read any more)
+        std::fs::write(&paths[1], b"broken").unwrap();
+        let told = tini::ui::shell::messages_told();
+        tags::save(&[1, 2, 3], pop());
+        tags::wait_saved();
+        assert_eq!(genre(&paths[0]).as_deref(), Some("Pop"));
+        assert_ne!(genre(&paths[2]).as_deref(), Some("Pop"));
+        let p = platform().lock().unwrap();
+        assert_eq!(p.rescans, vec![vec![uri(1)]]);
+        assert!(!p.opened.contains(&(uri(3), true)));
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Failed)));
+    });
+}
+
+#[test]
+fn covers_forgotten_after_save() {
+    on_the_ui_thread(|| {
+        setup("covers");
+        let dir = cache().join("covers");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["10-300.jpg", "10-96.jpg", "20-300.jpg", "-10-300.jpg"] {
+            std::fs::write(dir.join(f), b"jpeg").unwrap();
+        }
+        // (known to the cache before the save)
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_some());
+        tags::save(&[1], Edit { cover: Some(None), ..Edit::default() });
+        tags::wait_saved();
+        assert!(!dir.join("10-300.jpg").exists());
+        assert!(!dir.join("10-96.jpg").exists());
+        assert!(dir.join("20-300.jpg").exists());
+        assert!(dir.join("-10-300.jpg").exists());
+        // (asked of the platform again, which has none here)
+        assert!(tini::library::cover_path(10, &uri(1), 300).is_none());
+    });
+}
+
+#[test]
+fn unsupported_file_not_opened() {
+    on_the_ui_thread(|| {
+        setup("unsupported");
+        assert!(tags::open(&[4]).is_none());
+        assert!(tags::open(&[1, 4]).is_none());
+        // (a file the platform can't open)
+        platform().lock().unwrap().files.clear();
+        assert!(tags::open(&[1]).is_none());
+        assert!(tags::open(&[]).is_none());
+    });
+}
+
+#[test]
+fn other_device_track_not_opened() {
+    on_the_ui_thread(|| {
+        setup("other-device");
+        assert!(tags::open(&[5]).is_none());
+        // (nor one the phone's library doesn't have)
+        assert!(tags::open(&[99]).is_none());
+        assert!(platform().lock().unwrap().opened.is_empty());
+        tags::save(&[5], pop());
+        tags::wait_saved();
+        let p = platform().lock().unwrap();
+        assert!(p.consents.is_empty());
+        assert!(p.opened.is_empty());
+    });
+}
+
+#[test]
+fn picker_routes_to_tags_or_playlists() {
+    on_the_ui_thread(|| {
+        setup("picker");
+        platform().lock().unwrap().lists = vec![(
+            PlaylistFile { id: "content://files/Yol.m3u8".into(), name: "Yol.m3u8".into(), own: true },
+            b"#EXTM3U\n".to_vec(),
+        )];
+        tini::playlists::set(tini::playlists::load(&tini::library::library()));
+
+        // (a track's cover: kept for the editor, no list touched)
+        tags::open(&[1]).expect("opened");
+        assert_eq!(tags::picked_cover(), None);
+        tags::choose_cover();
+        picker::picked(Picked::Jpeg(jpeg()));
+        assert_eq!(tags::picked_cover(), Some(jpeg()));
+        assert!(platform().lock().unwrap().pictures.is_empty());
+
+        // (a list's picture: saved as the list's, the editor's cover as it was)
+        tini::playlists::choose_cover("content://files/Yol.m3u8");
+        picker::picked(Picked::Jpeg(b"list".to_vec()));
+        let p = platform().lock().unwrap();
+        assert_eq!(p.pictures, vec![("Pictures/Tını/Listeler/Yol.jpg".to_string(), b"list".to_vec())]);
+        assert_eq!(p.picks, 2);
+        drop(p);
+        assert_eq!(tags::picked_cover(), Some(jpeg()));
+
+        // (an answer nobody asked for is dropped; a fresh editor starts without a picked cover)
+        picker::picked(Picked::Jpeg(b"late".to_vec()));
+        assert_eq!(tags::picked_cover(), Some(jpeg()));
+        tags::open(&[1]).expect("opened");
+        assert_eq!(tags::picked_cover(), None);
+    });
+}

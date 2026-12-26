@@ -5,6 +5,7 @@
 
 pub mod konrul;
 pub mod library;
+pub mod picker;
 pub mod platform;
 pub mod playlists;
 pub mod player;

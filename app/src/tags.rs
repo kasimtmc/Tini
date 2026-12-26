@@ -1,8 +1,19 @@
 //! A track's tags as Tını edits them, read and written through KompozR's audio tags over a file the platform opens:
 //! the fields the editor shows, an edit that sets only what the user touched, what an album's files share, and the
-//! editor's text rules. Platform-free: the save flow opens the files and asks for consent.
+//! editor's text rules. Platform-free: the files are opened, the consent asked and the rescan made through the
+//! bridge.
+//!
+//! Saving: one consent for all the files of the save; then (on a worker: a file may be rewritten whole) each file
+//! written in order, stopping at the first that fails; the written files' albums' cached covers forgotten and the
+//! files rescanned (the library then reads them again); a refusal or a failure told once.
 
-use kompoz::audio_tags::{AudioTags, Picture, PictureType};
+use crate::picker::{PickFor, Picked};
+use crate::platform::{TrackFile, bridge};
+use crate::ui::shell::{Message, notify};
+use kompoz::audio_tags::{AudioTags, Picture, PictureType, TagError};
+use kompoz::prelude::*;
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use tini_library::Track;
 
 /// The editable fields of one file, as read (none: the file has no such tag).
@@ -172,5 +183,219 @@ pub fn may_edit(track: &Track) -> bool {
                 | "audio/aiff"
                 | "audio/x-aiff"
         ),
+    }
+}
+
+// ---- opening, consent, saving ----
+
+/// What a tags edit has to tell the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagsMessage {
+    /// The user refused the consent: nothing was written.
+    Refused,
+    /// A file couldn't be written (those before it were).
+    Failed,
+}
+
+fn tell(m: TagsMessage) {
+    notify(Message::Tags(m));
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the editor opens with: the tracks' fields, in their order, and the first one's cover.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opened {
+    pub ids: Vec<i64>,
+    pub fields: Vec<Fields>,
+    pub cover: Option<Vec<u8>>,
+}
+
+/// The phone's own track `id` (another device's isn't editable).
+fn local_track(id: i64) -> Option<Track> {
+    crate::library::library().get(id).filter(|t| !tini_konrul::is_remote_uri(&t.uri)).cloned()
+}
+
+/// What is done with a file the platform opened: given its tags and, to save them, a way to write them back.
+fn with_file<T>(
+    file: TrackFile,
+    f: impl FnOnce(AudioTags, &mut dyn FnMut(&mut AudioTags) -> Result<(), TagError>) -> Result<T, TagError>,
+) -> Result<T, TagError> {
+    match file {
+        TrackFile::Path(path) => {
+            let tags = AudioTags::read(&path)?;
+            f(tags, &mut |t| t.save(&path).map(|_| ()))
+        }
+        #[cfg(unix)]
+        TrackFile::Fd(fd) => {
+            use std::os::fd::FromRawFd;
+            // SAFETY: the descriptor is the platform's, handed over: owned here, closed when `owned` drops (the
+            // crate's reads and saves work on duplicates of it).
+            let owned = unsafe { std::fs::File::from_raw_fd(fd) };
+            let tags = AudioTags::read_fd(fd)?;
+            let done = f(tags, &mut |t| t.save_fd(fd).map(|_| ()));
+            drop(owned);
+            done
+        }
+        #[cfg(not(unix))]
+        TrackFile::Fd(_) => Err(TagError::Io("no file descriptors here".into())),
+    }
+}
+
+/// The tracks' fields for the editor (and the first one's cover); `None` if any of them isn't the phone's, can't be
+/// opened or read, or is in a format whose tags Tını doesn't write. A cover picked for an earlier editor is dropped.
+pub fn open(ids: &[i64]) -> Option<Opened> {
+    picked_state().set(None);
+    if ids.is_empty() {
+        return None;
+    }
+    let tracks: Vec<Track> = ids.iter().map(|&id| local_track(id)).collect::<Option<_>>()?;
+    let b = bridge();
+    let mut fields = Vec::with_capacity(tracks.len());
+    let mut cover = None;
+    for (i, t) in tracks.iter().enumerate() {
+        let file = b.open_track(&t.uri, false)?;
+        let (f, c) = with_file(file, |tags, _| Ok(read_fields(&tags))).ok()?;
+        if i == 0 {
+            cover = c;
+        }
+        fields.push(f);
+    }
+    Some(Opened { ids: ids.to_vec(), fields, cover })
+}
+
+/// A save waiting for the user's consent.
+struct Pending {
+    /// The tracks' uris and album ids, in order.
+    tracks: Vec<(String, i64)>,
+    edit: Edit,
+}
+
+fn pending() -> &'static Mutex<Option<Pending>> {
+    static PENDING: OnceLock<Mutex<Option<Pending>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+/// The save being written (its worker).
+fn saving() -> &'static Mutex<Option<JoinHandle<()>>> {
+    static SAVING: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
+    SAVING.get_or_init(|| Mutex::new(None))
+}
+
+/// Writes `edit` into the tracks' files once the user agrees (one consent for all of them). A track that isn't the
+/// phone's, or a save while another one waits or is written, is told as a failure.
+pub fn save(ids: &[i64], edit: Edit) {
+    let Some(tracks) = ids.iter().map(|&id| local_track(id).map(|t| (t.uri, t.album_id))).collect::<Option<Vec<_>>>()
+    else {
+        return tell(TagsMessage::Failed);
+    };
+    if tracks.is_empty() {
+        return;
+    }
+    let uris: Vec<String> = tracks.iter().map(|(u, _)| u.clone()).collect();
+    {
+        let busy = lock(saving()).as_ref().is_some_and(|h| !h.is_finished());
+        let mut p = lock(pending());
+        if p.is_some() || busy {
+            return tell(TagsMessage::Failed);
+        }
+        *p = Some(Pending { tracks, edit });
+    }
+    bridge().ask_tags_consent(&uris);
+}
+
+/// One file written: opened for writing, its tags read, the edit applied, saved.
+fn write(uri: &str, edit: &Edit) -> Result<(), TagError> {
+    let file = bridge().open_track(uri, true).ok_or_else(|| TagError::Io("not opened".into()))?;
+    with_file(file, |mut tags, save| {
+        apply(&mut tags, edit);
+        save(&mut tags)
+    })
+}
+
+/// The user's answer to the consent dialog. Refused: nothing is written, the user is told. Granted: the files are
+/// written in order on a worker, up to the first that fails; what was written has its albums' covers forgotten and
+/// is rescanned; a failure is told.
+pub fn consented(granted: bool) {
+    let Some(p) = lock(pending()).take() else { return };
+    if !granted {
+        return tell(TagsMessage::Refused);
+    }
+    let worker = std::thread::Builder::new().name("tini-tags".into()).spawn(move || {
+        let mut written = Vec::new();
+        let mut albums = Vec::new();
+        let mut failed = false;
+        for (uri, album) in &p.tracks {
+            if let Err(e) = write(uri, &p.edit) {
+                bridge().log(&format!("tags: a save failed ({})", kind(&e)));
+                failed = true;
+                break;
+            }
+            written.push(uri.clone());
+            if !albums.contains(album) {
+                albums.push(*album);
+            }
+        }
+        if !written.is_empty() {
+            crate::library::forget_covers(&albums);
+            bridge().rescan(&written);
+        }
+        if failed {
+            tell(TagsMessage::Failed);
+        }
+    });
+    match worker {
+        Ok(h) => *lock(saving()) = Some(h),
+        Err(_) => tell(TagsMessage::Failed),
+    }
+}
+
+/// A save's error for the log: its kind only (an I/O error's words may name the file).
+fn kind(e: &TagError) -> &'static str {
+    match e {
+        TagError::Io(_) => "io",
+        _ => "tags",
+    }
+}
+
+/// Waits for the save being written, if any (a test's).
+#[doc(hidden)]
+pub fn wait_saved() {
+    let h = lock(saving()).take();
+    if let Some(h) = h {
+        let _ = h.join();
+    }
+}
+
+// ---- the cover picked ----
+
+fn picked_state() -> &'static MutableState<Option<Vec<u8>>> {
+    static STATE: OnceLock<MutableState<Option<Vec<u8>>>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(None))
+}
+
+/// The cover picked for the open editor (a state: the editor follows it); none until one is picked.
+pub fn picked_cover() -> Option<Vec<u8>> {
+    picked_state().get()
+}
+
+/// Opens the system's photo picker for the open editor's cover.
+pub fn choose_cover() {
+    crate::picker::set(PickFor::TrackCover);
+    bridge().pick_image();
+}
+
+/// The picker's answer for the editor (`crate::picker` hands it on): the JPEG kept as the picked cover; a picture
+/// that couldn't be read is told, a cancel isn't.
+pub fn picked(answer: Picked) {
+    if crate::picker::take(|w| *w == PickFor::TrackCover).is_none() {
+        return;
+    }
+    match answer {
+        Picked::Cancelled => {}
+        Picked::Failed => tell(TagsMessage::Failed),
+        Picked::Jpeg(jpeg) => picked_state().set(Some(jpeg)),
     }
 }

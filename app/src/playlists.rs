@@ -575,12 +575,6 @@ pub fn delete(id: &str) -> Result<(), Refusal> {
     apply(id, Op::Trash, false)
 }
 
-/// The list whose picture the photo picker is up for.
-fn choosing() -> &'static Mutex<Option<String>> {
-    static CHOOSING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-    CHOOSING.get_or_init(|| Mutex::new(None))
-}
-
 /// Opens the system's photo picker for the list's picture (a read-only list is told so instead, and so is a pick
 /// that couldn't be saved now: another list's consent still waits).
 pub fn choose_cover(id: &str) {
@@ -590,7 +584,7 @@ pub fn choose_cover(id: &str) {
     if lock(pending()).is_some() {
         return tell(Refusal::Failed);
     }
-    *lock(choosing()) = Some(id.to_string());
+    crate::picker::set(crate::picker::PickFor::PlaylistCover(id.to_string()));
     bridge().pick_image();
 }
 
@@ -605,10 +599,11 @@ pub enum Picked {
     Jpeg(Vec<u8>),
 }
 
-/// The picker's answer: the JPEG saved as Tını's picture of the list and linked from its file; a picture that
-/// couldn't be read is told, a cancel isn't.
+/// The picker's answer for a list (`crate::picker` hands it on): the JPEG saved as Tını's picture of the list and
+/// linked from its file; a picture that couldn't be read is told, a cancel isn't.
 pub fn picked(answer: Picked) {
-    let Some(id) = lock(choosing()).take() else {
+    use crate::picker::PickFor;
+    let Some(PickFor::PlaylistCover(id)) = crate::picker::take(|w| matches!(w, PickFor::PlaylistCover(_))) else {
         return;
     };
     let jpeg = match answer {

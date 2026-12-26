@@ -49,6 +49,15 @@ pub enum Written {
     Failed,
 }
 
+/// A track's file opened for its tags.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TrackFile {
+    /// A descriptor (Android's), owned by the receiver: closed once used.
+    Fd(i32),
+    /// A file by its path (the desktop's, the tests').
+    Path(PathBuf),
+}
+
 pub trait Bridge: Send + Sync {
     /// The phone's audio, as tini-library's tracks.
     fn query_audio(&self) -> Vec<tini_library::Track>;
@@ -120,12 +129,24 @@ pub trait Bridge: Send + Sync {
     fn trash_image(&self, _path: &str) -> Written {
         Written::Failed
     }
-    /// Shows the system's photo picker; the answer comes as `crate::playlists::picked` (JPEG bytes scaled by the
-    /// platform; a cancel and a picture it couldn't read told apart: `crate::playlists::Picked`).
+    /// Shows the system's photo picker; the answer comes as `crate::picker::picked` (JPEG bytes scaled by the
+    /// platform; a cancel and a picture it couldn't read told apart: `crate::picker::Picked`).
     fn pick_image(&self) {}
     /// Shows the system's dialog for the user's consent to change (or `trash`) another app's file; the answer
     /// comes as `crate::playlists::consented`.
     fn ask_consent(&self, _id: &str, _trash: bool) {}
+    /// The track's file (`uri`: its `content://` uri) opened to read its tags, or (`write`) to read and write them;
+    /// `None` if it can't be opened.
+    fn open_track(&self, _uri: &str, _write: bool) -> Option<TrackFile> {
+        None
+    }
+    /// Asks the user's consent, once for all of them, to change the files of these tracks (none is needed for
+    /// Tını's own); the answer comes as `crate::tags::consented`.
+    fn ask_tags_consent(&self, _uris: &[String]) {
+        crate::tags::consented(true)
+    }
+    /// Tells the system's media scanner the tracks' files changed (the library then reads them again).
+    fn rescan(&self, _uris: &[String]) {}
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

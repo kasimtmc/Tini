@@ -107,4 +107,6 @@
     <string name="create">Oluştur</string>
     <string name="add_all_to_playlist">Tümünü listeye ekle</string>
     <string name="save_queue_as_playlist">Sırayı liste olarak kaydet</string>
+    <string name="tags_refused">Tını bu dosyaları değiştiremiyor</string>
+    <string name="tags_failed">Bilgiler kaydedilemedi</string>
 </resources>

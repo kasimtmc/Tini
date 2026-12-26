@@ -299,3 +299,29 @@ pub fn cover_path(album_id: i64, track_uri: &str, size: u32) -> Option<PathBuf> 
     }
     None
 }
+
+/// Drops these albums' cached covers, every size (their pictures changed): the next draw asks the platform again.
+pub fn forget_covers(album_ids: &[i64]) {
+    if album_ids.is_empty() {
+        return;
+    }
+    let c = covers();
+    {
+        let mut found = c.found.lock().unwrap_or_else(|e| e.into_inner());
+        let mut asked = c.asked.lock().unwrap_or_else(|e| e.into_inner());
+        found.retain(|(id, _)| !album_ids.contains(id));
+        asked.retain(|(id, _)| !album_ids.contains(id));
+    }
+    if let Ok(entries) = std::fs::read_dir(covers_dir()) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let album = name.strip_suffix(".jpg").and_then(|n| n.rsplit_once('-')).and_then(|(id, _)| id.parse().ok());
+            if album.is_some_and(|id: i64| album_ids.contains(&id)) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let r = cover_revision();
+    r.set(r.peek().wrapping_add(1));
+}

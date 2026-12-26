@@ -314,10 +314,10 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeConsent(_: *mut JNIEn
 /// JPEG; empty when cancelled, or (`failed`) when the picture couldn't be read or the picker didn't open.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativePicked(env: *mut JNIEnv, _: jclass, jpeg: JObject, failed: u8) {
-    use crate::playlists::Picked;
+    use crate::picker::Picked;
     // SAFETY: the env of this native call.
     let env = unsafe { Env::from_raw(env) };
-    crate::playlists::picked(match env.bytes(jpeg).filter(|b| !b.is_empty()) {
+    crate::picker::picked(match env.bytes(jpeg).filter(|b| !b.is_empty()) {
         Some(jpeg) => Picked::Jpeg(jpeg),
         None if failed != 0 => Picked::Failed,
         None => Picked::Cancelled,
