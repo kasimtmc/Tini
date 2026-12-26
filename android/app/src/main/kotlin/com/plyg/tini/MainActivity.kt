@@ -24,13 +24,7 @@ class MainActivity : KompozActivity() {
 
     override fun onResume() {
         super.onResume()
-        KonrulShownProvider.onScreen = true
         // A permission changed in the system's settings while away: the library is read again.
         TiniBridge.resumed()
-    }
-
-    override fun onPause() {
-        KonrulShownProvider.onScreen = false
-        super.onPause()
     }
 }
