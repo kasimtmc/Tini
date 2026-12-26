@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 kompoz = { workspace = true, features = ["material3", "resources", "icons-filled", "icons-outlined", "coil", "media", "media-codecs", "reorderable"] }
 tini-library = { path = "../crates/tini-library" }
+tini-konrul = { path = "../crates/tini-konrul" }
 
 # The desktop's: one running Tını (a second launch goes to it).
 [target.'cfg(not(target_os = "android"))'.dependencies]

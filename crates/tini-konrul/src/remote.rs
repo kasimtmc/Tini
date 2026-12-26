@@ -1,0 +1,293 @@
+//! Another device's audio (`media.list`) as remote tracks.
+
+use serde_json::Value;
+use tini_library::Track;
+
+/// An audio file on another device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteTrack {
+    pub device: String,
+    /// The item's `id` as `media.list` gave it, given back to Konrul.
+    pub item: Value,
+    /// The device's own path, for `files.stream` and `files.get`.
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub track: u32,
+    pub duration_ms: u64,
+}
+
+/// A page of `media.list`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub offset: usize,
+    pub total: usize,
+    pub items: Vec<RemoteTrack>,
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn number(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// A page of `device`'s audio; `None` when `v` has no `items` list. Items without an id are skipped.
+pub fn page(device: &str, v: &Value) -> Option<Page> {
+    let items = v
+        .get("items")?
+        .as_array()?
+        .iter()
+        .filter_map(|i| {
+            Some(RemoteTrack {
+                device: device.to_string(),
+                item: i.get("id")?.clone(),
+                path: text(i, "path"),
+                name: text(i, "name"),
+                size: number(i, "size"),
+                title: text(i, "title"),
+                artist: text(i, "artist"),
+                album: text(i, "album"),
+                track: number(i, "track") as u32,
+                duration_ms: number(i, "duration"),
+            })
+        })
+        .collect();
+    Some(Page { offset: number(v, "offset") as usize, total: number(v, "total") as usize, items })
+}
+
+/// The next page's offset, if there is one.
+pub fn next_offset(p: &Page) -> Option<usize> {
+    let next = p.offset + p.items.len();
+    (!p.items.is_empty() && next < p.total).then_some(next)
+}
+
+/// FNV-1a 64 over a tag byte and the fields joined with `\0`, as a negative id (never 0).
+fn stable_id(tag: u8, fields: &[&str]) -> i64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |b: u8| {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    };
+    feed(tag);
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            feed(0);
+        }
+        f.bytes().for_each(&mut feed);
+    }
+    -((h >> 1) as i64) - 1
+}
+
+/// A track's id: negative, the same for the same device and path on every run.
+pub fn remote_id(device: &str, path: &str) -> i64 {
+    stable_id(b't', &[device, path])
+}
+
+/// An album's id: negative, one per device, artist and album.
+pub fn remote_album_id(device: &str, artist: &str, album: &str) -> i64 {
+    stable_id(b'a', &[device, artist, album])
+}
+
+const URI_PREFIX: &str = "konrul:";
+const SEP: char = '\u{1f}';
+
+/// The uri a remote track plays from: `konrul:` + device + U+001F + the item id's JSON.
+pub fn remote_uri(device: &str, item: &Value) -> String {
+    format!("{URI_PREFIX}{device}{SEP}{item}")
+}
+
+/// The device and item id of a remote uri.
+pub fn parse_remote_uri(uri: &str) -> Option<(String, Value)> {
+    let (device, item) = uri.strip_prefix(URI_PREFIX)?.split_once(SEP)?;
+    Some((device.to_string(), serde_json::from_str(item).ok()?))
+}
+
+pub fn is_remote_uri(uri: &str) -> bool {
+    uri.starts_with(URI_PREFIX)
+}
+
+/// The MIME type of an audio file name by its extension, `""` when the format table should decide from the extension.
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "wav" => "audio/wav",
+        "m4a" | "mp4" | "aac" => "audio/mp4",
+        _ => "",
+    }
+}
+
+fn some(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+fn flat(s: &str) -> String {
+    s.chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c }).collect()
+}
+
+impl RemoteTrack {
+    /// The library's track for it: a negative id, a `konrul:` uri.
+    pub fn to_track(&self) -> Track {
+        let title = if self.title.is_empty() { self.name.rsplit_once('.').map_or(self.name.as_str(), |(stem, _)| stem).to_string() } else { self.title.clone() };
+        Track {
+            id: remote_id(&self.device, &self.path),
+            uri: remote_uri(&self.device, &self.item),
+            path: self.path.clone(),
+            name: self.name.clone(),
+            mime: mime_for(&self.name).to_string(),
+            size: self.size,
+            title,
+            artist: some(&self.artist),
+            album: some(&self.album),
+            album_id: remote_album_id(&self.device, &self.artist, &self.album),
+            album_artist: some(&self.artist),
+            track: self.track,
+            disc: 0,
+            duration_ms: self.duration_ms,
+            ..Track::default()
+        }
+    }
+
+    /// One line, tab-separated; tabs and newlines in the fields become spaces.
+    pub fn to_row(&self) -> String {
+        let item = self.item.to_string();
+        let fields = [&self.device, &item, &self.path, &self.name, &self.size.to_string(), &self.title, &self.artist, &self.album, &self.track.to_string(), &self.duration_ms.to_string()];
+        fields.iter().map(|f| flat(f)).collect::<Vec<_>>().join("\t")
+    }
+
+    /// The track of a row `to_row` wrote.
+    pub fn from_row(line: &str) -> Option<RemoteTrack> {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 10 {
+            return None;
+        }
+        Some(RemoteTrack {
+            device: f[0].to_string(),
+            item: serde_json::from_str(f[1]).ok()?,
+            path: f[2].to_string(),
+            name: f[3].to_string(),
+            size: f[4].parse().ok()?,
+            title: f[5].to_string(),
+            artist: f[6].to_string(),
+            album: f[7].to_string(),
+            track: f[8].parse().ok()?,
+            duration_ms: f[9].parse().ok()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn sample() -> Value {
+        json!({ "offset": 0, "total": 2, "items": [
+            { "id": 42, "name": "01 Su.flac", "path": "/home/k/Music/A/01 Su.flac", "size": 10, "title": "", "artist": "", "album": "", "track": 0, "duration": 1000 },
+            { "id": "a:b/c", "name": "x.mp3", "path": "/m/x.mp3", "size": 5, "title": "X", "artist": "Y", "album": "Z", "track": 3, "duration": 2000 }
+        ]})
+    }
+
+    fn rt(device: &str, path: &str, artist: &str, album: &str) -> RemoteTrack {
+        RemoteTrack { device: device.into(), item: json!(1), path: path.into(), name: "a.flac".into(), size: 1, title: "t".into(), artist: artist.into(), album: album.into(), track: 1, duration_ms: 1 }
+    }
+
+    #[test]
+    fn audio_page_maps_to_tracks() {
+        let p = page("d1", &sample()).unwrap();
+        let t = p.items[0].to_track();
+        assert_eq!(t.title, "01 Su");
+        assert_eq!(t.artist, None);
+        assert_eq!(t.album, None);
+        assert_eq!(t.album_artist, None);
+        assert_eq!(t.mime, "audio/flac");
+        assert_eq!(t.path, "/home/k/Music/A/01 Su.flac");
+        assert_eq!(t.duration_ms, 1000);
+        assert_eq!(t.disc, 0);
+        assert!(t.id < 0);
+        assert!(t.playable());
+        assert!(is_remote_uri(&t.uri));
+        let t2 = p.items[1].to_track();
+        assert_eq!((t2.title.as_str(), t2.artist.as_deref(), t2.album.as_deref(), t2.track), ("X", Some("Y"), Some("Z"), 3));
+        assert_eq!(t2.album_artist.as_deref(), Some("Y"));
+        assert_eq!(p.items[1].item, json!("a:b/c"));
+    }
+
+    #[test]
+    fn remote_ids_are_stable_negative_and_distinct() {
+        assert_eq!(remote_id("d1", "/a.flac"), remote_id("d1", "/a.flac"));
+        assert_ne!(remote_id("d1", "/a.flac"), remote_id("d2", "/a.flac"));
+        assert_ne!(remote_id("d1", "/a.flac"), remote_id("d1", "/b.flac"));
+        assert_ne!(remote_id("d1", "/a.flac"), remote_album_id("d1", "/a.flac", ""));
+        for id in [remote_id("d1", "/a"), remote_id("", ""), remote_album_id("d", "a", "b"), remote_album_id("", "", "")] {
+            assert!(id < 0);
+        }
+    }
+
+    #[test]
+    fn same_album_groups_per_device() {
+        let a = rt("d1", "/1", "Y", "X").to_track();
+        let b = rt("d1", "/2", "Y", "X").to_track();
+        let c = rt("d2", "/1", "Y", "X").to_track();
+        assert_eq!(a.album_id, b.album_id);
+        assert_ne!(a.album_id, c.album_id);
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn remote_uri_round_trips() {
+        for item in [json!(42), json!("a:b/c")] {
+            let u = remote_uri("dev:1", &item);
+            assert!(u.starts_with("konrul:"));
+            assert!(is_remote_uri(&u));
+            assert_eq!(parse_remote_uri(&u), Some(("dev:1".to_string(), item)));
+        }
+        assert!(!is_remote_uri("content://media/external/audio/media/1"));
+        assert_eq!(parse_remote_uri("content://x"), None);
+        assert_eq!(parse_remote_uri("konrul:nodivider"), None);
+    }
+
+    #[test]
+    fn remote_row_round_trips() {
+        let mut r = rt("d1", "/a/b.flac", "Ar", "Al");
+        r.item = json!("i:7");
+        r.title = "Two\tparts\nhere".into();
+        let row = r.to_row();
+        assert!(!row.contains('\n'));
+        let back = RemoteTrack::from_row(&row).unwrap();
+        assert_eq!(back.title, "Two parts here");
+        let mut want = r.clone();
+        want.title = "Two parts here".into();
+        assert_eq!(back, want);
+        assert_eq!(RemoteTrack::from_row("junk"), None);
+    }
+
+    #[test]
+    fn next_offset_stops_at_total() {
+        let items = |n| (0..n).map(|_| rt("d", "/a", "", "")).collect::<Vec<_>>();
+        assert_eq!(next_offset(&Page { offset: 0, total: 121, items: items(120) }), Some(120));
+        assert_eq!(next_offset(&Page { offset: 120, total: 121, items: items(1) }), None);
+        assert_eq!(next_offset(&Page { offset: 0, total: 5, items: vec![] }), None);
+    }
+
+    #[test]
+    fn mime_table() {
+        assert_eq!(mime_for("a.FLAC"), "audio/flac");
+        assert_eq!(mime_for("a.mp3"), "audio/mpeg");
+        assert_eq!(mime_for("a.oga"), "audio/ogg");
+        assert_eq!(mime_for("a.opus"), "audio/opus");
+        assert_eq!(mime_for("a.wav"), "audio/wav");
+        assert_eq!(mime_for("a.aac"), "audio/mp4");
+        assert_eq!(mime_for("a.m4a"), "audio/mp4");
+        assert_eq!(mime_for("a.wv"), "");
+        assert_eq!(mime_for("noext"), "");
+    }
+}
