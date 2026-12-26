@@ -8,6 +8,7 @@ use crate::playlists::{self, Cover as PlaylistCoverKind, Entry, Playlist, Refusa
 use crate::ui::detail::DetailHeaderArt;
 use crate::ui::lists::{BIG_COVER_PX, Cover, ListHeader, ROW_COVER_PX, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
+use crate::ui::queue::{SwipedAway, swiping_tint};
 use crate::ui::shell::{BackBar, Screen, WIDE_FROM_DP, page_bottom, pop, push, window_width_dp};
 use crate::ui::glass::{dialog_shape, menu_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -387,13 +388,13 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
     };
     let dim = track.is_none() || why;
     let cover = track.as_ref().map(|t| (t.album_id, t.uri.clone()));
-    // (at rest the row has no background of its own, the page's shows; the swipe's red must not show through a
-    // row that is being swiped, nor a dragged row's lift be lost)
+    // (at rest the row has no background of its own, the page's shows; a row being swiped is tinted, see-through,
+    // the swipe's red only beside it; a dragged row keeps its lift)
     let row = move |swiping: bool| {
         let ground = if dragging {
             Some(colors.surface_container_highest)
         } else if swiping {
-            Some(colors.surface)
+            Some(swiping_tint(&colors))
         } else {
             None
         };
@@ -470,23 +471,7 @@ fn LineRow(list: String, index: usize, entry: Entry, at: usize, ids: Rc<Vec<i64>
     let (behind, over) = (swipe.clone(), swipe.clone());
     SwipeToDismissBox(
         state = swipe,
-        background_content = move || {
-            // (nothing behind a settled row: it is transparent)
-            if behind.dismiss_direction() == SwipeToDismissBoxValue::Settled {
-                return;
-            }
-            Box(
-                modifier = Modifier.fill_max_size().background(colors.error_container).padding_hv(24.dp(), 0.dp()),
-                content_alignment = Alignment::CenterEnd,
-                content = move || {
-                    VectorIcon(
-                        Icons::Outlined::Delete(),
-                        Some(string_resource(Res::string::remove_from_playlist())),
-                        tint = colors.on_error_container,
-                    )
-                },
-            );
-        },
+        background_content = move || SwipedAway(behind.clone(), string_resource(Res::string::remove_from_playlist())),
         on_dismiss = move |_| {
             if let Err(e) = playlists::remove(&list, index) {
                 playlists::tell(e);

@@ -287,6 +287,28 @@ fn covered_by_an_opaque_rect(rule: &KompozTestRule, tag: &str) -> bool {
     })
 }
 
+/// Whether a see-through tint is drawn over all of `tag`'s row.
+fn tinted(rule: &KompozTestRule, tag: &str) -> bool {
+    let row = rule.on_node_with_tag(tag).get_bounds_in_root();
+    let canvas = rule.draw();
+    canvas.rects.iter().zip(&canvas.rect_colors).any(|(r, c)| {
+        let fits = r.height() <= row.height() + 1.0;
+        let within = r.left <= row.left + 1.0 && r.top <= row.top + 1.0 && r.right >= row.right - 1.0 && r.bottom >= row.bottom - 1.0;
+        fits && within && c.alpha() > 0.0 && c.alpha() < 0.5
+    })
+}
+
+/// Whether something opaque of a row's height is drawn where `tag`'s row is now (more than a pixel of it).
+fn opaque_under(rule: &KompozTestRule, tag: &str) -> bool {
+    let row = rule.on_node_with_tag(tag).get_bounds_in_root();
+    let canvas = rule.draw();
+    canvas.rects.iter().zip(&canvas.rect_colors).any(|(r, c)| {
+        let row_high = r.height() <= row.height() + 1.0 && r.top <= row.top + 1.0 && r.bottom >= row.bottom - 1.0;
+        let overlap = r.right.min(row.right) - r.left.max(row.left);
+        row_high && overlap > 1.0 && c.alpha() > 0.99
+    })
+}
+
 #[test]
 fn a_resting_row_has_no_background_of_its_own() {
     on_the_ui_thread(|| {
@@ -298,13 +320,15 @@ fn a_resting_row_has_no_background_of_its_own() {
         // (an editable list's row at rest, with its swipe wrapper: nothing red behind it either)
         assert!(!covered_by_an_opaque_rect(&rule, "playlist_row_1"));
         assert!(rule.on_all_nodes_with_content_description(&text(Res::string::remove_from_playlist())).is_empty());
-        // Swiped a little, it is opaque and the delete icon is behind it.
+        // Swiped a little, it is tinted, the ground still showing through, and the red only in the strip it uncovered.
         rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| {
             s.down(s.center());
             s.move_by(Offset::new(-60.0, 0.0));
         });
         rule.wait_for_idle();
-        assert!(covered_by_an_opaque_rect(&rule, "playlist_row_1"));
+        assert!(!covered_by_an_opaque_rect(&rule, "playlist_row_1"));
+        assert!(tinted(&rule, "playlist_row_1"));
+        assert!(!opaque_under(&rule, "playlist_row_1"), "nothing opaque (the red) under the swiped row");
         rule.on_node_with_tag("playlist_row_1").perform_touch_input(|s| s.up());
         pop();
         push(Screen::Playlist(id("Latin.m3u")));

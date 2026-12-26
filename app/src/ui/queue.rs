@@ -64,6 +64,45 @@ pub fn QueueScreen() {
     });
 }
 
+/// What a row being swiped is tinted with: see-through, the page's ground showing (what it uncovers is red only
+/// beside it, [`SwipedAway`]).
+pub fn swiping_tint(colors: &ColorScheme) -> Color {
+    named_args!(colors.on_surface.copy(alpha = 0.08))
+}
+
+/// Behind a row being swiped away: red in the strip the row uncovered (nothing under the row, whose tint is
+/// see-through), the delete icon (`description`) once the strip has room for it.
+#[kompozable]
+pub fn SwipedAway(state: SwipeToDismissBoxState, description: String) {
+    let direction = state.dismiss_direction();
+    // (nothing behind a settled row: it is transparent)
+    if direction == SwipeToDismissBoxValue::Settled {
+        return;
+    }
+    let colors = MaterialTheme::color_scheme();
+    let uncovered = (state.require_offset().abs() / LocalDensity.current().density).dp();
+    let from_start = direction == SwipeToDismissBoxValue::StartToEnd;
+    let side = if from_start { Alignment::CenterStart } else { Alignment::CenterEnd };
+    Box(modifier = Modifier.fill_max_size(), content_alignment = side.clone(), content = move || {
+        let description = description.clone();
+        Box(
+            modifier = Modifier.width(uncovered).fill_max_height().background(colors.error_container),
+            content_alignment = side.clone(),
+            content = move || {
+                // (24 dp in from the edge, 24 dp wide, 24 dp to spare)
+                if uncovered >= 72.dp() {
+                    VectorIcon(
+                        Icons::Outlined::Delete(),
+                        Some(description.clone()),
+                        tint = colors.on_error_container,
+                        modifier = Modifier.padding_hv(24.dp(), 0.dp()),
+                    )
+                }
+            },
+        );
+    });
+}
+
 /// A row of the queue: swiped either way, it leaves the queue.
 #[kompozable]
 fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
@@ -75,23 +114,7 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
     let tag = if current { "current".to_string() } else { format!("queue_{id}") };
     SwipeToDismissBox(
         state = swipe,
-        background_content = move || {
-            // (nothing behind a settled row: it is transparent)
-            if behind.dismiss_direction() == SwipeToDismissBoxValue::Settled {
-                return;
-            }
-            Box(
-                modifier = Modifier.fill_max_size().background(colors.error_container).padding_hv(24.dp(), 0.dp()),
-                content_alignment = Alignment::CenterEnd,
-                content = move || {
-                    VectorIcon(
-                        Icons::Outlined::Delete(),
-                        Some(string_resource(Res::string::remove_from_queue())),
-                        tint = colors.on_error_container,
-                    )
-                },
-            );
-        },
+        background_content = move || SwipedAway(behind.clone(), string_resource(Res::string::remove_from_queue())),
         on_dismiss = move |_| {
             player().remove(index);
             drain_notices();
@@ -104,7 +127,7 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
             } else if current {
                 Some(colors.secondary_container)
             } else if swiping {
-                Some(colors.surface)
+                Some(swiping_tint(&colors))
             } else {
                 None
             };
