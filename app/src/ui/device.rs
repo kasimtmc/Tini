@@ -114,6 +114,7 @@ pub fn DevicePage(id: String, wide: bool) {
             },
         );
         let (cat, artists, albums, tracks) = (cat.clone(), artists.clone(), albums.clone(), tracks.clone());
+        let bottom = crate::ui::shell::page_bottom();
         Box(modifier = Modifier.weight(1.0).fill_max_width(), content = move || {
             if music.is_none() {
                 // (before the first page)
@@ -124,9 +125,9 @@ pub fn DevicePage(id: String, wide: bool) {
             }
             let cat = cat.clone();
             match segment {
-                Segment::Artists => ArtistList(cat, artists.clone(), 16.dp()),
-                Segment::Albums => AlbumGrid(cat, albums.clone(), wide, 16.dp()),
-                Segment::Tracks => TrackList(cat, tracks.clone(), 16.dp()),
+                Segment::Artists => ArtistList(cat, artists.clone(), bottom),
+                Segment::Albums => AlbumGrid(cat, albums.clone(), wide, bottom),
+                Segment::Tracks => TrackList(cat, tracks.clone(), bottom),
             }
         });
     });

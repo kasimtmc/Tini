@@ -277,9 +277,24 @@ pub fn Shell() {
             Screen::NowPlaying => crate::ui::now_playing::NowPlaying(wide),
             Screen::Queue => crate::ui::queue::QueueScreen(),
         }
-        // (over the pill on a phone, and over the mini player)
-        let mini = if top == Screen::Tabs && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
-        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
+        // (a page's mini player: the home screen has its own, over its pill)
+        let page = is_page(&top);
+        if page && queued.get() {
+            MiniPlayer(
+                Modifier.align(Alignment::BottomCenter)
+                    .window_insets_padding(WindowInsets::navigation_bars())
+                    .padding_sides(start = 12.dp(), end = 12.dp(), bottom = 16.dp())
+                    .width_in(max = 560.dp())
+                    .fill_max_width(),
+            );
+        }
+        // (over the pill on a phone, over the mini player, and over Now playing's buttons)
+        let mini = if (top == Screen::Tabs || page) && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
+        let bottom = match top {
+            Screen::NowPlaying => NOW_PLAYING_BUTTONS_DP.dp(),
+            Screen::Tabs if !wide => 88.dp(),
+            _ => 16.dp(),
+        } + mini;
         // (the running transfer, where the snackbar would be: it has ended when a message comes)
         if let Some(r) = crate::transfers::running() {
             crate::ui::transfer_bar::TransferBar(
@@ -297,6 +312,26 @@ pub fn Shell() {
                 .padding_sides(bottom = bottom),
         );
     });
+}
+
+/// How far above the bottom (past the navigation bar) Now playing's buttons end: messages and the transfer bar show
+/// over them.
+const NOW_PLAYING_BUTTONS_DP: f32 = 112.0;
+
+/// Whether `s` is a page of tracks (an artist, an album, a folder; a device's, or one of its artists or albums): the
+/// mini player shows over it.
+fn is_page(s: &Screen) -> bool {
+    matches!(
+        s,
+        Screen::Artist(_) | Screen::Album(_) | Screen::Folder(_) | Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..)
+    )
+}
+
+/// The room a page's list leaves at its bottom: past the mini player while something is queued.
+#[kompozable]
+pub fn page_bottom() -> Dp {
+    let queued = remember(|| derived_state_of(|| player().has_queue()));
+    16.dp() + if queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() }
 }
 
 /// Where each list of the home screen is scrolled to.

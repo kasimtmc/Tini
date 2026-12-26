@@ -225,6 +225,20 @@ fn mini_player_appears_when_queued() {
 }
 
 #[test]
+fn mini_player_shows_over_a_page() {
+    on_the_ui_thread(|| {
+        setup(false);
+        let rule = app_at(Screen::Artist(Some("Ayla".into())));
+        rule.on_node_with_tag("mini_player").assert_does_not_exist();
+        player().play_list(vec![1, 2, 3], 0);
+        wait_for_tag(&rule, "mini_player");
+        rule.on_node_with_tag("mini_player").perform_click();
+        rule.wait_for_idle();
+        assert_eq!(top(), Screen::NowPlaying);
+    });
+}
+
+#[test]
 fn now_playing_shows_format_line() {
     on_the_ui_thread(|| {
         setup(true);

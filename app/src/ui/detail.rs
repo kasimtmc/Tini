@@ -100,7 +100,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         let header: Rc<dyn Fn()> = Rc::new(move || {
             DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), wide)
         });
-        Tracks(cat.clone(), state.clone(), ids, numbers, 16.dp(), header);
+        Tracks(cat.clone(), state.clone(), ids, numbers, crate::ui::shell::page_bottom(), header);
     });
 }
 
