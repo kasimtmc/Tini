@@ -28,6 +28,16 @@ struct Script {
     calls: Vec<Value>,
     scanned: Vec<String>,
     fail_cancel: bool,
+    /// How many `events` calls answer nothing before `events` is given (Konrul hadn't queued it yet).
+    events_late: u32,
+    /// The threads the bridge was called on.
+    threads: Vec<String>,
+}
+
+/// Records the thread the bridge is called on.
+fn called_here() {
+    let name = std::thread::current().name().unwrap_or("unnamed").to_string();
+    script().lock().unwrap().threads.push(name);
 }
 
 fn script() -> &'static Mutex<Script> {
@@ -60,6 +70,7 @@ impl Bridge for FakeBridge {
         self.dir.join("data")
     }
     fn music_dir(&self) -> Option<PathBuf> {
+        called_here();
         Some(PathBuf::from(MUSIC))
     }
     fn scan_files(&self, paths: &[String]) {
@@ -68,6 +79,7 @@ impl Bridge for FakeBridge {
     fn konrul_call(&self, line: &str) -> Option<String> {
         let v: Value = serde_json::from_str(line).ok()?;
         let id = v["id"].as_u64()?;
+        called_here();
         let mut s = script().lock().unwrap();
         s.calls.push(v.clone());
         let result = match v["method"].as_str()? {
@@ -75,6 +87,10 @@ impl Bridge for FakeBridge {
             "transfers" => {
                 let row = if s.rows.len() > 1 { s.rows.remove(0) } else { s.rows[0].clone() };
                 json!([row])
+            }
+            "events" if s.events_late > 0 => {
+                s.events_late -= 1;
+                json!([])
             }
             "events" => s.events.clone(),
             "cancel" if s.fail_cancel => return Some(format!(r#"{{"id":{id},"error":{{"code":"device_offline"}}}}"#)),
@@ -189,6 +205,61 @@ fn finished_download_scans_and_says_where() {
         assert_eq!(script().lock().unwrap().scanned, vec![got]);
         // (the bar is gone before the message shows)
         assert!(transfers::running().is_none());
+    });
+}
+
+#[test]
+fn a_late_files_got_is_waited_for() {
+    on_the_ui_thread(|| {
+        install();
+        let got = format!("{MUSIC}/a.flac");
+        set_script(vec![row("done", "")], json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [got] }]));
+        script().lock().unwrap().events_late = 2;
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::downloaded()));
+        assert_eq!(script().lock().unwrap().scanned, vec![got]);
+        // (asked again, waiting a while each time)
+        let events = calls("events");
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e["params"]["wait_ms"].as_u64().is_some_and(|ms| ms > 0)), "{events:?}");
+    });
+}
+
+#[test]
+fn no_files_got_scans_the_transfers_name_in_music() {
+    on_the_ui_thread(|| {
+        install();
+        // (Konrul never says where the files went: the row's name in Music/Tını is scanned)
+        set_script(vec![row("done", "")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::downloaded()));
+        assert_eq!(script().lock().unwrap().scanned, vec![format!("{MUSIC}/a.flac")]);
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::saved_in_konrul())).is_empty());
+    });
+}
+
+#[test]
+fn konrul_is_asked_on_kompoz_workers() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("running", "")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::cancel()));
+        transfers::cancel();
+        named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
+        script().lock().unwrap().rows = vec![row("cancelled", "")];
+        wait_idle(&rule);
+        // (KompozR's workers live as long as the app, attached to the JVM once; a short-lived thread would end
+        // attached, and ART aborts)
+        let threads = script().lock().unwrap().threads.clone();
+        assert!(threads.len() >= 3, "{threads:?}");
+        assert!(threads.iter().all(|t| t.starts_with("kompoz-background")), "{threads:?}");
     });
 }
 

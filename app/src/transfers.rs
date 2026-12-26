@@ -1,6 +1,8 @@
 //! The one transfer running through Konrul (a download to this phone, or a send from it): what
 //! it is, its latest row, and the watcher that asks `transfers` every 500 ms until it ends and then says how it
-//! ended. One at a time: while one runs, nothing starts another. Every call to Konrul is on a worker.
+//! ended. One at a time: while one runs, nothing starts another. Every call to Konrul is on one of KompozR's
+//! workers ([`on_worker`]): they live as long as the app, so a thread attached to the JVM for a bridge call never
+//! ends attached (ART aborts the app when one does).
 
 use crate::konrul::call;
 use crate::platform::bridge;
@@ -17,6 +19,19 @@ const MAX_MISSES: u32 = 6;
 
 /// The polls in a row that found nothing.
 static MISSES: AtomicU32 = AtomicU32::new(0);
+
+/// How long a finished download waits for Konrul's `files.got` event (it may come a moment after the row says done).
+const GOT_WAIT_MS: u64 = 3_000;
+
+/// At most this many `events` asks for it (an answer comes early with other events, or with none).
+const GOT_ASKS: u32 = 10;
+
+/// Runs `work` on one of KompozR's workers (never a thread of its own). A panic in it is caught: the worker lives on.
+fn on_worker(work: impl FnOnce() + Send + 'static) {
+    kompoz::coroutines::run_in_background(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    });
+}
 
 /// What the running transfer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +85,7 @@ pub fn download(device: &str, paths: Vec<String>) {
         return;
     }
     let device = device.to_string();
-    std::thread::spawn(move || start_download(&device, &paths));
+    on_worker(move || start_download(&device, &paths));
 }
 
 /// Asks `files.get` (blocking) and follows the transfer it starts; or says why it didn't.
@@ -101,7 +116,7 @@ fn failed(code: &str) {
 /// Cancels the running transfer (Konrul's `cancel`, on a worker); the watcher sees it end.
 pub fn cancel() {
     let Some(r) = running().filter(|r| !r.id.is_empty()) else { return };
-    std::thread::spawn(move || {
+    on_worker(move || {
         // (Konrul can't be asked: the transfer is let go here, or the bar would stay for good)
         if call("cancel", json!({ "transfer_id": r.id })).is_err() && running().is_some_and(|now| now.id == r.id) {
             state().set(None);
@@ -133,16 +148,42 @@ pub fn poll() {
     }
 }
 
-/// Says how a finished transfer ended. A download that is done is scanned into the music library first.
+/// The final paths of download `id`, from Konrul's `files.got` event: asked for up to [`GOT_WAIT_MS`] (blocking),
+/// as the event may not be queued yet when the row says done. `None` if it never came.
+fn wait_for_got(id: &str) -> Option<Vec<String>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(GOT_WAIT_MS);
+    for _ in 0..GOT_ASKS {
+        let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
+        if left == 0 {
+            break;
+        }
+        if let Some(paths) = call("events", json!({ "wait_ms": left })).ok().and_then(|e| got_paths(&e, id)) {
+            return Some(paths);
+        }
+    }
+    None
+}
+
+/// Says how a finished transfer ended. A download that is done is scanned into the music library first: the paths
+/// Konrul says it saved, or (it never said) the transfer's name in Music/Tını, where it was asked to go.
 fn finish(kind: Kind, t: &Transfer) {
     match (kind, t.state) {
         (_, TransferState::Cancelled) => {}
         (Kind::Download, TransferState::Done) => {
-            let paths = call("events", json!({ "wait_ms": 0 })).ok().and_then(|e| got_paths(&e, &t.id)).unwrap_or_default();
-            bridge().scan_files(&paths);
             let music = bridge().music_dir();
-            let here = !paths.is_empty()
-                && music.is_some_and(|m| paths.iter().all(|p| std::path::Path::new(p).starts_with(&m)));
+            let (paths, here) = match wait_for_got(&t.id) {
+                Some(paths) => {
+                    let here = !paths.is_empty()
+                        && music.is_some_and(|m| paths.iter().all(|p| std::path::Path::new(p).starts_with(&m)));
+                    (paths, here)
+                }
+                None => {
+                    bridge().log("transfer: no files.got; scanning the name in Music/Tını");
+                    let named = music.filter(|_| !t.name.is_empty()).map(|m| m.join(&t.name).to_string_lossy().into_owned());
+                    (named.into_iter().collect(), true)
+                }
+            };
+            bridge().scan_files(&paths);
             notify(if here { Message::Downloaded } else { Message::SavedInKonrul });
         }
         (Kind::Download, _) => notify(Message::TransferFailed(t.error.clone().unwrap_or_default())),
