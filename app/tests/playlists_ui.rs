@@ -26,6 +26,9 @@ struct Files {
     /// The renames asked (id, new file name) and the files moved to the trash.
     renamed: Vec<(String, String)>,
     trashed: Vec<String>,
+    /// The pictures (path, bytes) and how many times the platform's picker was asked for.
+    pictures: Vec<(String, Vec<u8>)>,
+    picks: u32,
 }
 
 fn files() -> &'static Mutex<Files> {
@@ -37,7 +40,11 @@ struct FakeBridge;
 
 impl Bridge for FakeBridge {
     fn query_audio(&self) -> Vec<Track> {
-        tracks()
+        let mut all = tracks();
+        if FOUR.load(std::sync::atomic::Ordering::SeqCst) {
+            all.extend(four_tracks());
+        }
+        all
     }
     fn permission(&self) -> Permission {
         Permission::Granted
@@ -89,6 +96,16 @@ impl Bridge for FakeBridge {
         Written::Done(id.into())
     }
     fn ask_consent(&self, _: &str, _: bool) {}
+    fn read_image(&self, path: &str) -> Option<Vec<u8>> {
+        files().lock().unwrap().pictures.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+    }
+    fn trash_image(&self, path: &str) -> Written {
+        files().lock().unwrap().pictures.retain(|(p, _)| p != path);
+        Written::Done(path.into())
+    }
+    fn pick_image(&self) {
+        files().lock().unwrap().picks += 1;
+    }
 }
 
 fn tracks() -> Vec<Track> {
@@ -149,10 +166,13 @@ thread_local! {
 
 /// A fresh player on a fake backend and these files (`name`, own, bytes); the shell at its tabs.
 fn setup(lists: Vec<(&str, bool, &[u8])>) -> Fake {
+    FOUR.store(false, std::sync::atomic::Ordering::SeqCst);
     install_bridge(Box::leak(Box::new(FakeBridge)));
     *files().lock().unwrap() = Files {
         renamed: Vec::new(),
         trashed: Vec::new(),
+        pictures: Vec::new(),
+        picks: 0,
         files: lists
             .into_iter()
             .map(|(name, own, bytes)| {
@@ -573,5 +593,106 @@ fn the_picker_scrolls_to_the_last_list() {
         last.perform_click();
         wait_for_text(&rule, "Added to List29");
         assert!(file_text("List29.m3u8").contains("../A/1.flac"));
+    });
+}
+
+static FOUR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn four_tracks() -> Vec<Track> {
+    (10..14)
+        .map(|id| Track {
+            id,
+            uri: format!("content://media/external/audio/media/{id}"),
+            path: format!("Music/C/{id}.flac"),
+            name: format!("{id}.flac"),
+            mime: "audio/flac".into(),
+            title: format!("T{id}"),
+            album: Some(format!("Alb{id}")),
+            album_id: id + 100,
+            ..Track::default()
+        })
+        .collect()
+}
+
+/// Four more tracks, each of an album of its own, in the library (the app's start reads them).
+fn four_albums() {
+    FOUR.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut all = tracks();
+    all.extend(four_tracks());
+    player().library_reloaded(Arc::new(Library::new(all.clone())));
+    tini::library::install_library(Library::new(all));
+    playlists::reload();
+}
+
+fn open_menu_item(rule: &KompozTestRule, label: &str) {
+    rule.on_node_with_tag("playlist_menu").perform_click();
+    wait_for_text(rule, label);
+    rule.on_node_with_text(label).perform_click();
+    rule.wait_for_idle();
+}
+
+#[test]
+fn tab_row_shows_a_collage() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../C/10.flac\n../C/11.flac\n../C/12.flac\n../C/13.flac\n")]);
+        four_albums();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        named_args!(rule.on_node(has_content_description(&text(Res::string::tab_playlists()), false, false)))
+            .perform_click();
+        wait_for_text(&rule, "Yol");
+        wait_for(&rule, "4 covers", || {
+            named_args!(rule.on_all_nodes_with_tag("playlist_cover_cell", use_unmerged_tree = true)).len() == 4
+        });
+    });
+}
+
+#[test]
+fn page_header_shows_the_chosen_picture() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n#EXTIMG:../../Pictures/Tini/Yol.jpg\n../A/1.flac\n")]);
+        files().lock().unwrap().pictures.push(("Pictures/Tini/Yol.jpg".into(), b"pic".to_vec()));
+        playlists::reload();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        named_args!(rule.on_node_with_tag("playlist_cover_picture", use_unmerged_tree = true)).assert_exists();
+    });
+}
+
+#[test]
+fn menu_choose_cover_asks_the_platform() {
+    on_the_ui_thread(|| {
+        setup(vec![("Yol.m3u8", true, b"#EXTM3U\n../A/1.flac\n")]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        open_menu_item(&rule, &text(Res::string::choose_cover()));
+        assert_eq!(files().lock().unwrap().picks, 1);
+    });
+}
+
+#[test]
+fn menu_remove_cover() {
+    on_the_ui_thread(|| {
+        setup(vec![
+            ("Yol.m3u8", true, b"#EXTM3U\n#EXTIMG:../../Pictures/Tini/Yol.jpg\n../A/1.flac\n"),
+            ("Ev.m3u8", true, b"#EXTM3U\n../A/1.flac\n"),
+        ]);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sia");
+        // (a list with no picture line has no Remove cover)
+        push(Screen::Playlist(id("Ev.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        rule.on_node_with_tag("playlist_menu").perform_click();
+        wait_for_text(&rule, &text(Res::string::choose_cover()));
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::remove_cover())).is_empty());
+        pop();
+        push(Screen::Playlist(id("Yol.m3u8")));
+        wait_for_text(&rule, &text(Res::string::play()));
+        open_menu_item(&rule, &text(Res::string::remove_cover()));
+        wait_for(&rule, "the line gone", || !file_text("Yol.m3u8").contains("#EXTIMG"));
     });
 }

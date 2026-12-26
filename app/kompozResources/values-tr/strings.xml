@@ -95,6 +95,8 @@
     <string name="playlist_missing">Bulunamadı</string>
     <string name="remove_from_playlist">Listeden çıkar</string>
     <string name="rename">Yeniden adlandır</string>
+    <string name="choose_cover">Kapak seç</string>
+    <string name="remove_cover">Kapağı kaldır</string>
     <string name="delete">Sil</string>
     <string name="delete_playlist_question">%1$s silinsin mi? Çöp kutusuna gider.</string>
     <string name="more_options">Diğer seçenekler</string>

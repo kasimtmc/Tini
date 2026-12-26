@@ -4,9 +4,9 @@
 
 use crate::Res;
 use crate::library::{library, local_catalog};
-use crate::playlists::{self, Entry, Playlist, Refusal};
-use crate::ui::detail::DetailHeader;
-use crate::ui::lists::{Cover, ListHeader, ROW_COVER_PX, RoundIcon, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
+use crate::playlists::{self, Cover as PlaylistCoverKind, Entry, Playlist, Refusal};
+use crate::ui::detail::DetailHeaderArt;
+use crate::ui::lists::{BIG_COVER_PX, Cover, ListHeader, ROW_COVER_PX, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::shell::{BackBar, Screen, WIDE_FROM_DP, page_bottom, pop, push, window_width_dp};
 use kompoz::prelude::*;
@@ -46,15 +46,61 @@ pub fn PlaylistList(state: LazyListState, bottom: Dp) {
 #[kompozable]
 fn PlaylistRow(p: Playlist) {
     let subtitle = track_count(p.entries.len());
-    let (name, id) = (p.name.clone(), p.id.clone());
+    let (name, id, cover) = (p.name.clone(), p.id.clone(), p.cover.clone());
     Box(
         modifier = Modifier.fill_max_width().test_tag(format!("playlist_{}", p.name)).clickable(on_click = move || {
             push(Screen::Playlist(id.clone()))
         }),
         content = move || {
-            RowBody(name.clone(), subtitle.clone(), || RoundIcon(Icons::AutoMirrored::Outlined::QueueMusic()));
+            let cover = cover.clone();
+            RowBody(name.clone(), subtitle.clone(), move || {
+                PlaylistCover(cover.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp())
+            });
         },
     );
+}
+
+/// A list's picture: the one it was given, a 2×2 collage of its first four albums' covers (one album's alone when
+/// there are fewer than four), or the list icon when no track of it is found.
+#[kompozable]
+pub fn PlaylistCover(cover: PlaylistCoverKind, px: u32, modifier: Modifier, corner: Dp) {
+    let colors = MaterialTheme::color_scheme();
+    match cover {
+        PlaylistCoverKind::Picture(path) => Box(
+            modifier = modifier.clip(RoundedCornerShape(corner)).background(colors.surface_container_high),
+            content = move || {
+                AsyncImage(
+                    path.to_string_lossy().to_string(),
+                    None,
+                    modifier = Modifier.fill_max_size().test_tag("playlist_cover_picture"),
+                    content_scale = ContentScale::Crop,
+                )
+            },
+        ),
+        PlaylistCoverKind::Albums(albums) if albums.len() == 4 => Column(
+            modifier = modifier.clip(RoundedCornerShape(corner)),
+            content = move || {
+                for pair in albums.chunks(2) {
+                    let pair = pair.to_vec();
+                    Row(modifier = Modifier.weight(1.0), content = move || {
+                        for (album, uri) in pair.clone() {
+                            Cover(album, uri, (px / 2).max(1), Modifier.weight(1.0).fill_max_height().test_tag("playlist_cover_cell"), 0.dp());
+                        }
+                    });
+                }
+            },
+        ),
+        PlaylistCoverKind::Albums(albums) => match albums.first().cloned() {
+            Some((album, uri)) => Cover(album, uri, px, modifier.test_tag("playlist_cover_cell"), corner),
+            None => Box(
+                modifier = modifier.clip(RoundedCornerShape(corner)).background(colors.secondary_container),
+                content_alignment = Alignment::Center,
+                content = move || {
+                    VectorIcon(Icons::AutoMirrored::Outlined::QueueMusic(), None::<String>, tint = colors.on_secondary_container)
+                },
+            ),
+        },
+    }
 }
 
 /// Line `i`'s key: what it is and which copy of it (kept while the lines move around it).
@@ -87,7 +133,9 @@ enum Asking {
 fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<Asking>) {
     let (shut, to_rename, to_delete) = (open.clone(), open.clone(), open.clone());
     let (rename_dialog, delete_dialog) = (asking.clone(), asking.clone());
+    let menu_list = list.clone();
     Box(content = move || {
+        let list = menu_list.clone();
         let (shut, to_rename, to_delete) = (shut.clone(), to_rename.clone(), to_delete.clone());
         let (rename_dialog, delete_dialog) = (rename_dialog.clone(), delete_dialog.clone());
         let opener = open.clone();
@@ -96,6 +144,25 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
         });
         DropdownMenu(expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
             let (a, b, ra, da) = (to_rename.clone(), to_delete.clone(), rename_dialog.clone(), delete_dialog.clone());
+            let (pick_shut, remove_shut, id, id2) = (to_rename.clone(), to_rename.clone(), list.id.clone(), list.id.clone());
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::choose_cover())),
+                on_click = move || {
+                    pick_shut.set(false);
+                    playlists::choose_cover(&id);
+                },
+            );
+            if list.has_picture_line {
+                DropdownMenuItem(
+                    text = || Text(string_resource(Res::string::remove_cover())),
+                    on_click = move || {
+                        remove_shut.set(false);
+                        if let Err(e) = playlists::remove_cover(&id2) {
+                            playlists::tell(e);
+                        }
+                    },
+                );
+            }
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::rename())),
                 on_click = move || {
@@ -248,7 +315,12 @@ pub fn PlaylistPage(id: String) {
                     Column(content = {
                         let (l, i2) = (l.clone(), i2.clone());
                         move || {
-                            DetailHeader(l.name.clone(), track_count(l.entries.len()), None, i2.clone(), None, wide);
+                            let cover = l.cover.clone();
+                            let art: Rc<dyn Fn()> = Rc::new(move || {
+                                let side = if wide { 260.dp() } else { 220.dp() };
+                                PlaylistCover(cover.clone(), BIG_COVER_PX, Modifier.size(side), 16.dp());
+                            });
+                            DetailHeaderArt(l.name.clone(), track_count(l.entries.len()), Some(art), i2.clone(), None);
                             if !l.editable {
                                 Text(
                                     string_resource(Res::string::playlist_read_only()),

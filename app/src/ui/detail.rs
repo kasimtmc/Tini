@@ -111,13 +111,24 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
 /// for another device's).
 #[kompozable]
 pub fn DetailHeader(title: String, subtitle: String, cover: Option<(i64, String)>, ids: Rc<Vec<i64>>, device: Option<String>, wide: bool) {
+    let art: Option<Rc<dyn Fn()>> = cover.map(|(album_id, uri)| {
+        Rc::new(move || {
+            let side = if wide { 260.dp() } else { 220.dp() };
+            Cover(album_id, uri.clone(), BIG_COVER_PX, Modifier.size(side), 16.dp());
+        }) as Rc<dyn Fn()>
+    });
+    DetailHeaderArt(title, subtitle, art, ids, device);
+}
+
+/// `DetailHeader` with its picture drawn by `art` (a playlist's, which isn't one album's cover).
+#[kompozable]
+pub fn DetailHeaderArt(title: String, subtitle: String, art: Option<Rc<dyn Fn()>>, ids: Rc<Vec<i64>>, device: Option<String>) {
     Column(
         modifier = Modifier.fill_max_width().padding_sides(start = 24.dp(), end = 24.dp(), bottom = 12.dp()),
         horizontal_alignment = Alignment::CenterHorizontally,
         content = move || {
-            if let Some((album_id, uri)) = cover.clone() {
-                let side = if wide { 260.dp() } else { 220.dp() };
-                Cover(album_id, uri, BIG_COVER_PX, Modifier.size(side), 16.dp());
+            if let Some(art) = art.clone() {
+                art();
                 Spacer(modifier = Modifier.height(16.dp()));
             }
             Text(

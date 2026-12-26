@@ -95,6 +95,8 @@
     <string name="playlist_missing">Not found</string>
     <string name="remove_from_playlist">Remove from playlist</string>
     <string name="rename">Rename</string>
+    <string name="choose_cover">Choose cover</string>
+    <string name="remove_cover">Remove cover</string>
     <string name="delete">Delete</string>
     <string name="delete_playlist_question">Delete %1$s? It goes to the trash.</string>
     <string name="more_options">More options</string>
