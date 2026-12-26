@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tini::platform::TrackFile;
-use tini::platform::desktop::index::{Index, Tags};
-use tini::platform::desktop::scan::{Scanner, read_tags, scan};
+use kompoz::graphics::{decode_to_image_bitmap, encode_jpeg, encode_png};
+use tini::platform::desktop::index::{Entry, Index, Tags};
+use tini::platform::desktop::scan::{Scanner, read_tags, scan, track_of};
 use tini::platform::desktop::bridge;
 use tini::tags::{self, Edit};
 use tini_library::Track;
@@ -198,14 +199,33 @@ fn removed_folder_mid_scan_leaves_no_tracks() {
     let cancel = || n.load(Ordering::SeqCst) >= 1;
     let tracks = scan(&[dir.join("a")], &mut Index::default(), &counting(&n), &cancel);
     assert!(tracks.is_empty());
-    // (the bridge's library: the folder removed while its scan runs)
+    // (the bridge's library: the folder removed while its scan runs; what it shows told after each file, each time
+    // the most of the removed folder's tracks it holds noted)
     let reads = Arc::new(AtomicUsize::new(0));
-    let (s, _) = scanner(&dir, slow(150, reads.clone()));
+    let me: Arc<Mutex<Option<std::sync::Weak<Scanner>>>> = Arc::new(Mutex::new(None));
+    let most_of_a = Arc::new(AtomicUsize::new(0));
     let (a, b) = (dir.join("a"), dir.join("b"));
+    let s = {
+        let (me, most_of_a, a) = (me.clone(), most_of_a.clone(), a.clone());
+        Scanner::new(
+            dir.join("library-index"),
+            Box::new(slow(150, reads.clone())),
+            Box::new(move || {
+                let Some(s) = me.lock().unwrap().as_ref().and_then(|w| w.upgrade()) else { return };
+                let of_a = s.known().iter().filter(|t| Path::new(&format!("/{}", t.path)).starts_with(&a)).count();
+                most_of_a.fetch_max(of_a, Ordering::SeqCst);
+            }),
+        )
+    };
+    *me.lock().unwrap() = Some(Arc::downgrade(&s));
+    s.set_progress_every(Duration::ZERO);
     s.query(&[a.clone(), b.clone()]);
     wait_for(|| reads.load(Ordering::SeqCst) >= 1);
     s.query(&[b.clone()]);
     s.settle();
+    // (the cancelled scan stopped at its first file: its folder's other files never read nor shown)
+    assert!(reads.load(Ordering::SeqCst) <= 3, "reads: {}", reads.load(Ordering::SeqCst));
+    assert!(most_of_a.load(Ordering::SeqCst) <= 1, "shown of a: {}", most_of_a.load(Ordering::SeqCst));
     let tracks = s.query(&[b.clone()]);
     s.settle();
     assert_eq!(tracks.len(), 1, "{:?}", titles(&tracks));
@@ -287,6 +307,23 @@ fn ids_are_stable() {
 }
 
 #[test]
+fn ids_are_pinned() {
+    // (the same on every run and machine: a fixed path and album give these exact values)
+    let tags = Tags {
+        album: Some("Çağ".into()),
+        album_artist: Some("Öykü".into()),
+        artist: Some("Işıl".into()),
+        ..Tags::default()
+    };
+    let e = Entry { root: "/home/kasim/Müzik".into(), size: 1, mtime_ns: 0, tags };
+    let t = track_of("/home/kasim/Müzik/Çağ/03 Şarkı.flac", &e);
+    assert_eq!(t.id, 8070846715567726777);
+    assert_eq!(t.album_id, 2438247245314893370);
+    let e = Entry { tags: Tags { album: None, ..e.tags.clone() }, ..e };
+    assert_eq!(track_of("/home/kasim/Müzik/Çağ/03 Şarkı.flac", &e).album_id, 6774597513896445737);
+}
+
+#[test]
 fn a_track_is_its_canonical_path() {
     let dir = folder("identity");
     let f = put("tone.flac", &dir.join("Müzik ve #1/a b.flac"));
@@ -306,25 +343,60 @@ fn a_track_is_its_canonical_path() {
     assert_eq!(bridge().open_track("file:///no/such/file.flac", false), None);
 }
 
+/// A `w` x `h` picture of one colour.
+fn picture(w: i32, h: i32, rgb: [u8; 3], png: bool) -> Vec<u8> {
+    let rgba: Vec<u8> = (0..w * h).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+    if png { encode_png(w, h, &rgba).unwrap() } else { encode_jpeg(w, h, &rgba, 95).unwrap() }
+}
+
+/// The cached cover: a JPEG, its size and its middle pixel's colour.
+fn cached(out: &Path) -> (i32, i32, [u8; 3]) {
+    let bytes = std::fs::read(out).unwrap();
+    assert_eq!(&bytes[..2], b"\xff\xd8", "a JPEG");
+    let b = decode_to_image_bitmap(&bytes).unwrap();
+    let (w, h) = (b.width(), b.height());
+    let px = b.pixels();
+    let i = (((h / 2) * w + w / 2) * 4) as usize;
+    (w, h, [px[i], px[i + 1], px[i + 2]])
+}
+
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) < 24)
+}
+
 #[test]
 fn cover_from_tags_then_folder() {
     let dir = folder("covers");
+    let (red, blue, green) = ([220, 20, 20], [20, 20, 220], [20, 200, 20]);
     let with_art = put("tone.flac", &dir.join("one/x.flac"));
+    edit(&with_art, &Edit { cover: Some(Some(picture(1200, 900, red, false))), ..Edit::default() });
     let bare = put("tone.flac", &dir.join("two/y.flac"));
     edit(&bare, &Edit { cover: Some(None), ..Edit::default() });
     let lone = put("tone.flac", &dir.join("three/z.flac"));
     edit(&lone, &Edit { cover: Some(None), ..Edit::default() });
-    let picture = b"\xff\xd8\xff\xe0 the folder's picture \xff\xd9".to_vec();
-    std::fs::write(dir.join("two/Cover.JPG"), &picture).unwrap();
+    let small = put("tone.flac", &dir.join("four/w.flac"));
+    edit(&small, &Edit { cover: Some(None), ..Edit::default() });
+    // (a big PNG named `Cover.JPG`: what it is decides; `cover` before `folder`)
+    std::fs::write(dir.join("two/Cover.JPG"), picture(800, 1600, blue, true)).unwrap();
+    std::fs::write(dir.join("two/folder.png"), picture(800, 800, green, true)).unwrap();
     std::fs::write(dir.join("three/notes.jpg"), b"not a cover").unwrap();
+    std::fs::write(dir.join("four/front.jpeg"), picture(100, 80, green, false)).unwrap();
     let tracks = scan(&[dir.clone()], &mut Index::default(), &read_tags, &never);
     let uri = |name: &str| tracks.iter().find(|t| t.name == name).unwrap().uri.clone();
     let out = dir.join("out.jpg");
-    let embedded = tags::read_fields(&AudioTags::read(&with_art).unwrap()).1.unwrap();
     assert!(bridge().cover(0, &uri("x.flac"), 300, &out));
-    assert_eq!(std::fs::read(&out).unwrap(), embedded);
+    let (w, h, c) = cached(&out);
+    assert_eq!((w, h), (300, 225));
+    assert!(near(c, red), "{c:?}");
     assert!(bridge().cover(0, &uri("y.flac"), 300, &out));
-    assert_eq!(std::fs::read(&out).unwrap(), picture);
+    let (w, h, c) = cached(&out);
+    assert_eq!((w, h), (150, 300));
+    assert!(near(c, blue), "{c:?}");
+    // (a smaller picture isn't made bigger)
+    assert!(bridge().cover(0, &uri("w.flac"), 300, &out));
+    let (w, h, c) = cached(&out);
+    assert_eq!((w, h), (100, 80));
+    assert!(near(c, green), "{c:?}");
     let _ = std::fs::remove_file(&out);
     assert!(!bridge().cover(0, &uri("z.flac"), 300, &out));
     assert!(!out.exists());

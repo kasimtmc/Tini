@@ -1,7 +1,7 @@
 //! The desktop library's index: what was read of each music file, keyed by its canonical path, with the size and
 //! modification time it had then (a file is read again only when one of them changed). Kept in
-//! `data_dir()/library-index` as text, one file a line, written whole or not at all (a temporary file renamed over
-//! it); a file that can't be read as an index (corrupt, cut short, another version's) is an empty index: everything
+//! `data_dir()/library-index` as text, one file a line, written whole or not at all (a temporary file, synced to
+//! the disk, renamed over it); a file that can't be read as an index (corrupt, cut short, another version's) is an empty index: everything
 //! is read again.
 
 use std::collections::HashMap;
@@ -56,10 +56,18 @@ impl Index {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}.tmp", std::process::id()));
         let tmp = path.with_file_name(name);
-        std::fs::write(&tmp, self.text())?;
-        std::fs::rename(&tmp, path).inspect_err(|_| {
+        let written = (|| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(self.text().as_bytes())?;
+            // (on the disk before it takes the index's name: a crash leaves the old index or the new, whole)
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
-        })
+        }
+        written
     }
 
     pub fn get(&self, path: &str) -> Option<&Entry> {

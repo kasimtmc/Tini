@@ -17,7 +17,7 @@ pub use super::index::Tags;
 /// The extensions scanned (lowercase); others are skipped.
 const EXTENSIONS: [&str; 8] = ["flac", "mp3", "ogg", "oga", "opus", "wav", "m4a", "aac"];
 
-/// A first scan shows what it found so far at most this often.
+/// A first scan shows what it found so far at most this often (a test's scanner may say otherwise).
 const PROGRESS_EVERY: Duration = Duration::from_millis(700);
 
 /// A file's tags through KompozR's audio tags; none if it can't be read as an audio file.
@@ -51,7 +51,7 @@ pub fn scan(
     read: &dyn Fn(&Path) -> Option<Tags>,
     cancel: &dyn Fn() -> bool,
 ) -> Vec<Track> {
-    scan_found(folders, index, read, cancel, &mut |_, _| {}).map(|f| f.into_iter().map(|f| f.track).collect()).unwrap_or_default()
+    scan_found(folders, index, read, cancel, PROGRESS_EVERY, &mut |_, _| {}).map(|f| f.into_iter().map(|f| f.track).collect()).unwrap_or_default()
 }
 
 /// A track and the added folder it was found in.
@@ -67,6 +67,7 @@ fn scan_found(
     index: &mut Index,
     read: &dyn Fn(&Path) -> Option<Tags>,
     cancel: &dyn Fn() -> bool,
+    every: Duration,
     progress: &mut dyn FnMut(&[Found], usize),
 ) -> Option<Vec<Found>> {
     let mut dirs_seen: HashSet<PathBuf> = HashSet::new();
@@ -132,7 +133,7 @@ fn scan_found(
                 if cancel() {
                     return None;
                 }
-                if told.elapsed() >= PROGRESS_EVERY {
+                if told.elapsed() >= every {
                     progress(&found, reads);
                     told = Instant::now();
                 }
@@ -155,7 +156,8 @@ fn is_music(path: &Path) -> bool {
 }
 
 /// The track of the file at `path` (canonical, absolute) as the index has it.
-fn track_of(path: &str, e: &Entry) -> Track {
+#[doc(hidden)]
+pub fn track_of(path: &str, e: &Entry) -> Track {
     let name = path.rsplit_once('/').map_or(path, |(_, n)| n).to_string();
     let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string();
     let t = &e.tags;
@@ -278,6 +280,8 @@ pub struct Scanner {
     generation: AtomicU64,
     /// Whether the index was read from disk.
     loaded: AtomicBool,
+    /// How often a scan shows what it found so far, in nanoseconds.
+    progress_every: AtomicU64,
 }
 
 impl Scanner {
@@ -293,6 +297,7 @@ impl Scanner {
             idle: Condvar::new(),
             generation: AtomicU64::new(0),
             loaded: AtomicBool::new(false),
+            progress_every: AtomicU64::new(PROGRESS_EVERY.as_nanos() as u64),
         })
     }
 
@@ -318,6 +323,18 @@ impl Scanner {
         let mut st = self.state();
         st.stale.extend(paths.iter().filter_map(|p| std::fs::canonicalize(p).ok()?.to_str().map(str::to_string)));
         self.start(&mut st);
+    }
+
+    /// A scan shows what it found so far at most this often (a test's: after each file).
+    #[doc(hidden)]
+    pub fn set_progress_every(&self, every: Duration) {
+        self.progress_every.store(every.as_nanos() as u64, Ordering::SeqCst);
+    }
+
+    /// Every track it holds now, whatever the folders asked (a test's look inside).
+    #[doc(hidden)]
+    pub fn known(&self) -> Vec<Track> {
+        self.state().found.iter().map(|f| f.track.clone()).collect()
     }
 
     /// Whether a scan runs.
@@ -410,7 +427,8 @@ impl Scanner {
             }
             (self.told)();
         };
-        let result = scan_found(folders, index, &read, &cancel, &mut progress);
+        let every = Duration::from_nanos(self.progress_every.load(Ordering::SeqCst));
+        let result = scan_found(folders, index, &read, &cancel, every, &mut progress);
         let Some(mut found) = result else {
             // (cancelled: the stale files are read by the newer scan)
             let mut st = self.state();

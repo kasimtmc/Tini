@@ -40,8 +40,8 @@ impl Bridge for Desktop {
     }
     fn request_permission(&self) {}
     fn open_app_settings(&self) {}
-    fn cover(&self, _: i64, track_uri: &str, _: u32, out: &Path) -> bool {
-        path_of_uri(track_uri).is_some_and(|p| cover::write_cover(&p, out))
+    fn cover(&self, _: i64, track_uri: &str, size: u32, out: &Path) -> bool {
+        path_of_uri(track_uri).is_some_and(|p| cover::write_cover(&p, out, size))
     }
     fn cache_dir(&self) -> PathBuf {
         xdg_base("XDG_CACHE_HOME", ".cache").join("tini")
