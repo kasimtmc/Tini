@@ -288,35 +288,30 @@ pub fn Shell() {
                     .fill_max_width(),
             );
         }
-        // (over the pill on a phone, over the mini player, and over Now playing's buttons)
+        // (over the pill on a phone and over the mini player; on Now playing under its top bar, over the cover, as
+        // its buttons fill the bottom)
         let mini = if (top == Screen::Tabs || page) && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
-        let bottom = match top {
-            Screen::NowPlaying => NOW_PLAYING_BUTTONS_DP.dp(),
-            Screen::Tabs if !wide => 88.dp(),
-            _ => 16.dp(),
-        } + mini;
+        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
+        let place = move |m: Modifier| match top {
+            Screen::NowPlaying => m
+                .align(Alignment::TopCenter)
+                .window_insets_padding(WindowInsets::status_bars())
+                .padding_sides(top = TOP_BAR_DP.dp()),
+            _ => m.align(Alignment::BottomCenter).window_insets_padding(WindowInsets::navigation_bars()).padding_sides(bottom = bottom),
+        };
         // (the running transfer, where the snackbar would be: it has ended when a message comes)
         if let Some(r) = crate::transfers::running() {
             crate::ui::transfer_bar::TransferBar(
                 r,
-                Modifier.align(Alignment::BottomCenter)
-                    .window_insets_padding(WindowInsets::navigation_bars())
-                    .padding_sides(start = 12.dp(), end = 12.dp(), bottom = bottom)
-                    .width_in(max = 560.dp())
-                    .fill_max_width(),
+                place(Modifier.padding_sides(start = 12.dp(), end = 12.dp())).width_in(max = 560.dp()).fill_max_width(),
             );
         }
-        Messages(
-            Modifier.align(Alignment::BottomCenter)
-                .window_insets_padding(WindowInsets::navigation_bars())
-                .padding_sides(bottom = bottom),
-        );
+        Messages(place(Modifier));
     });
 }
 
-/// How far above the bottom (past the navigation bar) Now playing's buttons end: messages and the transfer bar show
-/// over them.
-const NOW_PLAYING_BUTTONS_DP: f32 = 112.0;
+/// The height of a page's top bar (back and its actions): on Now playing, messages and the transfer bar show below it.
+const TOP_BAR_DP: f32 = 64.0;
 
 /// Whether `s` is a page of tracks (an artist, an album, a folder; a device's, or one of its artists or albums): the
 /// mini player shows over it.
