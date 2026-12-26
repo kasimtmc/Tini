@@ -12,6 +12,15 @@ pub fn explains(s: Status) -> bool {
 }
 
 /// The explanation for `s` (only when [`explains`]): the app's name, a text, and the button that helps.
+/// What an empty library says: the phone's has no songs; the computer's doesn't read any yet (a development host).
+pub fn library_empty() -> StringResource {
+    if cfg!(target_os = "android") {
+        Res::string::library_empty()
+    } else {
+        Res::string::library_empty_desktop()
+    }
+}
+
 #[kompozable]
 pub fn LibraryGate(s: Status) {
     Column(
@@ -23,7 +32,7 @@ pub fn LibraryGate(s: Status) {
             Spacer(modifier = Modifier.height(16.dp()));
             match s.permission {
                 Permission::Granted => {
-                    Text(string_resource(Res::string::library_empty()), text_align = TextAlign::Center);
+                    Text(string_resource(library_empty()), text_align = TextAlign::Center);
                 }
                 Permission::None => {
                     Text(string_resource(Res::string::permission_explain()), text_align = TextAlign::Center);

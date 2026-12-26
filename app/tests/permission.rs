@@ -131,7 +131,7 @@ fn empty_library_says_so() {
     on_the_ui_thread(|| {
         fake(Permission::Granted, 0);
         let rule = KompozTestRule::new(tini::App);
-        wait_for_text(&rule, &text(Res::string::library_empty()));
+        wait_for_text(&rule, &text(tini::ui::permission::library_empty()));
         assert_eq!(tini::library::library().tracks.len(), 0);
     });
 }
@@ -146,7 +146,7 @@ fn granted_library_is_read_and_shared() {
             timeout_millis = 5_000,
             condition = || tini::library::library().tracks.len() == 3
         ));
-        let empty = text(Res::string::library_empty());
+        let empty = text(tini::ui::permission::library_empty());
         rule.on_node_with_text(&empty).assert_does_not_exist();
         let a = tini::library::library();
         let b = tini::library::library();
