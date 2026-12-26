@@ -63,14 +63,7 @@ pub struct Shared {
     pub year: Option<Option<i32>>,
 }
 
-/// A number of a "number/total" pair, 0 counting as none (ID3's and MP4's pairs keep a removed number as 0 while
-/// their total stays).
-fn known(n: Option<u32>) -> Option<u32> {
-    n.filter(|&n| n > 0)
-}
-
-/// The file's editable fields (a track or disc number or total of 0: none) and its front cover's bytes (else its
-/// first picture's).
+/// The file's editable fields and its front cover's bytes (else its first picture's).
 pub fn read_fields(tags: &AudioTags) -> (Fields, Option<Vec<u8>>) {
     let fields = Fields {
         title: tags.title(),
@@ -78,10 +71,10 @@ pub fn read_fields(tags: &AudioTags) -> (Fields, Option<Vec<u8>>) {
         album: tags.album(),
         album_artist: tags.album_artist(),
         genre: tags.genre(),
-        track: known(tags.track_number()),
-        track_total: known(tags.track_total()),
-        disc: known(tags.disc_number()),
-        disc_total: known(tags.disc_total()),
+        track: tags.track_number(),
+        track_total: tags.track_total(),
+        disc: tags.disc_number(),
+        disc_total: tags.disc_total(),
         year: tags.year(),
     };
     (fields, tags.front_cover().map(|p| p.data))

@@ -12,7 +12,7 @@ publish = false
 [workspace.dependencies]
 # KompozR from stage 20 (its audio tags) until that stage's release tag; a local KompozR checkout can be used instead
 # through Cargo's `[patch]` in the developer's own Cargo configuration, kept out of the repository.
-kompoz = { git = "https://github.com/kasimtmc/KompozR", rev = "6d135aa4dde0804eec03b1ec54948965e42971c0" }
+kompoz = { git = "https://github.com/kasimtmc/KompozR", rev = "e4a31d611cebc6fee3b192e7818970621e06d0dd" }
 
 # Android's library (cargo-ndk's build, `android/`): optimized as a release build, its line tables kept for the
 # backtraces a panic logs.

@@ -110,6 +110,19 @@ fn cleared_field_is_removed() {
 }
 
 #[test]
+fn cleared_disc_number_keeps_its_total() {
+    for name in ["tone.flac", "tone-v24.mp3", "tone.m4a"] {
+        let path = sample(name, &format!("cleared-disc-{name}"));
+        edited(&path, &Edit { disc: Some(None), ..Edit::default() });
+        let (after, _) = fields(&path);
+        assert_eq!((after.disc, after.disc_total), (None, Some(2)), "{name}");
+        // (as the file has it, not only as Tını reads it)
+        let t = AudioTags::read(&path).unwrap();
+        assert_eq!((t.disc_number(), t.disc_total()), (None, Some(2)), "{name}");
+    }
+}
+
+#[test]
 fn cover_set_and_removed() {
     for name in ["tone.flac", "tone-v24.mp3", "tone.m4a"] {
         let path = sample(name, &format!("cover-{name}"));
