@@ -259,8 +259,10 @@ fn download_bar_names_the_file_konrul_leaves_unnamed() {
         transfers::download("p1", vec!["/m/Sinfonia #20.flac".into()]);
         wait_for_text(&rule, &text(Res::string::downloading()).replace("%1$s", "Sinfonia #20.flac"));
         transfers::cancel();
+        named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
         script().lock().unwrap().rows = vec![unnamed("cancelled")];
-        wait_idle(&rule);
+        // (ended before the next test starts one)
+        named_args!(rule.wait_until(timeout_millis = 8_000, condition = || transfers::running().is_none()));
     });
 }
 
