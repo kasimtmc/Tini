@@ -28,6 +28,27 @@ pub struct Shown {
     pub name: String,
 }
 
+/// A playlist file in `Music/Playlists`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistFile {
+    /// Android's `content://` uri of the file.
+    pub id: String,
+    /// The file's name.
+    pub name: String,
+    /// Tını made it (others' files need the user's consent to change).
+    pub own: bool,
+}
+
+/// How a write, rename or trash of a playlist file went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// Done; the file's id (a new one after a create or a rename).
+    Done(String),
+    /// Another app's file: the user's consent is needed ([`Bridge::ask_consent`]).
+    NeedsConsent,
+    Failed,
+}
+
 pub trait Bridge: Send + Sync {
     /// The phone's audio, as tini-library's tracks.
     fn query_audio(&self) -> Vec<tini_library::Track>;
@@ -65,6 +86,28 @@ pub trait Bridge: Send + Sync {
     fn send_to_device(&self, _uris: &[String], _device: Option<&str>) {}
     /// What Konrul's fling gets of this phone now (`None`: nothing to send).
     fn set_shown(&self, _shown: Option<Shown>) {}
+    /// The playlist files (`.m3u`, `.m3u8`) in `Music/Playlists`.
+    fn playlists(&self) -> Vec<PlaylistFile> {
+        Vec::new()
+    }
+    /// The file's bytes; `None` if it can't be read.
+    fn read_playlist(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Writes `text` into the file `id`, or (`id: None`) into a new file `name` in `Music/Playlists`.
+    fn write_playlist(&self, _id: Option<&str>, _name: &str, _text: &str) -> Written {
+        Written::Failed
+    }
+    fn rename_playlist(&self, _id: &str, _name: &str) -> Written {
+        Written::Failed
+    }
+    /// Moves the file to the trash.
+    fn trash_playlist(&self, _id: &str) -> Written {
+        Written::Failed
+    }
+    /// Shows the system's dialog for the user's consent to change (or `trash`) another app's file; the answer
+    /// comes as `crate::playlists::consented`.
+    fn ask_consent(&self, _id: &str, _trash: bool) {}
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

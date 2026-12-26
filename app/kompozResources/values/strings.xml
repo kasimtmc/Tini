@@ -85,4 +85,10 @@
         <item quantity="one">%1$d artist</item>
         <item quantity="other">%1$d artists</item>
     </plurals>
+    <string name="playlist_exists">A playlist with this name exists</string>
+    <string name="playlist_blank">Give the playlist a name</string>
+    <string name="playlist_read_only">Tını can&apos;t change this playlist</string>
+    <string name="playlist_changed">The playlist changed; try again</string>
+    <string name="playlist_failed">Couldn&apos;t save the playlist</string>
+    <string name="playlist_added">Added to %1$s</string>
 </resources>

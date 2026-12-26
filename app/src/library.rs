@@ -133,10 +133,17 @@ pub fn LibraryLoader() {
             }
             let lib = Library::new(b.query_audio());
             let views = Views::new(&lib);
-            (permission, Some((Arc::new(lib), Arc::new(views))))
+            let lists = crate::playlists::load(&lib);
+            (permission, Some((Arc::new(lib), Arc::new(views), lists)))
         })
         .await;
-        read(permission, lib);
+        match lib {
+            Some((lib, views, lists)) => {
+                read(permission, Some((lib, views)));
+                crate::playlists::set(lists);
+            }
+            None => read(permission, None),
+        }
     });
 }
 
@@ -145,6 +152,14 @@ pub fn LibraryLoader() {
 #[doc(hidden)]
 pub fn skip_restore() {
     RESTORED.with(|r| r.set(true));
+}
+
+/// Makes `lib` the app's library (a test's, without the loader).
+#[doc(hidden)]
+pub fn install_library(lib: Library) {
+    let views = Views::new(&lib);
+    *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(lib);
+    *VIEWS.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(views);
 }
 
 /// Keeps the player's queue (the app leaving the front). Not before the saved one was restored: an empty queue
