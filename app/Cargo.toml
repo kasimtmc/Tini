@@ -1,0 +1,29 @@
+[package]
+name = "tini"
+description = "Tını is a music player for the songs on your phone: browse them by artist, album, track and folder, search them, and play them with a queue."
+repository = "https://github.com/kasimtmc/Tini"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kompoz = { workspace = true, features = ["material3", "resources", "icons-filled", "icons-outlined", "coil", "media", "media-codecs"] }
+tini-library = { path = "../crates/tini-library" }
+
+# The desktop's: one running Tını (a second launch goes to it).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+kompoz = { workspace = true, features = ["single-instance"] }
+
+[dev-dependencies]
+# KompozR's test host: screens composed headless, the platform's answers played by the test.
+kompoz = { workspace = true, features = ["test"] }
+
+# What KompozR's packages say of the app (`cargo kompoz package <platform> --manifest-path app/Cargo.toml`).
+[package.metadata.kompoz]
+name = "Tını"
+id = "com.plyg.tini"
+summary = "Your music, played on the device"
+# The .deb's, .rpm's and AUR package's maintainer (Debian's tools want an address)
+maintainer = "Kasim Atmaca <kasim.atmaca@proton.me>"
+categories = ["Audio", "AudioVideo", "Player"]

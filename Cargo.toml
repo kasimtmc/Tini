@@ -1,13 +1,18 @@
-# Tını: plyGround's music player (Android first). The app (app/, from Task 5) and its crates (crates/).
+# Tını: plyGround's music player (Android first). The app (app/) and its crates (crates/).
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["app", "crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
+
+[workspace.dependencies]
+# KompozR from its tagged release; a local KompozR is used instead through a `[patch."https://github.com/kasimtmc/KompozR"]`
+# in `.cargo/config.toml` (not in the repository).
+kompoz = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.4.0" }
 
 # Android's library (cargo-ndk's build, `android/`): optimized as a release build, its line tables kept for the
 # backtraces a panic logs.

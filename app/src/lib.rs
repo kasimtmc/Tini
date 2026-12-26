@@ -1,0 +1,40 @@
+//! Tını: plyGround's music player. Its UI (KompozR), shown by the desktop's program (main.rs) and by Android's
+//! activity (`android_app!`: the library Android loads).
+
+#![allow(non_snake_case)]
+
+pub mod platform;
+pub mod settings;
+pub mod ui;
+
+use kompoz::prelude::*;
+
+kompoz_resources!();
+
+/// The app's name: its window's title (the text the user reads is the resources' `app_name`).
+pub const TITLE: &str = "Tını";
+
+#[kompozable]
+pub fn App() {
+    // (once, before any player is made: KompozR's own MediaCodec engine on Android, never Media3's ExoPlayer)
+    static ENGINE: std::sync::Once = std::sync::Once::new();
+    ENGINE.call_once(|| {
+        kompoz::media_engine::set_default_android_engine(kompoz::media_engine::AndroidEngine::MediaCodec)
+    });
+    let s = settings::get();
+    let dark = match s.theme {
+        settings::Theme::Auto => is_system_in_dark_theme(),
+        settings::Theme::Light => false,
+        settings::Theme::Dark => true,
+    };
+    let scheme = match (s.system_colors, dark) {
+        (true, dark) => settings::system_scheme(dark),
+        (false, true) => dark_color_scheme(),
+        (false, false) => light_color_scheme(),
+    };
+    MaterialTheme(color_scheme = scheme, content = move || {
+        Surface(modifier = Modifier.fill_max_size(), content = move || ui::root::Root());
+    });
+}
+
+kompoz::android_app!(kompoz::platform::App::new(TITLE), App);

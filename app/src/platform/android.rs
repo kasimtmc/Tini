@@ -1,0 +1,133 @@
+//! Android's side: TiniBridge (android/…/TiniBridge.kt) called through KompozR's JNI binding. The bridge object is
+//! kept as a global reference from `nativeInit`; calls come from the UI thread or the workers (attached).
+
+#![allow(unsafe_code)]
+
+use super::{Bridge, Permission};
+use kompoz::platform::android::jni::{Env, Global, JNIEnv, JObject, MethodId, Vm, jclass, jvalue};
+use std::ffi::CStr;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+struct Android {
+    vm: Vm,
+    object: Global,
+}
+
+// SAFETY: a global reference is valid on any thread; every call attaches the calling thread first.
+unsafe impl Send for Android {}
+// SAFETY: as above.
+unsafe impl Sync for Android {}
+
+static ANDROID: OnceLock<Android> = OnceLock::new();
+
+/// Before `nativeInit` (the activity's onCreate, just after the library loads): no music, no permission.
+struct NotReady;
+
+impl Bridge for NotReady {
+    fn query_audio(&self) -> Vec<tini_library::Track> {
+        Vec::new()
+    }
+    fn permission(&self) -> Permission {
+        Permission::None
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+    fn data_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+}
+
+pub fn bridge() -> &'static dyn Bridge {
+    match ANDROID.get() {
+        Some(a) => a,
+        None => &NotReady,
+    }
+}
+
+impl Android {
+    fn call<T>(&self, name: &CStr, signature: &CStr, f: impl FnOnce(&Env<'static>, JObject, MethodId) -> Option<T>) -> Option<T> {
+        let env = self.vm.attach()?;
+        let class = env.class_of(self.object.object())?;
+        let method = env.method(&class, name, signature)?;
+        f(&env, self.object.object(), method)
+    }
+
+    /// A bridge method without arguments giving UTF-8 bytes.
+    fn text_call(&self, name: &CStr) -> Option<String> {
+        self.call(name, c"()[B", |env, obj, m| env.utf8(env.call_object(obj, m, &[])?.object()))
+    }
+
+    /// A path the bridge's `name` (no arguments) gives; none if it gives nothing.
+    fn path_call(&self, name: &CStr) -> Option<PathBuf> {
+        self.text_call(name).filter(|t| !t.is_empty()).map(PathBuf::from)
+    }
+
+    fn void_call(&self, name: &CStr) {
+        self.call(name, c"()V", |env, obj, m| env.call_void(obj, m, &[]).then_some(()));
+    }
+}
+
+impl Bridge for Android {
+    fn query_audio(&self) -> Vec<tini_library::Track> {
+        self.text_call(c"queryAudio").map(|rows| tini_library::tracks_from_rows(&rows)).unwrap_or_default()
+    }
+
+    fn permission(&self) -> Permission {
+        match self.call(c"permissionState", c"()I", |env, obj, m| env.call_int(obj, m, &[])) {
+            Some(1) => Permission::Granted,
+            Some(2) => Permission::Denied,
+            _ => Permission::None,
+        }
+    }
+
+    fn request_permission(&self) {
+        self.void_call(c"requestPermission");
+    }
+
+    fn open_app_settings(&self) {
+        self.void_call(c"openAppSettings");
+    }
+
+    fn cover(&self, album_id: i64, track_uri: &str, size: u32, out: &Path) -> bool {
+        self.call(c"cover", c"(J[BI[B)Z", |env, obj, m| {
+            let uri = env.new_bytes(track_uri.as_bytes())?;
+            let path = env.new_bytes(out.to_string_lossy().as_bytes())?;
+            let size = size.min(i32::MAX as u32) as i32;
+            Some(env.call_boolean(
+                obj,
+                m,
+                &[jvalue::from(album_id), jvalue::from(uri.object()), jvalue::from(size), jvalue::from(path.object())],
+            ))
+        })
+        .unwrap_or(false)
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.path_call(c"filesDir").unwrap_or_else(|| self.cache_dir().join("data"))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeInit(env: *mut JNIEnv, _: jclass, bridge: JObject) {
+    // SAFETY: the env of this native call.
+    let env = unsafe { Env::from_raw(env) };
+    let (Some(vm), Some(object)) = (env.vm(), env.new_global(bridge)) else { return };
+    let _ = ANDROID.set(Android { vm, object });
+    super::library_changed();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeLibraryChanged(_: *mut JNIEnv, _: jclass) {
+    super::library_changed();
+}
