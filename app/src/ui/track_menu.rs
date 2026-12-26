@@ -1,4 +1,5 @@
-//! A track's long-press menu: Play next, Add to queue. Another device's track is made known to the player first.
+//! A track's long-press menu: Play next, Add to queue. Another device's track is made known to the player first,
+//! and may be downloaded to this phone.
 
 use crate::Res;
 use crate::player::player;
@@ -19,7 +20,8 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
     let close = open.clone();
     DropdownMenu(expanded = open.get(), on_dismiss_request = move || close.set(false), content = move || {
         let (a, b) = (open.clone(), open.clone());
-        let (d1, d2) = (device.clone(), device.clone());
+        let (d1, d2, d3) = (device.clone(), device.clone(), device.clone());
+        let c = open.clone();
         DropdownMenuItem(
             text = || Text(string_resource(Res::string::play_next())),
             leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::AutoMirrored::Outlined::QueueMusic(), None)) as std::rc::Rc<dyn Fn()>),
@@ -40,5 +42,21 @@ pub fn TrackMenu(id: i64, device: Option<String>, open: MutableState<bool>) {
                 drain_notices();
             },
         );
+        // (only another device's track: a local one is on this phone already)
+        if let Some(d) = d3 {
+            DropdownMenuItem(
+                text = || Text(string_resource(Res::string::download_here())),
+                leading_icon = Some(std::rc::Rc::new(|| VectorIcon(Icons::Outlined::Download(), None)) as std::rc::Rc<dyn Fn()>),
+                // (one transfer at a time)
+                enabled = crate::transfers::running().is_none(),
+                on_click = move || {
+                    c.set(false);
+                    let paths: Vec<String> = remote_tracks(&d, &[id]).into_iter().map(|t| t.path).collect();
+                    if !paths.is_empty() {
+                        crate::transfers::download(&d, paths);
+                    }
+                },
+            );
+        }
     });
 }

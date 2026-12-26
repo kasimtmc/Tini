@@ -44,6 +44,13 @@ pub trait Bridge: Send + Sync {
     fn konrul_call(&self, _line: &str) -> Option<String> {
         None
     }
+    /// The phone's public `Music/Tını` folder (made if missing), where downloads go; `None` where there is none.
+    fn music_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Tells the system's media scanner about new files (`MediaScannerConnection.scanFile`), so they show up in
+    /// the library.
+    fn scan_files(&self, _paths: &[String]) {}
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

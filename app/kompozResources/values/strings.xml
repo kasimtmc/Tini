@@ -63,6 +63,12 @@
     <string name="settings_licence_info">GNU General Public License, version 3 or later (GPL-3.0-or-later)</string>
     <string name="settings_source">Source code</string>
     <string name="source_url">github.com/kasimtmc/Tini</string>
+    <string name="download_here">Download to this phone</string>
+    <string name="downloading">Downloading %1$s</string>
+    <string name="cancel">Cancel</string>
+    <string name="downloaded">Downloaded to Music/Tını</string>
+    <string name="saved_in_konrul">Saved in Konrul&apos;s download folder: Konrul has no access to all files.</string>
+    <string name="transfer_failed">Couldn&apos;t finish: %1$s</string>
     <plurals name="track_count">
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>

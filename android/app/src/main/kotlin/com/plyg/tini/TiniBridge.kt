@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -210,6 +212,20 @@ object TiniBridge {
             }
         }
         return ByteArray(0)
+    }
+
+    /** The phone's public Music/Tını folder, made if missing (where downloads go). */
+    fun musicDir(): ByteArray {
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tını")
+        dir.mkdirs()
+        return dir.absolutePath.toByteArray()
+    }
+
+    /** Tells the media scanner about files (their paths, a line each) so they show up in the library. */
+    fun scanFiles(rows: ByteArray) {
+        val paths = String(rows).split('\n').filter { it.isNotEmpty() }
+        if (paths.isEmpty()) return
+        MediaScannerConnection.scanFile(activity, paths.toTypedArray(), null, null)
     }
 
     /** The app's cache folder. */

@@ -9,6 +9,7 @@ pub mod platform;
 pub mod player;
 pub mod remote;
 pub mod settings;
+pub mod transfers;
 pub mod ui;
 
 use kompoz::prelude::*;

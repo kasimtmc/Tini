@@ -15,3 +15,4 @@ pub mod seek_bar;
 pub mod settings;
 pub mod shell;
 pub mod track_menu;
+pub mod transfer_bar;

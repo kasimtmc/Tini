@@ -131,6 +131,20 @@ impl Bridge for Android {
         text
     }
 
+    fn music_dir(&self) -> Option<PathBuf> {
+        self.path_call(c"musicDir")
+    }
+
+    fn scan_files(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.call(c"scanFiles", c"([B)V", |env, obj, m| {
+            let bytes = env.new_bytes(paths.join("\n").as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(bytes.object())]).then_some(())
+        });
+    }
+
     fn cache_dir(&self) -> PathBuf {
         self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
     }

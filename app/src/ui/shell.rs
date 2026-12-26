@@ -136,6 +136,12 @@ pub enum Message {
     NotSupported(Option<&'static str>),
     /// A track that failed was skipped.
     Skipped(String),
+    /// A download finished into Music/Tını.
+    Downloaded,
+    /// A download finished, but in Konrul's own download folder (it can't write elsewhere).
+    SavedInKonrul,
+    /// A transfer failed; Konrul's error text.
+    TransferFailed(String),
 }
 
 /// The message to show, numbered (the same message twice shows twice); none once it has shown.
@@ -175,6 +181,9 @@ fn message_text(m: Message) -> String {
     match m {
         Message::NotSupported(label) => crate::ui::lists::not_supported_text(label),
         Message::Skipped(title) => string_resource_formatted(Res::string::skipped_unplayable(), &[&title]),
+        Message::Downloaded => string_resource(Res::string::downloaded()),
+        Message::SavedInKonrul => string_resource(Res::string::saved_in_konrul()),
+        Message::TransferFailed(why) => string_resource_formatted(Res::string::transfer_failed(), &[&why]),
     }
 }
 
@@ -229,6 +238,7 @@ pub fn Shell() {
         pop();
     });
     NoticeDrain();
+    crate::transfers::TransferWatcher();
     // (Konrul's devices kept fresh while they or a device's page show)
     if matches!(top, Screen::Device(_) | Screen::DeviceArtist(..) | Screen::DeviceAlbum(..))
         || (top == Screen::Tabs && tab() == Tab::Devices)
@@ -265,6 +275,17 @@ pub fn Shell() {
         // (over the pill on a phone, and over the mini player)
         let mini = if top == Screen::Tabs && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
         let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
+        // (the running transfer, where the snackbar would be: it has ended when a message comes)
+        if let Some(r) = crate::transfers::running() {
+            crate::ui::transfer_bar::TransferBar(
+                r,
+                Modifier.align(Alignment::BottomCenter)
+                    .window_insets_padding(WindowInsets::navigation_bars())
+                    .padding_sides(start = 12.dp(), end = 12.dp(), bottom = bottom)
+                    .width_in(max = 560.dp())
+                    .fill_max_width(),
+            );
+        }
         Messages(
             Modifier.align(Alignment::BottomCenter)
                 .window_insets_padding(WindowInsets::navigation_bars())

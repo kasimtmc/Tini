@@ -1,0 +1,268 @@
+//! Downloading a device's tracks: `files.get` into Music/Tını, the bar while it runs, the media scan and the message
+//! at the end. A fake bridge answers Konrul from a script the test sets and records what it was asked. Its own
+//! process: the tests run one after the other on one UI thread (KompozR's).
+
+use kompoz::named_args;
+use kompoz::resources::{
+    DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
+    get_string_in, run_blocking,
+};
+use kompoz::test::{KompozTestRule, on_the_ui_thread};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use tini::Res;
+use tini::konrul::{KonrulState, set_konrul_state};
+use tini::platform::{Bridge, Permission, install_bridge};
+use tini::remote::{DeviceMusic, set_device_music};
+use tini::transfers::{self, Kind};
+use tini::ui::shell::{Screen, Tab, pop, push, set_tab};
+use tini_konrul::RemoteTrack;
+use tini_library::Track;
+
+/// What the fake Konrul does: the `transfers` rows it answers in turn (the last stays), the `events` it gives.
+#[derive(Default)]
+struct Script {
+    rows: Vec<Value>,
+    events: Value,
+    calls: Vec<Value>,
+    scanned: Vec<String>,
+}
+
+fn script() -> &'static Mutex<Script> {
+    static S: OnceLock<Mutex<Script>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(Script::default()))
+}
+
+const MUSIC: &str = "/storage/emulated/0/Music/Tını";
+
+struct FakeBridge {
+    dir: PathBuf,
+}
+
+impl Bridge for FakeBridge {
+    fn query_audio(&self) -> Vec<Track> {
+        vec![Track { id: 1, uri: "content://media/external/audio/media/1".into(), path: "/storage/emulated/0/Music/Song.flac".into(), name: "Song.flac".into(), mime: "audio/flac".into(), title: "Song".into(), artist: Some("Ayla".into()), ..Track::default() }]
+    }
+    fn permission(&self) -> Permission {
+        Permission::Granted
+    }
+    fn request_permission(&self) {}
+    fn open_app_settings(&self) {}
+    fn cover(&self, _: i64, _: &str, _: u32, _: &Path) -> bool {
+        false
+    }
+    fn cache_dir(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+    fn data_dir(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+    fn music_dir(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(MUSIC))
+    }
+    fn scan_files(&self, paths: &[String]) {
+        script().lock().unwrap().scanned.extend(paths.iter().cloned());
+    }
+    fn konrul_call(&self, line: &str) -> Option<String> {
+        let v: Value = serde_json::from_str(line).ok()?;
+        let id = v["id"].as_u64()?;
+        let mut s = script().lock().unwrap();
+        s.calls.push(v.clone());
+        let result = match v["method"].as_str()? {
+            "files.get" => json!({ "transfer_id": "t1" }),
+            "transfers" => {
+                let row = if s.rows.len() > 1 { s.rows.remove(0) } else { s.rows[0].clone() };
+                json!([row])
+            }
+            "events" => s.events.clone(),
+            "cancel" => json!({}),
+            _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
+        };
+        Some(json!({ "id": id, "result": result }).to_string())
+    }
+}
+
+fn install() {
+    static DIR: OnceLock<()> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("tini-transfers-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        install_bridge(Box::leak(Box::new(FakeBridge { dir })));
+    });
+}
+
+fn row(state: &str, error: &str) -> Value {
+    json!({ "id": "t1", "name": "a.flac", "files_done": 0, "files_total": 1, "bytes_done": 10, "bytes_total": 100, "state": state, "error": error })
+}
+
+fn set_script(rows: Vec<Value>, events: Value) {
+    *script().lock().unwrap() = Script { rows, events, ..Script::default() };
+}
+
+fn track(path: &str, title: &str) -> RemoteTrack {
+    RemoteTrack {
+        device: "p1".into(),
+        item: json!(path),
+        path: path.into(),
+        name: format!("{title}.flac"),
+        size: 1,
+        title: title.into(),
+        artist: "Ayla".into(),
+        album: "Deniz".into(),
+        track: 1,
+        duration_ms: 1000,
+    }
+}
+
+fn text(r: StringResource) -> String {
+    let english = ResourceEnvironment::new(
+        LanguageQualifier::new("en"),
+        RegionQualifier::new(""),
+        ThemeQualifier::select_by_value(false),
+        DensityQualifier::Mdpi,
+    );
+    run_blocking(get_string_in(&english, &r)).unwrap()
+}
+
+fn wait_for_text(rule: &KompozTestRule, t: &str) {
+    let t2 = t.to_string();
+    named_args!(rule.wait_until(
+        condition_description = Some(t),
+        timeout_millis = 8_000,
+        condition = || !rule.on_all_nodes_with_text(&t2).is_empty()
+    ));
+}
+
+/// Device `p1` with one loaded track, the shell on its page.
+fn on_device_page() {
+    install();
+    let devices = tini_konrul::devices(&json!([{ "id": "p1", "name": "Kasım's PC", "platform": "linux", "online": true }]));
+    set_konrul_state(KonrulState::Ready(devices));
+    set_device_music("p1", DeviceMusic::new("p1", vec![track("/m/a.flac", "Rüzgar")], 1, true, None));
+    while pop() {}
+    set_tab(Tab::Devices);
+    push(Screen::Device("p1".into()));
+}
+
+fn calls(method: &str) -> Vec<Value> {
+    script().lock().unwrap().calls.iter().filter(|c| c["method"] == method).cloned().collect()
+}
+
+fn wait_idle(rule: &KompozTestRule) {
+    named_args!(rule.wait_until(timeout_millis = 8_000, condition = || transfers::running().is_none()));
+}
+
+#[test]
+fn download_asks_files_get_into_music_dir() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("done", "")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_idle(&rule);
+        let get = calls("files.get");
+        assert_eq!(get.len(), 1);
+        assert_eq!(get[0]["params"], json!({ "device": "p1", "paths": ["/m/a.flac"], "dest": MUSIC }));
+    });
+}
+
+#[test]
+fn finished_download_scans_and_says_where() {
+    on_the_ui_thread(|| {
+        install();
+        let got = format!("{MUSIC}/a.flac");
+        set_script(
+            vec![row("running", ""), row("done", "")],
+            json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [got] }]),
+        );
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        // (while it runs, its bar shows with its name and a cancel)
+        wait_for_text(&rule, &text(Res::string::cancel()));
+        assert_eq!(transfers::running().map(|r| r.kind), Some(Kind::Download));
+        wait_for_text(&rule, &text(Res::string::downloaded()));
+        assert_eq!(script().lock().unwrap().scanned, vec![got]);
+        assert!(transfers::running().is_none());
+    });
+}
+
+#[test]
+fn download_outside_music_dir_says_konrul_folder() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(
+            vec![row("done", "")],
+            json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": ["/data/konrul/Downloads/a.flac"] }]),
+        );
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::saved_in_konrul()));
+        assert_eq!(script().lock().unwrap().scanned, vec!["/data/konrul/Downloads/a.flac".to_string()]);
+    });
+}
+
+#[test]
+fn failed_transfer_says_why() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("failed", "disk full")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        wait_for_text(&rule, "Couldn't finish: disk full");
+        assert!(script().lock().unwrap().scanned.is_empty());
+    });
+}
+
+#[test]
+fn only_one_transfer_at_a_time() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("running", "")], json!([]));
+        while pop() {}
+        let rule = KompozTestRule::new(tini::App);
+        transfers::download("p1", vec!["/m/a.flac".into()]);
+        transfers::download("p1", vec!["/m/b.flac".into()]);
+        wait_for_text(&rule, &text(Res::string::cancel()));
+        assert_eq!(calls("files.get").len(), 1);
+        // (cancel is asked of Konrul by the id it gave)
+        transfers::cancel();
+        named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
+        assert_eq!(calls("cancel")[0]["params"], json!({ "transfer_id": "t1" }));
+        // (a cancelled one says nothing and ends)
+        script().lock().unwrap().rows = vec![row("cancelled", "")];
+        wait_idle(&rule);
+    });
+}
+
+#[test]
+fn remote_menu_offers_download() {
+    on_the_ui_thread(|| {
+        on_device_page();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, &text(Res::string::tab_tracks()));
+        rule.on_node_with_text(&text(Res::string::tab_tracks())).perform_click();
+        wait_for_text(&rule, "Rüzgar");
+        rule.on_node_with_text("Rüzgar").perform_touch_input(|t| named_args!(t.long_click()));
+        wait_for_text(&rule, &text(Res::string::download_here()));
+        rule.on_node_with_text(&text(Res::string::add_to_queue())).assert_exists();
+    });
+}
+
+#[test]
+fn local_menu_has_no_download() {
+    on_the_ui_thread(|| {
+        install();
+        while pop() {}
+        set_tab(Tab::Tracks);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Song");
+        rule.on_node_with_text("Song").perform_touch_input(|t| named_args!(t.long_click()));
+        wait_for_text(&rule, &text(Res::string::add_to_queue()));
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::download_here())).is_empty());
+    });
+}
