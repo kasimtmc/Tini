@@ -48,6 +48,8 @@ pub struct SearchResult {
 pub struct Library {
     pub tracks: Vec<Track>,
     index: HashMap<i64, usize>,
+    /// Lowercased path -> id (shared storage ignores case).
+    paths: HashMap<String, i64>,
     /// Each track's folded fields, in the order of `tracks`.
     keys: Vec<TrackKeys>,
     sorted: OnceLock<Sorted>,
@@ -91,6 +93,10 @@ fn folder_of(path: &str) -> &str {
 impl Library {
     pub fn new(tracks: Vec<Track>) -> Library {
         let index = tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        let mut paths = HashMap::new();
+        for t in &tracks {
+            paths.entry(t.path.to_lowercase()).or_insert(t.id);
+        }
         let folded = |s: &Option<String>| s.as_deref().map(fold);
         let keys = tracks
             .iter()
@@ -101,7 +107,12 @@ impl Library {
                 album: folded(&t.album),
             })
             .collect();
-        Library { tracks, index, keys, sorted: OnceLock::new() }
+        Library { tracks, index, paths, keys, sorted: OnceLock::new() }
+    }
+
+    /// The id of the track at `path`, ignoring case.
+    pub fn by_path(&self, path: &str) -> Option<i64> {
+        self.paths.get(&path.to_lowercase()).copied()
     }
 
     /// The sorted lists, made on first use.
@@ -434,5 +445,12 @@ mod tests {
         assert_eq!(r.albums.len(), 4);
         assert_eq!(r.tracks.len(), 40);
         assert_eq!(r.tracks, Library::by_title(r.tracks.iter().map(|&i| lib.get(i).unwrap()).collect()));
+    }
+
+    #[test]
+    fn by_path_ignores_case() {
+        let lib = Library::new(vec![Track { id: 7, path: "Music/Album/01.flac".into(), ..Track::default() }]);
+        assert_eq!(lib.by_path("music/album/01.FLAC"), Some(7));
+        assert_eq!(lib.by_path("Music/x.mp3"), None);
     }
 }
