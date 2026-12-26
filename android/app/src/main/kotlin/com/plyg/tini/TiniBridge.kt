@@ -259,6 +259,7 @@ object TiniBridge {
         }
         if (requestCode == TAGS_CONSENT_REQUEST) {
             tagsConsentShown = false
+            android.util.Log.i("tini", "tags consent: result $resultCode")
             nativeTagsConsent(resultCode == Activity.RESULT_OK)
             return
         }
@@ -701,7 +702,9 @@ object TiniBridge {
                     activity.startIntentSenderForResult(request.intentSender, TAGS_CONSENT_REQUEST, null, 0, 0, 0)
                     tagsConsentShown = true
                 } catch (e: Exception) {
-                    nativeTagsConsent(false)
+                    // (the class only: the message may name a file)
+                    android.util.Log.i("tini", "tags consent: ${e.javaClass.simpleName}")
+                    nativeTagsConsentFailed()
                 }
             }
         }.start()
@@ -771,4 +774,5 @@ object TiniBridge {
     @JvmStatic private external fun nativePicked(jpeg: ByteArray, failed: Boolean)
     @JvmStatic private external fun nativeTagsConsent(granted: Boolean)
     @JvmStatic private external fun nativeTagsConsentLost()
+    @JvmStatic private external fun nativeTagsConsentFailed()
 }

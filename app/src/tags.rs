@@ -321,6 +321,14 @@ fn drop_stale_pending() {
     }
 }
 
+/// The consent couldn't be asked (the system's dialog didn't start): the save waiting for it is let go, nothing
+/// written, and told as a failure (the user refused nothing).
+pub fn consent_failed() {
+    if lock(pending()).take().is_some() {
+        tell(TagsMessage::Failed);
+    }
+}
+
 /// The consent asked will never be answered (its dialog went with the activity): the save waiting for it is let
 /// go, nothing written and nothing told.
 pub fn consent_lost() {
@@ -360,16 +368,17 @@ impl Drop for Busy {
 /// How long after a save the library's reads forget its covers.
 const REFRESH_WINDOW: Duration = Duration::from_secs(60);
 
-/// The last save's written tracks (ids) and their albums before it, and when it was written.
+/// A save's written tracks (ids) and their albums before it, and when it was written.
 struct Refresh {
     at: Instant,
     ids: Vec<i64>,
     albums: Vec<i64>,
 }
 
-fn to_refresh() -> &'static Mutex<Option<Refresh>> {
-    static REFRESH: OnceLock<Mutex<Option<Refresh>>> = OnceLock::new();
-    REFRESH.get_or_init(|| Mutex::new(None))
+/// Every save of the last [`REFRESH_WINDOW`], each with its own time.
+fn to_refresh() -> &'static Mutex<Vec<Refresh>> {
+    static REFRESH: OnceLock<Mutex<Vec<Refresh>>> = OnceLock::new();
+    REFRESH.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// A test's time ahead of the clock, in milliseconds ([`advance_clock`]).
@@ -385,20 +394,20 @@ pub fn advance_clock(by: Duration) {
     CLOCK_AHEAD.fetch_add(by.as_millis() as u64, Ordering::Relaxed);
 }
 
-/// The albums whose covers are forgotten now that `lib` was read: within a minute of a save, the written tracks'
-/// albums before it and in `lib` (whether or not the system's scan has reached them yet); after it, none (the save
-/// is let go). Called by the library on each read.
+/// The albums whose covers are forgotten now that `lib` was read: for every save of the last minute, its written
+/// tracks' albums before it and in `lib` (whether or not the system's scan has reached them yet); a save a minute
+/// old is let go. Called by the library on each read.
 pub fn covers_to_forget(lib: &tini_library::Library) -> Vec<i64> {
     let mut r = lock(to_refresh());
-    let Some(refresh) = r.as_ref() else { return Vec::new() };
-    if now().duration_since(refresh.at) >= REFRESH_WINDOW {
-        *r = None;
-        return Vec::new();
-    }
-    let mut albums = refresh.albums.clone();
-    for &id in &refresh.ids {
-        if let Some(a) = lib.get(id).map(|t| t.album_id).filter(|a| !albums.contains(a)) {
-            albums.push(a);
+    let at = now();
+    r.retain(|refresh| at.duration_since(refresh.at) < REFRESH_WINDOW);
+    let mut albums: Vec<i64> = Vec::new();
+    for refresh in r.iter() {
+        let current = refresh.ids.iter().filter_map(|&id| lib.get(id).map(|t| t.album_id));
+        for a in refresh.albums.iter().copied().chain(current) {
+            if !albums.contains(&a) {
+                albums.push(a);
+            }
         }
     }
     albums
@@ -451,8 +460,6 @@ pub fn consented(granted: bool) {
     if !granted {
         return tell(TagsMessage::Refused);
     }
-    // (an earlier save's covers are let go: this one's take their place)
-    *lock(to_refresh()) = None;
     let busy = Busy::new();
     kompoz::coroutines::run_in_background(move || {
         let _busy = busy;
@@ -480,7 +487,7 @@ pub fn consented(granted: bool) {
                     }
                 }
                 let ids = written.iter().map(|(id, _, _)| *id).collect();
-                *lock(to_refresh()) = Some(Refresh { at: now(), ids, albums: albums.clone() });
+                lock(to_refresh()).push(Refresh { at: now(), ids, albums: albums.clone() });
                 crate::library::forget_covers(&albums);
                 bridge().rescan(&written.iter().map(|(_, u, _)| u.clone()).collect::<Vec<_>>());
             }

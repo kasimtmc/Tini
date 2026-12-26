@@ -54,7 +54,8 @@ pub fn open_editor(ids: Vec<i64>) {
     });
 }
 
-/// A year field's text: trimmed, empty = none, one to four digits = the year, anything else refused.
+/// A year field's text: trimmed, empty = none, one to four digits = the year (0 refused, as a track number's is),
+/// anything else refused.
 pub fn parse_year(text: &str) -> Result<Option<i32>, ()> {
     let text = text.trim();
     if text.is_empty() {
@@ -63,7 +64,10 @@ pub fn parse_year(text: &str) -> Result<Option<i32>, ()> {
     if text.len() > 4 || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(());
     }
-    text.parse::<i32>().map(Some).map_err(|_| ())
+    match text.parse::<i32>() {
+        Ok(0) | Err(_) => Err(()),
+        Ok(year) => Ok(Some(year)),
+    }
 }
 
 /// A text field's change from `old` (`None`: the tracks differ, untouched unless typed in).

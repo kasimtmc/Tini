@@ -462,3 +462,25 @@ fn editor_fields_scroll_above_the_keyboard() {
     });
 }
 
+#[test]
+fn year_zero_blocks_save() {
+    use tini::ui::tag_editor::parse_year;
+    assert_eq!(parse_year("0"), Err(()));
+    assert_eq!(parse_year("0000"), Err(()));
+    assert_eq!(parse_year(" 1987 "), Ok(Some(1987)));
+    assert_eq!(parse_year(""), Ok(None));
+    on_the_ui_thread(|| {
+        setup();
+        set_tab(Tab::Tracks);
+        let rule = KompozTestRule::new(tini::App);
+        open_track_editor(&rule);
+        for bad in ["0", "0000"] {
+            rule.on_node_with_tag("tag_year").perform_text_replacement(bad);
+            rule.wait_for_idle();
+            rule.on_node_with_tag("tag_save").assert_is_not_enabled();
+        }
+        rule.on_node_with_tag("tag_year").perform_text_replacement("2001");
+        rule.wait_for_idle();
+        rule.on_node_with_tag("tag_save").assert_is_enabled();
+    });
+}

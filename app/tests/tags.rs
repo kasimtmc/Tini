@@ -703,3 +703,49 @@ fn consent_never_answered_does_not_block_later_saves() {
         assert!(platform().lock().unwrap().opened.iter().all(|(_, write)| !write));
     });
 }
+
+#[test]
+fn covers_of_every_save_in_the_last_minute_forgotten() {
+    on_the_ui_thread(|| {
+        setup("covers-two-saves");
+        let dir = cache().join("covers");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Album 10's cover saved, then album 20's, before any reload.
+        tags::save(&[1, 2], Edit { cover: Some(Some(jpeg())), ..Edit::default() });
+        tags::wait_saved();
+        tags::save(&[3], pop());
+        tags::wait_saved();
+        // (both redrawn before the system's scans: the old art cached again)
+        for f in ["10-300.jpg", "20-300.jpg", "30-300.jpg"] {
+            std::fs::write(dir.join(f), b"old art").unwrap();
+        }
+        // The scans' reload, track 1 moved to album 30 meanwhile: the first save's albums, old and new, forgotten
+        // too.
+        tini::library::install_library(Library::new(vec![local(1, 30, "tone.flac"), local(2, 10, "tone-v24.mp3"), local(3, 20, "tone.m4a")]));
+        assert!(!dir.join("10-300.jpg").exists());
+        assert!(!dir.join("20-300.jpg").exists());
+        assert!(!dir.join("30-300.jpg").exists());
+    });
+}
+
+#[test]
+fn consent_that_could_not_be_asked_is_a_failure() {
+    on_the_ui_thread(|| {
+        let paths = setup("consent-failed");
+        platform().lock().unwrap().unanswered = true;
+        let before = std::fs::read(&paths[0]).unwrap();
+        tags::save(&[1], pop());
+        assert!(tags::pending_edit().is_some());
+        let told = tini::ui::shell::messages_told();
+        tags::consent_failed();
+        tags::wait_saved();
+        assert_eq!(tags::pending_edit(), None);
+        assert_eq!(tini::ui::shell::messages_told(), told + 1);
+        assert_eq!(waiting_message(), Some(Message::Tags(TagsMessage::Failed)));
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), before);
+        let p = platform().lock().unwrap();
+        assert!(p.rescans.is_empty());
+        assert!(p.opened.iter().all(|(_, write)| !write));
+    });
+}

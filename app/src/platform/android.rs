@@ -278,7 +278,7 @@ impl Bridge for Android {
         });
         if asked.is_none() {
             log("tags: the consent couldn't be asked");
-            crate::tags::consented(false);
+            crate::tags::consent_failed();
         }
     }
 
@@ -372,4 +372,11 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsent(_: *mut J
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsentLost(_: *mut JNIEnv, _: jclass) {
     crate::tags::consent_lost();
+}
+
+/// The consent for a tags save couldn't be asked (the system's dialog didn't start): told as a failure (on the
+/// main thread).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsentFailed(_: *mut JNIEnv, _: jclass) {
+    crate::tags::consent_failed();
 }
