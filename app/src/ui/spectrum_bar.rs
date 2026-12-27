@@ -3,6 +3,158 @@
 //! bending up and treble down; they open from two record diameters behind the record's centre, are widest (one
 //! diameter) at its centre, closed again at its front edge, and vibrate only where open.
 
+#![allow(non_snake_case)]
+
+use crate::player::player;
+use crate::remote::controller;
+use crate::ui::seek_bar::Bar;
+use kompoz::audio_spectrum::{AudioSpectrumState, remember_audio_spectrum};
+use kompoz::prelude::*;
+use kompoz::ui::draw::DrawScope;
+use std::rc::Rc;
+
+/// The record's diameter, and the bar's height.
+const RECORD_DP: f32 = 44.0;
+const HEIGHT_DP: f32 = 72.0;
+/// The record's label (the album's cover), across.
+const LABEL_DP: f32 = 16.0;
+/// A turntable's 33⅓ turns a minute, in degrees a second.
+const SPIN: f32 = 33.333 / 60.0 * 360.0;
+
+const GREEN: u32 = 0xFF3D_DC84;
+const BLUE: u32 = 0xFF3A_A0E0;
+const PURPLE: u32 = 0xFF9B_4DDB;
+/// The line ahead: teal at 70%.
+const AHEAD: u32 = 0xB32E_8B8B;
+const RECORD: u32 = 0xFF1A_1A1A;
+const LABEL: u32 = 0xFFB0_3ADB;
+
+/// Between `a` and `b` (ARGB), `t` of the way.
+fn mix(a: u32, b: u32, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| {
+        let (x, y) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
+        ((x + (y - x) * t).round() as u32) << shift
+    };
+    Color::from_argb(ch(24) | ch(16) | ch(8) | ch(0))
+}
+
+/// String `band`'s colour: green (bass) through blue to purple (treble).
+fn string_color(band: usize) -> Color {
+    let t = band as f32 / (BANDS - 1) as f32;
+    if t < 0.5 { mix(GREEN, BLUE, t * 2.0) } else { mix(BLUE, PURPLE, (t - 0.5) * 2.0) }
+}
+
+/// Tını's own seek bar: the line, the strings around the record, the record (dragged to seek), and the times.
+#[kompozable]
+pub fn SpectrumBar(modifier: Modifier) {
+    // (no engine yet, or the music elsewhere: no sound here, the strings lie flat)
+    let spectrum = match player().playback() {
+        Some(playback) => Some(remember_audio_spectrum(playback, bands = BANDS as i32, min_hz = 30.0, max_hz = 16_000.0)),
+        None => None,
+    };
+    // (turning only with an engine here: frame by frame otherwise for nothing to show, and a test never idle)
+    let playing = controller::is_playing() && spectrum.is_some();
+    // (seconds the record has turned for: moved on each frame while it plays)
+    let clock = remember(|| mutable_state_of(0.0f32));
+    let ticking = clock.clone();
+    LaunchedEffect(playing, async move {
+        if !playing {
+            return;
+        }
+        let mut last: Option<i64> = None;
+        loop {
+            let now = with_frame_nanos(|n| n).await;
+            if let Some(l) = last {
+                ticking.set(ticking.peek() + (now - l).max(0) as f32 / 1e9);
+            }
+            last = Some(now);
+        }
+    });
+    let cover = controller::current().map(|t| (t.album_id, t.uri.clone()));
+    Bar(modifier, "spectrum_bar", record(clock.clone(), cover), strings(clock, spectrum));
+}
+
+/// The record: dark, grooved, a mark turning with `clock`, the cover as its label.
+#[kompozable]
+fn record(clock: MutableState<f32>, cover: Option<(i64, String)>) -> Rc<dyn Fn(SliderState)> {
+    Rc::new(move |_: SliderState| {
+        let (clock, cover) = (clock.clone(), cover.clone());
+        Box(modifier = Modifier.size(RECORD_DP.dp()), content_alignment = Alignment::Center, content = move || {
+            let clock = clock.clone();
+            Canvas(Modifier.fill_max_size(), on_draw = move |s: &mut DrawScope| {
+                let (c, r) = (s.center(), s.size().width.min(s.size().height) / 2.0);
+                let px = s.density().density.max(1.0);
+                named_args!(s.draw_circle(Color::from_argb(RECORD), radius = r, center = c));
+                let groove = Stroke::new(0.6 * px, Stroke::DefaultMiter, StrokeCap::Round, StrokeJoin::Miter, None);
+                for k in [0.85, 0.72, 0.6, 0.48] {
+                    named_args!(s.draw_circle(
+                        Color::from_argb(0x33FF_FFFF),
+                        radius = r * k,
+                        center = c,
+                        style = DrawStyle::Stroke(groove.clone()),
+                    ));
+                }
+                named_args!(s.draw_circle(Color::from_argb(LABEL), radius = LABEL_DP / 2.0 * px, center = c));
+                // (the mark that shows it turning)
+                let a = (clock.get() * SPIN).to_radians();
+                let (dx, dy) = (a.cos(), a.sin());
+                named_args!(s.draw_line(
+                    Color::from_argb(0x99FF_FFFF),
+                    start = Offset::new(c.x + dx * r * 0.62, c.y + dy * r * 0.62),
+                    end = Offset::new(c.x + dx * r * 0.9, c.y + dy * r * 0.9),
+                    stroke_width = 1.5 * px,
+                    cap = StrokeCap::Round,
+                ));
+            });
+            if let Some((album, uri)) = cover.clone() {
+                crate::ui::lists::Cover(album, uri, 64, Modifier.size(LABEL_DP.dp()).clip(CircleShape), (LABEL_DP / 2.0).dp());
+            }
+        });
+    })
+}
+
+/// The line and the strings: played green up to the fan, the strings in it (each its band's energy, brighter on a
+/// beat), teal ahead.
+#[kompozable]
+fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc<dyn Fn(SliderState)> {
+    Rc::new(move |st: SliderState| {
+        let f = st.coerced_value_as_fraction();
+        let (clock, spectrum) = (clock.clone(), spectrum.clone());
+        Canvas(Modifier.fill_max_width().height(HEIGHT_DP.dp()), on_draw = move |s: &mut DrawScope| {
+            let (w, h) = (s.size().width, s.size().height);
+            let px = s.density().density.max(1.0);
+            let d = RECORD_DP * px;
+            let centre = thumb_x((f * 1_000_000.0) as u64, 1_000_000, w, d);
+            let y = h / 2.0;
+            let line = 2.5 * px;
+            let (back, front) = ((centre - 2.0 * d).max(0.0), (centre + d / 2.0).min(w));
+            named_args!(s.draw_line(Color::from_argb(GREEN), start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
+            named_args!(s.draw_line(Color::from_argb(AHEAD), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
+            let (bands, beat) = match &spectrum {
+                Some(sp) => (sp.bands(), sp.beat()),
+                None => (vec![0.0; BANDS], 0.0),
+            };
+            let phase = clock.get() * 9.0;
+            let step = 2.0 * px;
+            for band in 0..BANDS {
+                let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.5)).min(1.0);
+                let color = string_color(band);
+                let alpha = (0.8 + beat * 0.2).min(1.0);
+                let at = |x: f32| Offset::new(x, y + string_offset(band, BANDS, energy, x, centre, d, phase + band as f32 * 0.9));
+                let mut x = back;
+                let mut from = at(x);
+                while x < front {
+                    x = (x + step).min(front);
+                    let to = at(x);
+                    named_args!(s.draw_line(color, start = from, end = to, stroke_width = 1.6 * px, cap = StrokeCap::Round, alpha = alpha));
+                    from = to;
+                }
+            }
+        });
+    })
+}
+
 /// How many strings (frequency bands).
 pub const BANDS: usize = 6;
 

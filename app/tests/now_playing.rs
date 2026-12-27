@@ -352,6 +352,69 @@ fn seek_bar_drag_seeks_on_release() {
     });
 }
 
+/// Drags `tag`'s node from a tenth of its width to its middle and lets go.
+fn drag_to_middle(rule: &KompozTestRule, tag: &str) {
+    rule.on_node_with_tag(tag).perform_touch_input(|s| {
+        let y = s.center_y();
+        s.down(Offset::new(s.width() as f32 * 0.1, y));
+        for f in [0.2, 0.3, 0.4, 0.5] {
+            s.move_to(Offset::new(s.width() as f32 * f, y));
+        }
+        s.up();
+    });
+    rule.wait_for_idle();
+}
+
+#[test]
+fn spectrum_bar_replaces_the_seek_bar_when_on() {
+    on_the_ui_thread(|| {
+        setup(true);
+        tini::settings::change(|s| s.spectrum_bar = false);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_tag(&rule, "seek_bar");
+        rule.on_node_with_tag("spectrum_bar").assert_does_not_exist();
+        // (turned on while the screen shows: the bar changes at once)
+        tini::settings::change(|s| s.spectrum_bar = true);
+        wait_for_tag(&rule, "spectrum_bar");
+        rule.on_node_with_tag("seek_bar").assert_does_not_exist();
+        tini::settings::change(|s| s.spectrum_bar = false);
+        wait_for_tag(&rule, "seek_bar");
+    });
+}
+
+#[test]
+fn dragging_the_record_seeks() {
+    on_the_ui_thread(|| {
+        let fake = setup(true);
+        tini::settings::change(|s| s.spectrum_bar = true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_tag(&rule, "spectrum_bar");
+        drag_to_middle(&rule, "spectrum_bar");
+        let seeks = fake.seeks();
+        tini::settings::change(|s| s.spectrum_bar = false);
+        assert_eq!(seeks.len(), 1, "{seeks:?}");
+        assert!((70_000..=110_000).contains(&seeks[0]), "{seeks:?}");
+    });
+}
+
+#[test]
+fn a_drag_without_a_duration_does_nothing() {
+    on_the_ui_thread(|| {
+        let fake = setup(false);
+        tini::settings::change(|s| s.spectrum_bar = true);
+        let rule = app_at(Screen::NowPlaying);
+        if rule.on_all_nodes_with_tag("spectrum_bar").is_empty() {
+            // (nothing playing: no bar at all, nothing to drag)
+            tini::settings::change(|s| s.spectrum_bar = false);
+            return;
+        }
+        drag_to_middle(&rule, "spectrum_bar");
+        let seeks = fake.seeks();
+        tini::settings::change(|s| s.spectrum_bar = false);
+        assert!(seeks.iter().all(|ms| *ms == 0), "{seeks:?}");
+    });
+}
+
 #[test]
 fn queue_tap_jumps() {
     on_the_ui_thread(|| {

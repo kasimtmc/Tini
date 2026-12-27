@@ -99,6 +99,14 @@ pub fn thin_track(colors: ColorScheme) -> Rc<dyn Fn(SliderState)> {
 /// The current track's seek bar and times.
 #[kompozable]
 pub fn SeekBar(modifier: Modifier) {
+    let colors = MaterialTheme::color_scheme();
+    Bar(modifier, "seek_bar", thin_thumb(colors), thin_track(colors));
+}
+
+/// A seek bar tagged `tag`, drawn by `thumb` and `track` (the plain one's, Tını's own record and strings), and the
+/// times under it.
+#[kompozable]
+pub fn Bar(modifier: Modifier, tag: &'static str, thumb: Rc<dyn Fn(SliderState)>, track: Rc<dyn Fn(SliderState)>) {
     let duration = controller::duration_ms();
     let shown = position_state();
     let position = shown.get();
@@ -114,12 +122,12 @@ pub fn SeekBar(modifier: Modifier) {
     Column(modifier = modifier, content = move || {
         let state = remember(|| SliderState::new(value, 0, 0.0..=1.0));
         state.set_value(value);
-        let (thumb, track) = (thin_thumb(colors), thin_track(colors));
+        let (thumb, track) = (thumb.clone(), track.clone());
         let (moving, letting_go, sought) = (moving.clone(), letting_go.clone(), sought.clone());
         StateSlider(
             state = state,
             on_value_change = move |v: f32| moving.set(Some(v)),
-            modifier = Modifier.fill_max_width().test_tag("seek_bar"),
+            modifier = Modifier.fill_max_width().test_tag(tag),
             on_value_change_finished = Some(Rc::new(move || {
                 if let Some(f) = letting_go.peek() {
                     let ms = (f as f64 * controller::duration_ms() as f64) as u64;

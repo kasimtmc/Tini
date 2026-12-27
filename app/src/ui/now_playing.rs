@@ -184,7 +184,11 @@ fn Details(t: Track) {
     // (lost: dimmed until the device is heard again; still steering it, and this device can still be chosen)
     let (tag, alpha) = if lost { ("controls_dimmed", DIMMED) } else { ("controls", 1.0) };
     Column(modifier = Modifier.fill_max_width().test_tag(tag).alpha(alpha), content = || {
-        SeekBar(Modifier.fill_max_width().padding_sides(top = 16.dp()));
+        if crate::settings::get().spectrum_bar {
+            crate::ui::spectrum_bar::SpectrumBar(Modifier.fill_max_width().padding_sides(top = 8.dp()));
+        } else {
+            SeekBar(Modifier.fill_max_width().padding_sides(top = 16.dp()));
+        }
         Controls();
     });
 }
