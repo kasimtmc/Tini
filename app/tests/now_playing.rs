@@ -13,6 +13,7 @@ use kompoz::ui::input::PointerType;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use kompoz::media_control::{
     EventSink, MediaControlBackend, MediaControlEvent, MediaMetadata, MediaPlaybackStatus, set_media_control_backend,
@@ -20,6 +21,7 @@ use kompoz::media_control::{
 use tini::Res;
 use tini::platform::{Bridge, Permission, install_bridge};
 use tini::player::{Backend, BackendState, Player, install_player, player};
+use tini::remote::controller::{self, Output};
 use tini::ui::shell::{Screen, push, top};
 use tini_library::{Library, Repeat, Track};
 
@@ -48,13 +50,22 @@ impl Bridge for FakeBridge {
     fn data_dir(&self) -> PathBuf {
         self.dir.join("data")
     }
-    /// Konrul with one paired device, d1 "Laptop", whose files stream.
+    /// Konrul with one paired device, d1 "Laptop", whose files stream; with the app-message relay while [`RELAY`] is
+    /// on (Tını installed on d1, every send delivered; its events not asked of it: a long-poll always pending would
+    /// keep the UI from ever being idle, and the tests hand the devices' answers to the controller themselves).
     fn konrul_call(&self, line: &str) -> Option<String> {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
         let id = v["id"].as_u64()?;
+        let relay = RELAY.load(Ordering::SeqCst);
         let result = match v["method"].as_str()? {
             "devices" => serde_json::json!([{ "id": "d1", "name": "Laptop", "platform": "linux", "online": true, "takes_fling": true }]),
             "files.stream" => serde_json::json!({ "url": STREAM_URL, "size": 1 }),
+            "status" if relay => serde_json::json!({ "api_version": 6, "ready": true, "device_id": "me", "features": ["files.stream", "apps.relay"] }),
+            "apps.has" if relay => serde_json::json!({ "installed": v["params"]["device"] == "d1", "running": true }),
+            "apps.send" if relay => {
+                SENDS.fetch_add(1, Ordering::SeqCst);
+                serde_json::json!({})
+            }
             _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
         };
         Some(serde_json::json!({ "id": id, "result": result }).to_string())
@@ -62,6 +73,11 @@ impl Bridge for FakeBridge {
 }
 
 const STREAM_URL: &str = "http://127.0.0.1:1/token/r.flac";
+
+/// Whether the fake Konrul has the app-message relay ("apps.relay").
+static RELAY: AtomicBool = AtomicBool::new(false);
+/// How many `apps.send` it was asked.
+static SENDS: AtomicUsize = AtomicUsize::new(0);
 
 fn dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -163,6 +179,8 @@ fn setup(queued: bool) -> Fake {
         p.play_list(vec![1, 2, 3], 0);
     }
     install_player(p);
+    // (no relay, no remote: an earlier test's let go)
+    relay(false);
     // (the queue as the test set it: not the saved one restored on the binary's first read of the library)
     tini::library::skip_restore();
     while tini::ui::shell::pop() {}
@@ -727,5 +745,283 @@ fn media_control_hears_toggle() {
         });
         drop(rule);
         set_media_control_backend(None);
+    });
+}
+
+// ---- the output picker ----
+
+/// The fake Konrul's relay `on` or off, asked again; the controller fresh (an earlier send done first).
+fn relay(on: bool) {
+    RELAY.store(on, Ordering::SeqCst);
+    tini::remote::relay::forget();
+    controller::settle();
+    controller::reset();
+}
+
+/// Laptop's track `n` (its own path).
+fn far(n: u32) -> tini_konrul::RemoteTrack {
+    tini_konrul::RemoteTrack {
+        device: "d1".into(),
+        item: serde_json::json!(n),
+        path: format!("/home/k/Music/far{n}.flac"),
+        name: format!("far{n}.flac"),
+        size: 1,
+        title: format!("Far {n}"),
+        artist: "Cem".into(),
+        album: "Away".into(),
+        track: n,
+        duration_ms: LENGTH,
+    }
+}
+
+/// Laptop's tracks 1 and 2 queued, the first playing; Konrul knowing Laptop.
+fn queue_far() {
+    tini::konrul::set_konrul_state(tini::konrul::KonrulState::Ready(vec![tini_konrul::Device {
+        id: "d1".into(),
+        name: "Laptop".into(),
+        platform: "linux".into(),
+        online: true,
+        takes_fling: true,
+    }]));
+    let ids: Vec<i64> = [far(1), far(2)].iter().map(|r| r.to_track().id).collect();
+    player().know(vec![far(1), far(2)]);
+    player().play_list(ids, 0);
+}
+
+fn ack(ok: bool, pending: bool, error: Option<&str>) -> tini_konrul::Message {
+    tini_konrul::Message::Ack(tini_konrul::Ack { ok, pending, error: error.map(str::to_string) })
+}
+
+/// Laptop's `state`: its track `n`, at 42 s, playing.
+fn far_state(n: u32) -> tini_konrul::Message {
+    tini_konrul::Message::State(tini_konrul::State {
+        path: far(n).path,
+        title: format!("Far {n}"),
+        artist: "Cem".into(),
+        album: "Away".into(),
+        duration_ms: LENGTH,
+        position_ms: 42_000,
+        playing: true,
+        volume: 1.0,
+        at_ms: 1,
+    })
+}
+
+fn output_name() -> String {
+    text(Res::string::output())
+}
+
+/// The output button tapped, then `choice` in its menu.
+fn pick(rule: &KompozTestRule, choice: &str) {
+    wait_for(rule, "the output button", || !rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+    rule.on_node_with_content_description(&output_name()).perform_click();
+    let item = format!("output_{choice}");
+    wait_for_tag(rule, &item);
+    rule.on_node_with_tag(&item).perform_click();
+    rule.wait_for_idle();
+}
+
+/// Now playing (in `rule`) sending the music to Laptop, which takes it and tells its state.
+fn play_on_laptop(rule: &KompozTestRule) {
+    pick(rule, "d1");
+    controller::settle();
+    assert!(matches!(controller::output(), Output::Remote { ref device, .. } if device == "d1"));
+    assert!(SENDS.load(Ordering::SeqCst) > 0, "the play sent");
+    controller::handle("d1", ack(true, false, None));
+    controller::handle("d1", far_state(2));
+    rule.wait_for_idle();
+}
+
+#[test]
+fn output_button_only_for_device_tracks() {
+    on_the_ui_thread(|| {
+        // A local track: no button, the relay on or not.
+        setup(true);
+        relay(true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Song 1");
+        controller::settle();
+        rule.wait_for_idle();
+        assert!(rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+        // Laptop's track, Laptop has Tını: the button, its name in a tooltip.
+        queue_far();
+        wait_for_text(&rule, "Far 1");
+        wait_for(&rule, "the output button", || !rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+        drop(rule);
+
+        // Konrul without the relay: none for Laptop's track either.
+        setup(false);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        controller::settle();
+        rule.wait_for_idle();
+        assert!(rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+    });
+}
+
+/// The picker and the line in `rule` (any window): this device first, the current one marked; Laptop chosen, said under the album
+/// and in the mini player; this device chosen again, the music back here.
+fn picker_plays_on_laptop(rule: &KompozTestRule) {
+    wait_for_text(rule, "Far 1");
+    rule.on_node_with_tag("remote_line").assert_does_not_exist();
+    // The menu: this device, marked, then Laptop.
+    wait_for(rule, "the output button", || !rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+    rule.on_node_with_content_description(&output_name()).perform_click();
+    wait_for_tag(rule, "output_here");
+    rule.on_node_with_tag("output_here").assert_text_contains(&text(Res::string::output_this_device()));
+    rule.on_node_with_tag("output_d1").assert_text_contains("Laptop");
+    let here = rule.on_node_with_tag("output_here").get_unclipped_bounds_in_root();
+    let laptop = rule.on_node_with_tag("output_d1").get_unclipped_bounds_in_root();
+    assert!(here.top < laptop.top, "this device first");
+    rule.on_node_with_tag("output_here").assert_is_selected();
+    rule.on_node_with_tag("output_d1").assert_is_not_selected();
+    rule.on_node_with_tag("output_d1").perform_click();
+    rule.wait_for_idle();
+    controller::settle();
+    controller::handle("d1", ack(true, false, None));
+    controller::handle("d1", far_state(2));
+    wait_for_text(rule, "Playing on Laptop");
+    rule.on_node_with_tag("remote_line").assert_text_contains("Playing on Laptop");
+    // What Laptop plays.
+    wait_for_text(rule, "Far 2");
+    assert!(!player().is_playing(), "silent here");
+    // Laptop marked now.
+    rule.on_node_with_content_description(&output_name()).perform_click();
+    wait_for_tag(rule, "output_here");
+    rule.on_node_with_tag("output_d1").assert_is_selected();
+    rule.on_node_with_tag("output_here").assert_is_not_selected();
+    rule.host().send_key_event(kompoz::ui::input::KeyEvent::new(
+        kompoz::ui::input::Key::Escape,
+        kompoz::ui::input::KeyEventType::KeyDown,
+        kompoz::ui::input::KeyModifiers::None,
+    ));
+    rule.wait_for_idle();
+    // The mini player says it too.
+    tini::ui::shell::pop();
+    wait_for_tag(rule, "mini_player");
+    wait_for_text(rule, "Playing on Laptop");
+    rule.on_node_with_tag("mini_player").assert_text_contains("Playing on Laptop");
+    rule.on_node_with_tag_unmerged("mini_remote_line").assert_text_contains("Playing on Laptop");
+    // This device again: Laptop's last state taken, the music here.
+    push(Screen::NowPlaying);
+    rule.wait_for_idle();
+    pick(rule, "here");
+    controller::settle();
+    controller::handle("d1", far_state(2));
+    wait_for(rule, "back here", || controller::output() == Output::Here);
+    wait_for(rule, "the line gone", || rule.on_all_nodes_with_tag("remote_line").is_empty());
+}
+
+#[test]
+fn choosing_a_device_shows_playing_on() {
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        picker_plays_on_laptop(&rule);
+    });
+}
+
+#[test]
+fn choosing_a_device_in_a_wide_window() {
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        tini::ui::shell::set_rail_when_wide(true);
+        let rule = KompozTestRule::with_viewport(tini::App, kompoz::prelude::IntSize::new(1_000, 800));
+        wait_for_text(&rule, "Ayla");
+        push(Screen::NowPlaying);
+        rule.wait_for_idle();
+        picker_plays_on_laptop(&rule);
+        drop(rule);
+        tini::ui::shell::set_rail_when_wide(false);
+    });
+}
+
+#[test]
+fn lost_dims_controls_and_says_so() {
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        play_on_laptop(&rule);
+        wait_for_text(&rule, "Playing on Laptop");
+        rule.on_node_with_tag("controls").assert_exists();
+        rule.on_node_with_tag("controls_dimmed").assert_does_not_exist();
+        // Silent for 20 s: lost, said, the controls dimmed.
+        controller::tick(std::time::Instant::now() + std::time::Duration::from_secs(21));
+        wait_for_text(&rule, &text(Res::string::connection_lost()));
+        rule.on_node_with_tag("controls_dimmed").assert_exists();
+        rule.on_node_with_tag("controls").assert_does_not_exist();
+        // The output button still there: this device can be chosen.
+        rule.on_node_with_content_description(&output_name()).assert_exists();
+        // Back: as before.
+        controller::handle("d1", far_state(2));
+        wait_for_text(&rule, "Playing on Laptop");
+        rule.on_node_with_tag("controls").assert_exists();
+    });
+}
+
+#[test]
+fn waiting_line_while_pending() {
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        pick(&rule, "d1");
+        controller::settle();
+        controller::handle("d1", ack(false, true, None));
+        wait_for_text(&rule, "Waiting for approval on Laptop");
+        rule.on_node_with_tag("remote_line").assert_text_contains("Waiting for approval on Laptop");
+        // Allowed: playing there.
+        controller::handle("d1", ack(true, false, None));
+        wait_for_text(&rule, "Playing on Laptop");
+    });
+}
+
+/// A handoff's failure: its name, how it fails, what the snackbar says.
+type Case = (&'static str, Box<dyn Fn()>, String);
+
+#[test]
+fn error_snackbars() {
+    use std::time::{Duration, Instant};
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        let cases: [Case; 4] = [
+            ("unreachable", Box::new(|| controller::tick(Instant::now() + Duration::from_secs(11))), text(Res::string::remote_unreachable())),
+            (
+                "no answer",
+                Box::new(|| {
+                    controller::handle("d1", ack(false, true, None));
+                    controller::tick(Instant::now() + Duration::from_secs(61));
+                }),
+                text(Res::string::no_answer()),
+            ),
+            ("refused", Box::new(|| controller::handle("d1", ack(false, false, Some("refused")))), "Laptop didn't allow it".to_string()),
+            ("missing", Box::new(|| controller::handle("d1", ack(false, false, Some("missing")))), text(Res::string::remote_track_missing())),
+        ];
+        for (what, fail, said) in cases {
+            wait_for(&rule, "playing", || player().is_playing());
+            pick(&rule, "d1");
+            controller::settle();
+            fail();
+            controller::settle();
+            wait_for(&rule, what, || !rule.on_all_nodes_with_text(&said).is_empty());
+            // Here again, the music playing on here, the button still offered.
+            wait_for(&rule, "back here", || controller::output() == Output::Here);
+            wait_for(&rule, "playing here", || player().is_playing());
+            rule.on_node_with_tag("remote_line").assert_does_not_exist();
+        }
     });
 }

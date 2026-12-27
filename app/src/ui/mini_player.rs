@@ -1,5 +1,7 @@
 //! The mini player: over the tabs while something is queued, the current track's cover, title and artist, a
 //! play/pause button and a thin line of how far it is. A tap opens Now playing. Frosted glass, as the tabs' pill.
+//! While the music is on another device's Tını, the line under the title says so (where it plays, that it waits for
+//! approval, or that it was lost) in place of the artist.
 
 use crate::Res;
 use crate::remote::controller;
@@ -56,14 +58,21 @@ pub fn MiniPlayer(modifier: Modifier) {
                 content = move || {
                     Cover(t.album_id, t.uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 10.dp());
                     let (title, artist) = (t.title.clone(), artist_or_unknown(&t.artist));
+                    let remote = crate::ui::now_playing::remote_line();
                     Column(modifier = Modifier.weight(1.0), content = move || {
                         Text(title.clone(), max_lines = 1, overflow = TextOverflow::Ellipsis, style = MaterialTheme::typography().title_small);
+                        let colors = MaterialTheme::color_scheme();
+                        let (line, color, tag) = match remote.clone() {
+                            Some((line, lost)) => (line, if lost { colors.error } else { colors.primary }, "mini_remote_line"),
+                            None => (artist.clone(), colors.on_surface_variant, "mini_artist"),
+                        };
                         Text(
-                            artist.clone(),
+                            line,
                             max_lines = 1,
                             overflow = TextOverflow::Ellipsis,
                             style = MaterialTheme::typography().body_small,
-                            color = MaterialTheme::color_scheme().on_surface_variant,
+                            color = color,
+                            modifier = Modifier.test_tag(tag),
                         );
                     });
                     let name = play_pause_name(playing);

@@ -144,4 +144,6 @@
     <string name="no_answer">Cihazdan cevap gelmedi</string>
     <string name="not_allowed_by">%1$s izin vermedi</string>
     <string name="remote_track_missing">Bu şarkı cihazda yok</string>
+    <string name="output">Ses kaynağı</string>
+    <string name="output_this_device">Bu cihaz</string>
 </resources>

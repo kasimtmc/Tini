@@ -144,4 +144,6 @@
     <string name="no_answer">No answer from the device</string>
     <string name="not_allowed_by">%1$s didn&apos;t allow it</string>
     <string name="remote_track_missing">The device doesn&apos;t have this song</string>
+    <string name="output">Output</string>
+    <string name="output_this_device">This device</string>
 </resources>
