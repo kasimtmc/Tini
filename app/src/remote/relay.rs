@@ -91,14 +91,18 @@ fn known() -> MutexGuard<'static, Option<(bool, Instant)>> {
 }
 
 /// Whether Konrul has the relay (its `status`'s `features` hold [`FEATURE`]; none said: no): asked once per Konrul, a
-/// "no" asked again after a minute. False when Konrul can't be asked. Blocking.
+/// "no" asked again after a minute. False when Konrul can't be asked (a "no" as well). Blocking.
 pub fn available() -> bool {
     if let Some((on, at)) = *known()
         && (on || at.elapsed() < RECHECK)
     {
         return on;
     }
-    let Ok(status) = call(STATUS, json!({})) else { return false };
+    let Ok(status) = call(STATUS, json!({})) else {
+        // (no Konrul to ask: a "no" too, asked again after a minute, not at each look)
+        *known() = Some((false, Instant::now()));
+        return false;
+    };
     let on = status
         .get("features")
         .and_then(Value::as_array)
