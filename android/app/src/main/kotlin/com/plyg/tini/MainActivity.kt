@@ -50,6 +50,7 @@ class MainActivity : KompozActivity() {
 
     override fun onPause() {
         unregisterReceiver(flung)
+        TiniBridge.paused()
         super.onPause()
     }
 

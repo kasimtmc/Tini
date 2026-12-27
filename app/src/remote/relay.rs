@@ -217,6 +217,15 @@ pub(crate) fn deliver(event: &Value) {
     }
 }
 
+/// `message` from `device` queued for the relay's thread again, as if it came now: a `play` held while the user was
+/// asked whether `device` may (never handled on the caller's thread, which may be the UI's).
+pub(crate) fn redeliver(device: &str, message: Message) {
+    let incoming = Incoming { device: device.to_string(), message, received: Instant::now() };
+    if queue().is_none_or(|q| q.send(incoming).is_err()) {
+        bridge().log("relay: no thread for messages");
+    }
+}
+
 /// One long-poll of Konrul's events (shared with transfers: [`crate::konrul::poll_events`]), its messages given to
 /// the handler; false, asking nothing, while no handler is set or the relay isn't [`available`], and when Konrul
 /// couldn't be asked. Blocking.

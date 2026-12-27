@@ -22,6 +22,9 @@
          Tını shares). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.plyg.permission.AIRLINK_API" />
+    <!-- The notification that asks whether another device may control Tını while it is away (asked on Android 13+
+         as Tını next comes to the front after a question needed it). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <provider android:authorities="com.plyg.airlink.api" />
         <provider android:authorities="com.plyg.airlink.debug.api" />
@@ -82,6 +85,11 @@
             android:authorities="com.plyg.tini.airlink"
             android:exported="true"
             android:permission="com.plyg.permission.AIRLINK_API" />
+
+        <!-- The Allow and Refuse buttons of that notification (only Tını's own notification sends to it). -->
+        <receiver
+            android:name=".QuestionAnswerReceiver"
+            android:exported="false" />
 
         <service
             android:name="dev.kompozr.media.KompozPlaybackService"

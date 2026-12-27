@@ -1,12 +1,14 @@
 //! The desktop's side: the music of the user's folders ([`scan`], remembered in an [`index`], covers from [`cover`]),
 //! watched for changes ([`watch`]), the permission granted, XDG's cache and data folders; the user's XDG folders
-//! ([`xdg`]); the playlists and their pictures ([`files`]); the system's pickers ([`pick`]).
+//! ([`xdg`]); the playlists and their pictures ([`files`]); the system's pickers ([`pick`]); the questions asked by
+//! notification ([`notify`]).
 
 pub mod cover;
 pub mod files;
 pub mod index;
 #[cfg(unix)]
 pub mod konrul;
+pub mod notify;
 pub mod pick;
 pub mod scan;
 pub mod watch;
@@ -134,6 +136,12 @@ impl Bridge for Desktop {
     fn rescan(&self, uris: &[String]) {
         let paths: Vec<PathBuf> = uris.iter().filter_map(|u| path_of_uri(u)).collect();
         scanner().rescan(&paths);
+    }
+    fn ask(&self, id: u64, question: &str, allow: &str, refuse: &str) {
+        notify::ask(id, question, allow, refuse);
+    }
+    fn unask(&self, id: u64) {
+        notify::unask(id);
     }
     fn scanning(&self) -> bool {
         scanning()

@@ -108,6 +108,10 @@ fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player, Fake) {
     fake.world().devices.insert("c".into(), fake_relay::Device { paired: true, online: true, tini: true, running: true, ..Default::default() });
     relay::forget();
     receiver::reset();
+    // (the controllers allowed already: the asking is remote_trust.rs's)
+    tini::remote::trust::reset();
+    tini::remote::trust::remember("a", true);
+    tini::remote::trust::remember("c", true);
     tini::library::install_library(Library::new(tracks()));
     let root = std::env::temp_dir().join(format!("tini-receiver-test-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

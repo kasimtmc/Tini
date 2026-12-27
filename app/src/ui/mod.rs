@@ -14,6 +14,7 @@ pub mod permission;
 pub mod playlist;
 pub mod queue;
 pub mod rail;
+pub mod remote_question;
 pub mod root;
 pub mod search;
 pub mod seek_bar;

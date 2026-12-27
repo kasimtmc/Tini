@@ -345,6 +345,58 @@ fn language_chips_beside_the_title_in_a_wide_window() {
     });
 }
 
+#[test]
+fn controlling_devices_are_listed_and_taken_out() {
+    on_the_ui_thread(|| {
+        setup();
+        tini::settings::change(|s| {
+            s.allowed = vec!["dev-allowed".into()];
+            s.refused = vec!["dev-refused".into()];
+        });
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sezen Aksu");
+        rule.on_node_with_content_description(&text(Res::string::settings())).perform_click();
+        wait_for_text(&rule, &text(Res::string::language()));
+        // (Konrul unknown here: the devices by their ids)
+        rule.on_node_with_text(&text(Res::string::controlling_devices())).perform_scroll_to().assert_exists();
+        rule.on_node_with_text("dev-allowed").perform_scroll_to().assert_exists();
+        rule.on_node_with_text("dev-refused").perform_scroll_to().assert_exists();
+        rule.on_node_with_text(&text(Res::string::refused_device())).assert_exists();
+        let removes = rule.on_all_nodes_with_content_description(&text(Res::string::remove_device()));
+        assert_eq!(removes.len(), 2);
+        removes.get(0).perform_click();
+        rule.wait_for_idle();
+        assert!(tini::settings::get().allowed.is_empty());
+        assert_eq!(tini::settings::get().refused, vec!["dev-refused".to_string()]);
+        rule.on_node_with_text("dev-allowed").assert_does_not_exist();
+        // (the last one out: the section goes)
+        rule.on_node_with_content_description(&text(Res::string::remove_device())).perform_click();
+        rule.wait_for_idle();
+        assert!(tini::settings::get().refused.is_empty());
+        rule.on_node_with_text(&text(Res::string::controlling_devices())).assert_does_not_exist();
+    });
+}
+
+#[test]
+fn a_device_asking_shows_the_question() {
+    on_the_ui_thread(|| {
+        setup();
+        tini::remote::trust::reset();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sezen Aksu");
+        assert_eq!(tini::remote::trust::decide("dev-q"), tini::remote::trust::Decision::Pending);
+        let question = text(Res::string::control_question()).replace("%1$s", "dev-q");
+        wait_for_text(&rule, &question);
+        rule.on_node_with_text(&text(Res::string::refuse())).assert_exists();
+        rule.on_node_with_text(&text(Res::string::allow())).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(tini::remote::trust::allowed(), vec!["dev-q".to_string()]);
+        rule.on_node_with_text(&question).assert_does_not_exist();
+        assert_eq!(tini::remote::trust::decide("dev-q"), tini::remote::trust::Decision::Allowed);
+        tini::remote::trust::reset();
+    });
+}
+
 /// The keys of a strings file: each string's name, each plural's name with each of its quantities.
 fn keys(xml: &str) -> BTreeSet<String> {
     let attr = |tag: &str, name: &str| -> Option<String> {

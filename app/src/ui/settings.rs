@@ -1,10 +1,15 @@
 //! The settings screen (Sergi's look): the desktop's folders ([`crate::ui::folders`]); the theme (automatic, light,
-//! dark), the system's colours and the UI's language (the system's, Turkish, English), kept at once; about the app: its version (the repository's `VERSION`), its
-//! licence and where its source is.
+//! dark), the system's colours and the UI's language (the system's, Turkish, English), kept at once; the devices
+//! allowed or refused to control Tını, each with an × that takes it out (it is asked again); about the app: its
+//! version (the repository's `VERSION`), its licence and where its source is.
 
 use crate::Res;
+use crate::konrul::{KonrulState, konrul_state};
+use crate::remote::trust;
 use crate::settings::{self, Language, Theme};
+use crate::ui::icons;
 use crate::ui::shell::BackBar;
+use crate::ui::tip::Tip;
 use kompoz::prelude::*;
 use std::rc::Rc;
 
@@ -48,6 +53,9 @@ pub fn SettingsScreen() {
                     Rc::new(|v| settings::change(|s| s.system_colors = v)),
                 );
                 LanguageChoice(s.language);
+                if !s.allowed.is_empty() || !s.refused.is_empty() {
+                    ControllingDevices(s.allowed.clone(), s.refused.clone());
+                }
                 Heading(string_resource(Res::string::settings_about()));
                 Item(
                     string_resource(Res::string::app_name()),
@@ -69,6 +77,48 @@ pub fn SettingsScreen() {
             },
         );
     });
+}
+
+/// The devices allowed to control Tını, then the refused ones (said so), each with its ×.
+#[kompozable]
+fn ControllingDevices(allowed: Vec<String>, refused: Vec<String>) {
+    Heading(string_resource(Res::string::controlling_devices()));
+    let refused_text = string_resource(Res::string::refused_device());
+    let rows = allowed.into_iter().map(|d| (d, None)).chain(refused.into_iter().map(|d| (d, Some(refused_text.clone()))));
+    for (device, info) in rows {
+        key(&device.clone(), move || ControllingDevice(device.clone(), info.clone()));
+    }
+}
+
+/// A device's name as Konrul gives it (its id while it is unknown), what it is (refused), its ×.
+#[kompozable]
+fn ControllingDevice(device: String, info: Option<String>) {
+    let name = match konrul_state() {
+        KonrulState::Ready(list) => list.into_iter().find(|d| d.id == device && !d.name.is_empty()).map(|d| d.name),
+        _ => None,
+    }
+    .unwrap_or_else(|| device.clone());
+    Row(
+        modifier = Modifier.fill_max_width().padding_sides(start = 16.dp(), end = 4.dp(), top = 4.dp(), bottom = 4.dp()),
+        vertical_alignment = Alignment::CenterVertically,
+        content = move || {
+            let (name, info) = (name.clone(), info.clone());
+            Column(modifier = Modifier.weight(1.0).padding_sides(end = 8.dp()), content = move || {
+                Text(name.clone(), style = MaterialTheme::typography().body_large);
+                if let Some(info) = info.clone() {
+                    Text(info, style = MaterialTheme::typography().body_medium, color = MaterialTheme::color_scheme().on_surface_variant);
+                }
+            });
+            let (device, remove) = (device.clone(), string_resource(Res::string::remove_device()));
+            Tip(remove.clone(), move || {
+                let (device, remove) = (device.clone(), remove.clone());
+                IconButton(
+                    on_click = move || trust::forget(&device),
+                    content = move || VectorIcon(icons::close(), Some(remove.clone())),
+                );
+            });
+        },
+    );
 }
 
 /// A group's heading.

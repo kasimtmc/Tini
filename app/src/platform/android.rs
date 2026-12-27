@@ -302,6 +302,24 @@ impl Bridge for Android {
         });
     }
 
+    fn ask(&self, id: u64, question: &str, allow: &str, refuse: &str) {
+        let id = id.min(i64::MAX as u64) as i64;
+        let asked = self.call(c"ask", c"(J[B[B[B)V", |env, obj, m| {
+            let texts = [question, allow, refuse].iter().map(|t| env.new_bytes(t.as_bytes())).collect::<Option<Vec<_>>>()?;
+            let mut values = vec![jvalue::from(id)];
+            values.extend(texts.iter().map(|t| jvalue::from(t.object())));
+            env.call_void(obj, m, &values).then_some(())
+        });
+        if asked.is_none() {
+            log("trust: the notification couldn't be shown");
+        }
+    }
+
+    fn unask(&self, id: u64) {
+        let id = id.min(i64::MAX as u64) as i64;
+        self.call(c"unask", c"(J)V", |env, obj, m| env.call_void(obj, m, &[jvalue::from(id)]).then_some(()));
+    }
+
     fn cache_dir(&self) -> PathBuf {
         self.path_call(c"cacheDir").unwrap_or_else(std::env::temp_dir)
     }
@@ -389,4 +407,19 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsentLost(_: *m
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeTagsConsentFailed(_: *mut JNIEnv, _: jclass) {
     crate::tags::consent_failed();
+}
+
+/// Whether the activity is in front (its onResume, its onPause; on the main thread).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeInFront(_: *mut JNIEnv, _: jclass, front: u8) {
+    crate::remote::trust::set_in_front(front != 0);
+}
+
+/// A button of a question's notification (QuestionAnswerReceiver's, on the main thread): whether another device may
+/// control Tını.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeAnswered(_: *mut JNIEnv, _: jclass, id: i64, allow: u8) {
+    if let Ok(id) = u64::try_from(id) {
+        crate::remote::trust::answered(id, allow != 0);
+    }
 }

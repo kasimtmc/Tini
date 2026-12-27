@@ -1,5 +1,6 @@
-//! The app's settings: the theme and the system's colours, the UI's language, and the desktop's folders, kept in the app's own files
-//! (`settings.txt`, one `name=value` a line, a folder a `folder=<path>` line each, in their order; a missing or
+//! The app's settings: the theme and the system's colours, the UI's language, the desktop's folders, and the devices
+//! allowed or refused to control this Tını, kept in the app's own files (`settings.txt`, one `name=value` a line, a
+//! folder a `folder=<path>` line each, in their order, a device an `allowed=<id>` or `refused=<id>` line; a missing or
 //! unknown line keeps its default), a state the UI follows.
 
 use crate::platform::bridge;
@@ -43,12 +44,28 @@ pub struct Settings {
     pub language: Language,
     /// The folders whose music the desktop reads, in the order they were added (Android's are the system's).
     pub folders: Vec<PathBuf>,
+    /// The devices (Konrul device ids) let to control this Tını, in the order they were allowed.
+    pub allowed: Vec<String>,
+    /// The devices refused: not asked again until taken out of the list.
+    pub refused: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { theme: Theme::Auto, system_colors: true, language: Language::System, folders: Vec::new() }
+        Settings {
+            theme: Theme::Auto,
+            system_colors: true,
+            language: Language::System,
+            folders: Vec::new(),
+            allowed: Vec::new(),
+            refused: Vec::new(),
+        }
     }
+}
+
+/// Whether `id` (a device's) can be kept as a line.
+pub fn keepable_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.trim() == id && !id.contains(['\n', '\r'])
 }
 
 impl Settings {
@@ -72,6 +89,8 @@ impl Settings {
                 ("language", "system") => s.language = Language::System,
                 ("language", "tr") => s.language = Language::Turkish,
                 ("language", "en") => s.language = Language::English,
+                ("allowed", id) if keepable_id(id) && !s.allowed.iter().any(|a| a == id) => s.allowed.push(id.to_string()),
+                ("refused", id) if keepable_id(id) && !s.refused.iter().any(|r| r == id) => s.refused.push(id.to_string()),
                 _ => {}
             }
         }
@@ -91,6 +110,12 @@ impl Settings {
             if let Some(path) = folder.to_str() {
                 text.push_str(&format!("folder={path}\n"));
             }
+        }
+        for id in self.allowed.iter().filter(|id| keepable_id(id)) {
+            text.push_str(&format!("allowed={id}\n"));
+        }
+        for id in self.refused.iter().filter(|id| keepable_id(id)) {
+            text.push_str(&format!("refused={id}\n"));
         }
         text
     }
@@ -220,6 +245,8 @@ mod tests {
             system_colors: false,
             language: Language::English,
             folders: vec![PathBuf::from("/home/u/Müzik"), PathBuf::from("/mnt/x y/a=b ")],
+            allowed: vec!["dev-1".into(), "dev-2".into()],
+            refused: vec!["dev-3".into()],
         };
         assert_eq!(Settings::parse(&s.text()), s);
     }
@@ -230,6 +257,16 @@ mod tests {
         let s = Settings::parse("theme=purple\nsystem_colors=maybe\nvolume=11\nno equals sign\n");
         assert_eq!(s, Settings::default());
         assert_eq!(Settings::parse("theme=light").theme, Theme::Light);
+    }
+
+    #[test]
+    fn devices_are_kept_a_line_each() {
+        let s = Settings { allowed: vec!["a1".into()], refused: vec!["r1".into(), "r2".into()], ..Settings::default() };
+        assert!(s.text().contains("allowed=a1\nrefused=r1\nrefused=r2\n"));
+        // (an empty id and a repeated one are left out)
+        let s = Settings::parse("allowed=\nallowed=x\nallowed=x\nrefused=y\n");
+        assert_eq!((s.allowed, s.refused), (vec!["x".to_string()], vec!["y".to_string()]));
+        assert!(Settings::parse("theme=dark").allowed.is_empty());
     }
 
     #[test]

@@ -131,4 +131,10 @@
     <string name="year">Year</string>
     <string name="genre">Genre</string>
     <string name="save">Save</string>
+    <string name="control_question">%1$s wants to control Tını on this device.</string>
+    <string name="allow">Allow</string>
+    <string name="refuse">Refuse</string>
+    <string name="controlling_devices">Devices that can control Tını</string>
+    <string name="refused_device">Refused</string>
+    <string name="remove_device">Remove device</string>
 </resources>

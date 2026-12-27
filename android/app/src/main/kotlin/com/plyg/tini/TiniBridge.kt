@@ -2,6 +2,10 @@ package com.plyg.tini
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
@@ -11,6 +15,7 @@ import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.drawable.Icon
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -48,10 +53,99 @@ object TiniBridge {
         observer = o
     }
 
-    /** Back in front: the library read again (what changed while away, a permission changed in the settings). */
+    /**
+     * Back in front: the library read again (what changed while away, a permission changed in the settings); Rust
+     * told (a question is asked by its dialog alone now), and the notifications' permission asked if a question
+     * needed it while away.
+     */
     fun resumed() {
         if (!::activity.isInitialized) return
+        nativeInFront(true)
         nativeLibraryChanged()
+        if (notificationsWanted && Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationsWanted = false
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS_REQUEST)
+        }
+    }
+
+    /** No longer in front: a question is asked by a notification too. */
+    fun paused() {
+        if (!::activity.isInitialized) return
+        nativeInFront(false)
+    }
+
+    // ---- whether another device may control Tını: a notification with Allow and Refuse while Tını is away ----
+
+    private const val QUESTION_CHANNEL = "remote_control"
+    private const val QUESTION_TAG = "question"
+    private const val NOTIFICATIONS_REQUEST = 2
+    const val EXTRA_QUESTION = "com.plyg.tini.extra.QUESTION"
+    const val EXTRA_ALLOW = "com.plyg.tini.extra.ALLOW"
+
+    /** A question needed the notifications' permission while Tını was away: asked as it comes to the front. */
+    @Volatile private var notificationsWanted = false
+
+    /**
+     * Question `id` (`question`, its buttons `allow` and `refuse`: UTF-8) as a notification on its own channel; its
+     * buttons answer through QuestionAnswerReceiver, a tap on it opens Tını (whose dialog asks it too). Without the
+     * permission (Android 13+), nothing is shown: the permission is asked as Tını next comes to the front, and its
+     * dialog asks the question then. From any thread.
+     */
+    fun ask(id: Long, question: ByteArray, allow: ByteArray, refuse: ByteArray) {
+        if (!::activity.isInitialized) return
+        val context = activity.applicationContext
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationsWanted = true
+            return
+        }
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(QUESTION_CHANNEL, context.getString(R.string.question_channel), NotificationManager.IMPORTANCE_HIGH)
+        )
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = String(question)
+        val notification = Notification.Builder(context, QUESTION_CHANNEL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setCategory(Notification.CATEGORY_RECOMMENDATION)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null as Icon?, String(allow), answer(context, id, true)).build())
+            .addAction(Notification.Action.Builder(null as Icon?, String(refuse), answer(context, id, false)).build())
+            .build()
+        manager.notify(QUESTION_TAG, id.toInt(), notification)
+    }
+
+    /** A button of question `id`'s notification. */
+    private fun answer(context: Context, id: Long, allow: Boolean): PendingIntent {
+        val intent = Intent(context, QuestionAnswerReceiver::class.java)
+            .putExtra(EXTRA_QUESTION, id)
+            .putExtra(EXTRA_ALLOW, allow)
+        val code = (id * 2 + if (allow) 1 else 0).toInt()
+        return PendingIntent.getBroadcast(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    /** Question `id`'s notification taken away (answered in the dialog, or by its button). */
+    fun unask(id: Long) {
+        val context = if (::activity.isInitialized) activity.applicationContext else return
+        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, id.toInt())
+    }
+
+    /**
+     * A button of question `id`'s notification pressed (on the main thread): the notification taken away, Rust told.
+     * Tını's process started anew for the button has no question to answer (Rust not loaded): only the notification
+     * goes.
+     */
+    fun answered(context: Context, id: Long, allow: Boolean) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, id.toInt())
+        if (::activity.isInitialized) nativeAnswered(id, allow)
     }
 
     fun permissionsResult() {
@@ -799,4 +893,6 @@ object TiniBridge {
     @JvmStatic private external fun nativeTagsConsent(granted: Boolean)
     @JvmStatic private external fun nativeTagsConsentLost()
     @JvmStatic private external fun nativeTagsConsentFailed()
+    @JvmStatic private external fun nativeInFront(front: Boolean)
+    @JvmStatic private external fun nativeAnswered(id: Long, allow: Boolean)
 }

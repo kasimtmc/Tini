@@ -14,9 +14,9 @@ tini-konrul = { path = "../crates/tini-konrul" }
 serde_json = "1"
 
 # The desktop's: one running Tını (a second launch goes to it); the system's folder picker (the user's folders); the
-# media keys and the system's player panel (MPRIS).
+# media keys and the system's player panel (MPRIS); the notifications that ask whether another device may control it.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-kompoz = { workspace = true, features = ["single-instance", "filekit", "media-control"] }
+kompoz = { workspace = true, features = ["single-instance", "filekit", "media-control", "notifications"] }
 
 # Linux's: the user's folders watched (inotify; KompozR's own is not public).
 [target.'cfg(target_os = "linux")'.dependencies]

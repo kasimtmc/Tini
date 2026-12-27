@@ -1,7 +1,8 @@
 //! The receiver: this Tını playing what another device's Tını (its *controller*) sends it, and telling it how it
 //! goes. A `play` names tracks by this device's paths, as Konrul's `media.list` gave them to the controller; they are
 //! found in this library ([`resolve`]), the ones not there left out, and answered with an `ack` (`missing` only when
-//! none is there). A receiver serves one controller: a `play` from another one takes over, the old one told `bye`.
+//! none is there). A device not allowed yet is asked about first ([`trust`]): its `play` is answered `pending` and held,
+//! and handled again once the user answers in time. A receiver serves one controller: a `play` from another one takes over, the old one told `bye`.
 //! While a controller is attached, this Tını's `state` goes to it on every change of the player, and every 5 s while
 //! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
 //!
@@ -73,6 +74,8 @@ struct Receiver {
     /// This library's absolute paths by id, as the platform gave them at the last `play` (Android's; empty on the
     /// desktop, whose library paths are absolute).
     absolute: HashMap<i64, String>,
+    /// The last `play` of each device being asked about ([`trust`]): played if it is allowed in time.
+    waiting: HashMap<String, Play>,
 }
 
 fn receiver() -> MutexGuard<'static, Receiver> {
@@ -150,13 +153,17 @@ pub fn handle(device: &str, message: Message) {
         }
         Message::TakeBack => {
             let mut r = receiver();
+            r.waiting.remove(device);
             if r.controller.as_deref() == Some(device) {
                 set_controller(&mut r, None);
                 push(&mut r, Command::TakeBack(device.to_string()));
                 push(&mut r, Command::End);
             }
         }
-        Message::Bye => leave(device),
+        Message::Bye => {
+            receiver().waiting.remove(device);
+            leave(device)
+        }
         Message::State(_) | Message::Ack(_) => {}
     }
 }
@@ -183,8 +190,14 @@ fn refused(code: &str) -> Ack {
 fn play(device: &str, p: Play) {
     match trust::decide(device) {
         Decision::Allowed => {}
-        Decision::Refused => return answer(device, refused("refused")),
-        Decision::Pending => return answer(device, Ack { ok: false, pending: true, error: None }),
+        Decision::Refused => {
+            receiver().waiting.remove(device);
+            return answer(device, refused("refused"));
+        }
+        Decision::Pending => {
+            receiver().waiting.insert(device.to_string(), p);
+            return answer(device, Ack { ok: false, pending: true, error: None });
+        }
     }
     let lib = crate::library::library();
     let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
@@ -221,6 +234,16 @@ fn play(device: &str, p: Play) {
         let _ = relay::send(&old, &Message::Bye, false);
     }
     answer(device, Ack { ok: true, pending: false, error: None });
+}
+
+/// The user answered whether `device` may control this Tını: its `play` held meanwhile is handled again on the
+/// relay's thread (played and acked `ok`, or acked `refused`) when the answer came `in_time`; else (the controller has
+/// given up) let go.
+pub(crate) fn answered(device: &str, in_time: bool) {
+    let held = receiver().waiting.remove(device);
+    if let Some(p) = held.filter(|_| in_time) {
+        relay::redeliver(device, Message::Play(p));
+    }
 }
 
 /// The tracks of `lib` at `paths` (as Konrul's `media.list` gives this device's paths), in their order; `None` for a

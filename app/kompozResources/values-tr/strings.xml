@@ -131,4 +131,10 @@
     <string name="year">Yıl</string>
     <string name="genre">Tür</string>
     <string name="save">Kaydet</string>
+    <string name="control_question">%1$s, bu cihazdaki Tını&apos;yı yönetmek istiyor.</string>
+    <string name="allow">İzin ver</string>
+    <string name="refuse">Reddet</string>
+    <string name="controlling_devices">Tını&apos;yı yönetebilen cihazlar</string>
+    <string name="refused_device">Reddedildi</string>
+    <string name="remove_device">Cihazı kaldır</string>
 </resources>

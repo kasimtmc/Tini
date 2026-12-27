@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tını</string>
+    <!-- The channel of the notification that asks whether another device may control Tını. -->
+    <string name="question_channel">Tını\'yı yönetebilen cihazlar</string>
 </resources>
