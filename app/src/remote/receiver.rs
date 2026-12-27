@@ -63,6 +63,9 @@ struct Receiver {
     last: Option<(Instant, u64)>,
     /// The session the player is lent to (applied on the UI thread).
     session: Option<Session>,
+    /// This library's absolute paths by id, as the platform gave them at the last `play` (Android's; empty on the
+    /// desktop, whose library paths are absolute).
+    absolute: HashMap<i64, String>,
 }
 
 fn receiver() -> MutexGuard<'static, Receiver> {
@@ -168,7 +171,8 @@ fn play(device: &str, p: Play) {
         Decision::Pending => return answer(device, Ack { ok: false, pending: true, error: None }),
     }
     let lib = crate::library::library();
-    let found = resolve(&lib, &p.paths);
+    let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
+    let found = resolve(&lib, &absolute, &p.paths);
     if found.iter().all(Option::is_none) {
         // (nothing read yet: the library may still be coming)
         let scanning = lib.tracks.is_empty() && !crate::library::status().loaded;
@@ -191,6 +195,7 @@ fn play(device: &str, p: Play) {
         let mut r = receiver();
         let old = r.controller.clone();
         set_controller(&mut r, Some(device.to_string()));
+        r.absolute = absolute;
         r.sent_paths = found.iter().zip(&p.paths).filter_map(|(id, path)| Some(((*id)?, path.clone()))).collect();
         let device = device.to_string();
         push(&mut r, Command::Play { device, ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
@@ -203,12 +208,20 @@ fn play(device: &str, p: Play) {
 }
 
 /// The tracks of `lib` at `paths` (as Konrul's `media.list` gives this device's paths), in their order; `None` for a
-/// path not in it. Konrul's paths are absolute: on Android, `/storage/emulated/0/Music/A/1.flac`, where this
-/// library's is `Music/A/1.flac`; on the desktop, the file's path, where this library's is the canonical path without
-/// its leading `/`.
-pub fn resolve(lib: &Library, paths: &[String]) -> Vec<Option<i64>> {
+/// path not in it. Konrul's paths are absolute: on Android MediaStore's `DATA`, matched with the platform's
+/// `absolute` paths first (two volumes may hold the same relative path), else by the library's volume-relative path
+/// (`/storage/emulated/0/Music/A/1.flac` → `Music/A/1.flac`); on the desktop, the file's path, where this library's
+/// is the canonical path without its leading `/`.
+pub fn resolve(lib: &Library, absolute: &HashMap<i64, String>, paths: &[String]) -> Vec<Option<i64>> {
+    let by_absolute: HashMap<&str, i64> =
+        absolute.iter().filter(|(id, _)| lib.get(**id).is_some()).map(|(id, p)| (p.as_str(), *id)).collect();
     let by_path: HashMap<&str, i64> = lib.tracks.iter().map(|t| (t.path.as_str(), t.id)).collect();
-    paths.iter().map(|path| keys(path).iter().find_map(|k| by_path.get(k.as_str()).copied())).collect()
+    paths
+        .iter()
+        .map(|path| {
+            by_absolute.get(path.as_str()).copied().or_else(|| keys(path).iter().find_map(|k| by_path.get(k.as_str()).copied()))
+        })
+        .collect()
 }
 
 /// The forms `path` may have in this library.
@@ -238,9 +251,15 @@ fn storage_relative(path: &str) -> Option<&str> {
     (!rest.is_empty()).then_some(rest)
 }
 
-/// This library's `path` as Konrul's `media.list` gives it (a track the controller didn't send: changed here).
-fn konrul_path(path: &str) -> String {
-    if cfg!(target_os = "android") { format!("/storage/emulated/0/{path}") } else { format!("/{path}") }
+/// Track `id` at this library's `path`, as Konrul's `media.list` gives it (a track the controller didn't send:
+/// changed here): its absolute path when the platform gave one, else the desktop's path with its leading `/` (or,
+/// on Android without one, the phone's own storage assumed).
+fn konrul_path(absolute: &HashMap<i64, String>, id: i64, path: &str) -> String {
+    match absolute.get(&id) {
+        Some(p) => p.clone(),
+        None if cfg!(target_os = "android") => format!("/storage/emulated/0/{path}"),
+        None => format!("/{path}"),
+    }
 }
 
 fn now_ms() -> u64 {
@@ -248,10 +267,10 @@ fn now_ms() -> u64 {
 }
 
 /// The player's state as the controller is told it; none without a current track.
-fn state_of(p: &Player, sent: &HashMap<i64, String>) -> Option<State> {
+fn state_of(p: &Player, r: &Receiver) -> Option<State> {
     let t = p.current()?;
     Some(State {
-        path: sent.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&t.path)),
+        path: r.sent_paths.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&r.absolute, t.id, &t.path)),
         title: t.title.clone(),
         artist: t.artist.clone().unwrap_or_default(),
         album: t.album.clone().unwrap_or_default(),
@@ -307,8 +326,8 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
                 Action::Volume => p.set_volume(c.volume.unwrap_or(1.0)),
             },
             Command::TakeBack(device) => {
-                let sent = receiver().sent_paths.clone();
-                if let Some(s) = state_of(p, &sent) {
+                let s = state_of(p, &receiver());
+                if let Some(s) = s {
                     out.push((device, Message::State(s)));
                 }
                 if p.is_playing() {
@@ -338,7 +357,7 @@ pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
     if !due {
         return None;
     }
-    let state = state_of(p, &r.sent_paths)?;
+    let state = state_of(p, &r)?;
     r.last = Some((now, revision));
     Some((device, Message::State(state)))
 }

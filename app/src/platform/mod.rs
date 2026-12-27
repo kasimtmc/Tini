@@ -78,6 +78,11 @@ pub trait Bridge: Send + Sync {
     }
     /// A line for the developer's log (Android's logcat, tag `tini`); never a name, a url or a token.
     fn log(&self, _text: &str) {}
+    /// The audio's absolute paths by track id (Android's MediaStore `DATA`), where the library's own paths are
+    /// relative to their storage volume; empty where they aren't (the desktop's are absolute already). Blocking.
+    fn audio_paths(&self) -> Vec<(i64, String)> {
+        Vec::new()
+    }
     /// One line of Konrul's API and its answer line; `None` when Konrul can't be asked (not installed, or it
     /// threw). Blocks up to 25 s: never on the UI thread.
     fn konrul_call(&self, _line: &str) -> Option<String> {

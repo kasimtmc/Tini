@@ -119,6 +119,16 @@ impl Bridge for Android {
         tracks
     }
 
+    fn audio_paths(&self) -> Vec<(i64, String)> {
+        let rows = self.text_call(c"audioPaths").unwrap_or_default();
+        rows.lines()
+            .filter_map(|l| {
+                let (id, path) = l.split_once('\t')?;
+                Some((id.parse().ok()?, path.to_string())).filter(|(_, p): &(i64, String)| !p.is_empty())
+            })
+            .collect()
+    }
+
     fn permission(&self) -> Permission {
         match self.call(c"permissionState", c"()I", |env, obj, m| env.call_int(obj, m, &[])) {
             Some(1) => Permission::Granted,

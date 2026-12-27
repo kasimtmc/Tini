@@ -474,3 +474,33 @@ fn controller_gone_ends_the_session() {
     assert_eq!(p.queue_ids(), vec![2]);
     assert!(!p.is_playing());
 }
+
+#[test]
+fn absolute_paths_tell_volumes_apart() {
+    let _one = one();
+    let (fake, p, _) = setup("volumes");
+    // (the same relative path on the phone's storage and on an SD card)
+    let lib = vec![track(1, "Music/x.flac"), track(9, "Music/x.flac"), track(5, "Music/y.flac")];
+    tini::library::install_library(Library::new(lib.clone()));
+    p.library_reloaded(Arc::new(Library::new(lib)));
+    fake.world().audio_paths = vec![
+        (1, "/storage/emulated/0/Music/x.flac".into()),
+        (9, "/storage/1A2B-3C4D/Music/x.flac".into()),
+        (5, "/storage/1A2B-3C4D/Music/y.flac".into()),
+    ];
+    let m = Message::Play(Play {
+        paths: vec!["/storage/1A2B-3C4D/Music/x.flac".into()],
+        index: 0,
+        position_ms: 0,
+        playing: true,
+        shuffle: false,
+        repeat: "off".into(),
+    });
+    receiver::handle("a", m);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![9]);
+    // (a song changed here, not sent by the controller: its state names it by its own absolute path)
+    p.play_list(vec![5], 0);
+    let Some((_, Message::State(s))) = receiver::tick(&p, Instant::now()) else { panic!("a state") };
+    assert_eq!(s.path, "/storage/1A2B-3C4D/Music/y.flac");
+}

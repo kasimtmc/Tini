@@ -37,6 +37,8 @@ pub struct World {
     pub calls: Vec<Value>,
     /// How long `events` takes to answer (its queue read at the end).
     pub events_delay: Option<std::time::Duration>,
+    /// The bridge's absolute paths of its audio, by id (Android's MediaStore DATA).
+    pub audio_paths: Vec<(i64, String)>,
 }
 
 /// The largest body the fake relays (Konrul's cap).
@@ -153,6 +155,9 @@ impl Bridge for FakeBridge {
     }
     fn data_dir(&self) -> PathBuf {
         self.0.dir.join("data")
+    }
+    fn audio_paths(&self) -> Vec<(i64, String)> {
+        self.0.world().audio_paths.clone()
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
         let request: Value = serde_json::from_str(line).ok()?;

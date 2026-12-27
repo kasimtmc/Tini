@@ -170,6 +170,30 @@ object TiniBridge {
         return out.toString().toByteArray()
     }
 
+    /**
+     * The music's absolute paths (MediaStore DATA), a row each: id, a tab, the path. Another device's Tını names this
+     * phone's tracks by them (as Konrul's media.list gives them); the library's own paths are volume-relative.
+     */
+    @Suppress("DEPRECATION")
+    fun audioPaths(): ByteArray {
+        val out = StringBuilder()
+        val columns = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA)
+        val args = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Audio.Media.IS_MUSIC} != 0")
+        }
+        try {
+            activity.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, columns, args, null)?.use { cur ->
+                while (cur.moveToNext()) {
+                    if (cur.isNull(1)) continue
+                    out.append(cur.getLong(0)).append('\t').append(clean(cur.getString(1))).append('\n')
+                }
+            }
+        } catch (e: SecurityException) {
+            // No permission: no rows.
+        }
+        return out.toString().toByteArray()
+    }
+
     /** An album's cover (the system's thumbnail of the album, else of the track) written as a JPEG at `out`. */
     fun cover(albumId: Long, trackUri: ByteArray, size: Int, out: ByteArray): Boolean {
         val resolver = activity.contentResolver
