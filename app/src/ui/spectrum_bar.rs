@@ -173,11 +173,11 @@ fn strings(
             let phase = clock.get() * 9.0;
             let step = 2.0 * px;
             for band in 0..BANDS {
-                let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.8)).min(1.0);
+                let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.65)).min(1.0);
                 // (on a beat: lighter, toward white, and thicker for a moment)
-                let color = lerp_color(string_color(band, primary, secondary, tertiary), Color::White, beat * 0.45);
-                let alpha = (0.7 + beat * 0.3).min(1.0);
-                let width = (1.6 + beat * 1.2) * px;
+                let color = lerp_color(string_color(band, primary, secondary, tertiary), Color::White, beat * 0.2);
+                let alpha = (0.75 + beat * 0.25).min(1.0);
+                let width = (1.6 + beat * 0.6) * px;
                 let at = |x: f32| Offset::new(x, y + string_offset(band, BANDS, energy, x, centre, d, phase + band as f32 * 0.9));
                 let mut x = back;
                 let mut from = at(x);
