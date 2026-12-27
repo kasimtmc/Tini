@@ -170,19 +170,15 @@ pub fn poll() {
 }
 
 /// The final paths of download `id`, from Konrul's `files.got` event: asked for up to [`GOT_WAIT_MS`] (blocking),
-/// as the event may not be queued yet when the row says done. `None` if it never came.
-fn wait_for_got(id: &str) -> Option<Vec<String>> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(GOT_WAIT_MS);
-    for _ in 0..GOT_ASKS {
-        let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
-        if left == 0 {
-            break;
-        }
-        if let Some(paths) = call("events", json!({ "wait_ms": left })).ok().and_then(|e| got_paths(&e, id)) {
-            return Some(paths);
-        }
-    }
-    None
+/// as the event may not be queued yet when the row says done. `None` if it never came. The `events` asks are shared
+/// with the relay's listener ([`crate::konrul::take_event`]): a `files.got` in its answer is kept for this.
+pub fn wait_for_got(id: &str) -> Option<Vec<String>> {
+    let wanted = |e: &serde_json::Value| {
+        e.get("event").and_then(serde_json::Value::as_str) == Some("files.got")
+            && e.get("transfer_id").and_then(serde_json::Value::as_str) == Some(id)
+    };
+    let event = crate::konrul::take_event(wanted, std::time::Duration::from_millis(GOT_WAIT_MS), GOT_ASKS)?;
+    got_paths(&serde_json::Value::Array(vec![event]), id)
 }
 
 /// Says how a finished transfer ended. A download that is done is scanned into the music library first: the paths

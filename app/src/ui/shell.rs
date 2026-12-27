@@ -347,6 +347,7 @@ pub fn Shell() {
     let input = LocalTextInputService.current();
     SideEffect(move || TEXT_INPUT.with(|t| *t.borrow_mut() = Some(input)));
     crate::transfers::TransferWatcher();
+    crate::remote::relay::RelayWatcher();
     crate::ui::send::SendPicker();
     crate::ui::add_to_playlist::PlaylistPicker();
     // (Konrul's devices kept fresh while they or a device's page show)

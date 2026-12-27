@@ -323,3 +323,29 @@ fn a_covered_download_folder_is_not_added() {
         wait("the library", || bridge().query_audio().iter().any(|t| t.name == "Yakın.flac"));
     });
 }
+
+#[test]
+fn relay_messages_come_through_the_socket() {
+    on_the_ui_thread(|| {
+        setup();
+        tini::remote::relay::forget();
+        // Konrul as on Linux: a message for Tını comes as a line of its own on the connection, kept for `events`.
+        let _konrul = fake(|r| match r["method"].as_str() {
+            Some("status") => {
+                let body = tini_konrul::encode(&tini_konrul::Message::Bye);
+                let message = json!({ "event": "apps.message", "device": "p1", "body": body });
+                vec![result(r, json!({ "api_version": 6, "ready": true })), message.to_string()]
+            }
+            _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
+        });
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mine = got.clone();
+        tini::remote::relay::on_message(Box::new(move |device, message| mine.lock().unwrap().push((device, message))));
+        assert!(tini::remote::relay::available());
+        let start = Instant::now();
+        assert!(tini::remote::relay::listen_once());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(*got.lock().unwrap(), vec![("p1".to_string(), tini_konrul::Message::Bye)]);
+        tini::remote::relay::forget();
+    });
+}
