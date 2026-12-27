@@ -50,6 +50,8 @@ const PLAY_BUDGET: usize = 60 * 1024;
 const RESEND_MS: u64 = 600;
 /// How often [`RemoteController`] looks at the waits.
 const TICK_MS: u64 = 1_000;
+/// How long after a `play` a state naming another song is still taken for one the remote sent before it read it.
+const SETTLE: Duration = Duration::from_secs(5);
 
 /// Where the music plays, as Now Playing shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,6 +101,13 @@ enum Command {
 /// A queue as it was sent: its entries, shuffle, repeat.
 type Sent = (Vec<i64>, bool, Repeat);
 
+/// Where a `play` sent the remote: its song, position and playing, and when it was sent.
+type SentTo = (String, u64, bool, Instant);
+
+fn sent_to(play: &Play, now: Instant) -> SentTo {
+    (play.paths[play.index].clone(), play.position_ms, play.playing, now)
+}
+
 fn sent_of(p: &Player) -> Sent {
     (p.queue_ids(), p.shuffle(), p.repeat())
 }
@@ -127,6 +136,10 @@ struct Controller {
     sent: Option<Sent>,
     /// The song (the device's path) the remote was last sent to start at: its song until a state says.
     start: Option<String>,
+    /// Where the last `play` sent the remote (its song, position and playing, and when): where the remote is believed
+    /// to be, over its last state, until a state naming that song comes (or one comes 5 s after it: the remote went
+    /// elsewhere from there). A state that comes sooner naming another song was sent before the remote read the play.
+    sent_to: Option<SentTo>,
     commands: VecDeque<Command>,
     /// Whether a device has Tını, and when that was asked ([`choices`]); the devices being asked now.
     has: HashMap<String, (bool, Instant)>,
@@ -279,6 +292,7 @@ fn end(c: &mut Controller) {
     c.taking_back = None;
     c.sent = None;
     c.start = None;
+    c.sent_to = None;
 }
 
 /// The handoff failed: the music stays here, the user told why; `bye` tells the device not to start it after all.
@@ -559,6 +573,9 @@ pub fn handle(device: &str, message: Message) {
                 // (a state: the device took it, its ack still on the way)
                 c.phase = Phase::Remote;
                 c.pending = None;
+                if c.sent_to.as_ref().is_some_and(|(path, .., at)| *path == s.path || now.saturating_duration_since(*at) >= SETTLE) {
+                    c.sent_to = None;
+                }
                 c.state = Some((s, now));
             }
         },
@@ -825,6 +842,7 @@ pub fn jump(index: usize) {
             let mut c = controller();
             c.sent = Some(sent_of(p));
             c.start = Some(play.paths[play.index].clone());
+            c.sent_to = Some(sent_to(&play, Instant::now()));
         }
         send_later(&device, Message::Play(play));
         return;
@@ -834,8 +852,8 @@ pub fn jump(index: usize) {
 }
 
 /// The local queue changed while remote (an entry removed, moved or added, shuffle or repeat turned): the device's
-/// entries go to it again as a new `play`. Where it goes on is the remote's own song (its last state's path, else the
-/// one it was last sent to start at), never the local current entry, which stays where the music left it:
+/// entries go to it again as a new `play`. Where it goes on is the remote's own song (where the last `play` sent it,
+/// until a state names that song; else its last state's), never the local current entry, which stays where the music left it:
 /// - still in the queue: from it, at the remote's position, playing as it does;
 /// - removed here: from the device's next entry after it (as the queue was last sent) still here, from its start;
 ///   nothing after it: from the device's first entry, paused;
@@ -857,11 +875,15 @@ pub fn queue_changed(p: &Player) {
     let ids = &sent.0;
     let old: Vec<i64> = c.sent.as_ref().map(|s| s.0.clone()).unwrap_or_default();
     let theirs = |id: &i64| p.remote_track(*id).is_some_and(|r| r.device == device);
-    let playing = c.state.as_ref().is_none_or(|(s, _)| s.playing);
-    // (the remote's song and its position now)
-    let (song, position) = match &c.state {
-        Some((s, at)) => (Some(s.path.clone()), moved_on(s, *at, now)),
-        None => (c.start.clone(), 0),
+    // (the remote's song, its position now, and whether it plays: where the last play sent it, until a state says)
+    let (song, position, playing) = match (&c.sent_to, &c.state) {
+        (Some((path, position, playing, at)), _) => {
+            let moved = if *playing { position.saturating_add(now.saturating_duration_since(*at).as_millis() as u64) } else { *position };
+            let duration = p.track(remote_id(&device, path)).map_or(0, |t| t.duration_ms);
+            (Some(path.clone()), if duration > 0 { moved.min(duration) } else { moved }, *playing)
+        }
+        (None, Some((s, at))) => (Some(s.path.clone()), moved_on(s, *at, now), s.playing),
+        (None, None) => (c.start.clone(), 0, true),
     };
     let song_id = song.as_deref().map(|path| remote_id(&device, path));
     let in_queue = song_id.and_then(|id| ids.iter().position(|i| *i == id));
@@ -890,6 +912,7 @@ pub fn queue_changed(p: &Player) {
     };
     c.sent = Some(sent);
     c.start = Some(play.paths[play.index].clone());
+    c.sent_to = Some(sent_to(&play, now));
     drop(c);
     send_later(&device, Message::Play(play));
 }

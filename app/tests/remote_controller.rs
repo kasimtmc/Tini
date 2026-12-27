@@ -739,6 +739,59 @@ fn an_edit_keeps_a_song_the_remote_picked_itself() {
 }
 
 #[test]
+fn two_quick_edits_go_on_from_what_the_first_sent() {
+    let _one = one();
+    let (fake, _) = setup("two-edits");
+    let mut n = long_session(fake);
+    from("b", state(&song(8), 30_000, true));
+    // (the remote's song removed: b goes on at song 9)
+    player().remove(position_of(&song(8)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!(p.paths[p.index], song(9));
+    n += 1;
+    // (another one removed before b's next state: still song 9, the removed song 8 never back)
+    player().remove(position_of(&song(2)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!((p.paths[p.index].as_str(), p.playing), (song(9).as_str(), true));
+    assert!(p.position_ms < 1_000, "{}", p.position_ms);
+    assert!(!p.paths.contains(&song(8)) && !p.paths.contains(&song(2)));
+    n += 1;
+    // (b's state from before it read the play changes nothing; one naming song 9 is believed again)
+    from("b", state(&song(8), 31_000, true));
+    player().remove(position_of(&song(0)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!(p.paths[p.index], song(9));
+    n += 1;
+    from("b", state(&song(9), 50_000, true));
+    player().remove(position_of(&song(1)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!(p.paths[p.index], song(9));
+    assert!((50_000..50_500).contains(&p.position_ms), "{}", p.position_ms);
+}
+
+#[test]
+fn an_edit_right_after_a_jump_keeps_the_jump() {
+    let _one = one();
+    let (fake, _) = setup("jump-edit");
+    let mut n = long_session(fake);
+    from("b", state(&song(3), 20_000, true));
+    controller::jump(position_of(&song(7)));
+    let p = &plays_since(fake, n)[0];
+    assert_eq!(p.paths[p.index], song(7));
+    n += 1;
+    // (a reorder before b's next state: from song 7, not back to song 3)
+    player().move_item(position_of(&song(1)), position_of(&song(5)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!(p.paths[p.index], song(7));
+    assert!(p.position_ms < 1_000, "{}", p.position_ms);
+}
+
+#[test]
 fn an_edit_while_asking_goes_once_accepted() {
     let _one = one();
     let (fake, _) = setup("edit-asking");
