@@ -499,6 +499,27 @@ fn local_play_ends_remote() {
 }
 
 #[test]
+fn local_player_starting_while_remote_ends_it() {
+    let _one = one();
+    let (fake, _) = setup("local-start");
+    let n = remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    // (the local player paused: nothing to do)
+    controller::local_started(player());
+    assert!(remote_output(false, false)(&controller::output()));
+    // (something outside the controls starts it: a system control, the receiver)
+    player().toggle();
+    controller::local_started(player());
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(
+        sent(fake)[n..],
+        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Message::Bye)]
+    );
+    controller::apply(player());
+    assert!(player().is_playing(), "the local music plays on");
+}
+
+#[test]
 fn bye_returns_to_this_device_paused() {
     let _one = one();
     let (fake, _) = setup("bye");

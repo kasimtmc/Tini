@@ -438,6 +438,16 @@ pub fn play_here() {
     publish(&c);
 }
 
+/// The local player plays while the music is elsewhere (or going there): whatever started it (a system control,
+/// this Tını's receiver, anything not routed through this module), the remote is let go as by [`play_here`], so
+/// two never play at once and the controls aren't left steering a device nobody listens to. On the UI thread, as
+/// the player starts ([`RemoteController`]).
+pub fn local_started(p: &Player) {
+    if p.is_playing() && controller().phase != Phase::Here {
+        play_here();
+    }
+}
+
 /// A message from the relay: dropped when it waited more than 30 s, else [handled](handle). On the relay's thread.
 pub fn receive(incoming: Incoming) {
     if incoming.received.elapsed() > STALE {
@@ -793,12 +803,14 @@ pub fn choices() -> Vec<(String, String)> {
     if has { vec![(device.clone(), device_name(&device))] } else { Vec::new() }
 }
 
-/// The controller's side on the UI thread: what it asks of the player done, and its waits looked at each second
-/// while the music is (or is going) elsewhere. In the root, always composed.
+/// The controller's side on the UI thread: what it asks of the player done, the local player starting while remote
+/// watched ([`local_started`]), and its waits looked at each second while the music is (or is going) elsewhere. In the root, always composed.
 #[kompozable]
 pub fn RemoteController() {
     let asked = revision();
     LaunchedEffect(asked, async move { apply(player()) });
+    let playing = player().is_playing();
+    LaunchedEffect(playing, async move { local_started(player()) });
     let away = output() != Output::Here;
     LaunchedEffect(away, async move {
         if !away {

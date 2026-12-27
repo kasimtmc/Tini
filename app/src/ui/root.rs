@@ -41,7 +41,8 @@ fn SystemControls() {
     crate::media_keys::MediaControls();
 }
 
-/// Android's media session is the player's own.
+/// Android: Tını has no media session (no system control drives its player); local playback starting while the
+/// music plays on another device ends that anyway ([`crate::remote::controller::local_started`]).
 #[cfg(target_os = "android")]
 #[kompozable]
 fn SystemControls() {}

@@ -4,6 +4,7 @@
 //! player. Tını owns `org.mpris.MediaPlayer2.com.plyg.tini`, shown as "Tını".
 
 use crate::player::player;
+use crate::remote::controller;
 use kompoz::media_control::{MediaControlEvent, MediaControlService, MediaMetadata, MediaPlaybackState, MediaPlaybackStatus};
 use kompoz::prelude::*;
 use tini_library::Track;
@@ -97,20 +98,21 @@ pub fn MediaControls() {
         });
     });
     DisposableEffect((), || on_dispose(MediaControlService::detach));
-    let p = player();
-    let current = p.current();
+    // (while the music plays on another device's Tını: what it plays, as Now Playing shows it)
+    let current = controller::current();
     // (the cover cached for Now playing: looked at again when it lands)
     let cover = current.as_ref().and_then(|t| crate::library::cover_path(t.album_id, &t.uri, crate::ui::lists::BIG_COVER_PX));
     let metadata = current.as_ref().map(|t| metadata_of(t, cover.as_deref())).unwrap_or_default();
     LaunchedEffect(metadata.clone(), async move { MediaControlService::set_metadata(&metadata) });
-    let status = match (current.is_some(), p.is_playing()) {
+    let status = match (current.is_some(), controller::is_playing()) {
         (false, _) => MediaPlaybackStatus::STOPPED,
         (true, true) => MediaPlaybackStatus::PLAYING,
         (true, false) => MediaPlaybackStatus::PAUSED,
     };
-    // (told again on each of the player's changes: a seek, a track; the position goes on by itself while it plays)
-    LaunchedEffect((status, p.revision()), async move {
-        let position_ms = Some(player().position_ms() as i64);
+    // (told again on each of the player's changes and the remote's states: a seek, a track; the position goes on by
+    // itself while it plays)
+    LaunchedEffect((status, player().revision(), controller::revision()), async move {
+        let position_ms = Some(controller::position_ms() as i64);
         MediaControlService::set_playback_state(&MediaPlaybackState { status, position_ms });
     });
 }
