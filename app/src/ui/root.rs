@@ -18,6 +18,7 @@ pub fn Root() {
     crate::remote::receiver::RemoteReceiver();
     crate::headless::UiBeat();
     crate::remote::controller::RemoteController();
+    crate::open_remote::RemoteOpener();
     crate::ui::remote_question::RemoteQuestion();
     crate::ui::send::ShownPublisher();
     SystemControls();

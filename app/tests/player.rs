@@ -732,3 +732,18 @@ fn shown_is_the_local_current_track() {
     p.play_list(vec![rid(2)], 0);
     assert_eq!(p.shown(), None);
 }
+
+#[test]
+fn another_app_s_remote_songs_replace_the_queue_and_stream_from_their_device() {
+    let (p, fake, _, _) = player_with("remote-open-asked", vec![flac(1)]);
+    p.play_list(vec![1], 0);
+    let open = tini::open_remote::RemoteOpen::new("p9", vec!["/sdcard/Music/a.mp3".into(), "/sdcard/Music/b.flac".into()], 1).unwrap();
+    tini::open_remote::play(&p, &open);
+    assert_eq!(p.queue_ids().len(), 2);
+    assert_eq!(p.current_index(), Some(1));
+    assert_eq!(p.current().map(|t| t.title), Some("b".to_string()));
+    let req = p.pending_stream().expect("a stream request");
+    assert_eq!((req.device.as_str(), req.path.as_str()), ("p9", "/sdcard/Music/b.flac"));
+    p.stream_ready(req.generation, Ok(URL_B.into()));
+    assert_eq!(fake.opens().last().map(String::as_str), Some(URL_B));
+}

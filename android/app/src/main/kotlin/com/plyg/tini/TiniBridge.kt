@@ -913,6 +913,15 @@ object TiniBridge {
         nativeMessage(device.toByteArray(), sender.toByteArray(), body.toByteArray())
     }
 
+    /**
+     * Another app's songs of another Konrul device to play ([PlayRemoteActivity]): `device`'s Konrul id, its own
+     * `paths` in queue order, the one at `index` first. After [start], on the main thread.
+     */
+    fun playRemote(device: String, paths: List<String>, index: Int) {
+        if (!::app.isInitialized) return
+        nativePlayRemote(device.toByteArray(), paths.joinToString("\u0000").toByteArray(), index)
+    }
+
     /** Whether Rust plays for a controller now: [PlaybackService] stays while it does. */
     @Volatile var serving = false
         private set
@@ -968,4 +977,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeInFront(front: Boolean)
     @JvmStatic private external fun nativeAnswered(id: Long, device: ByteArray, allow: Boolean)
     @JvmStatic private external fun nativeMessage(device: ByteArray, app: ByteArray, body: ByteArray)
+    @JvmStatic private external fun nativePlayRemote(device: ByteArray, paths: ByteArray, index: Int)
 }
