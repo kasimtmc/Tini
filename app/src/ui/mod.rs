@@ -18,6 +18,7 @@ pub mod remote_question;
 pub mod root;
 pub mod search;
 pub mod seek_bar;
+pub mod spectrum_bar;
 pub mod send;
 pub mod settings;
 pub mod shell;
