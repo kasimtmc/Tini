@@ -64,6 +64,38 @@ pub fn tabular(style: TextStyle) -> TextStyle {
     style
 }
 
+/// The round thumb of Tını's sliders (the seek bar's, the remote volume's).
+#[kompozable]
+pub fn thin_thumb(colors: ColorScheme) -> Rc<dyn Fn(SliderState)> {
+    Rc::new(move |_: SliderState| Box(modifier = Modifier.size(14.dp()).clip(CircleShape).background(colors.primary)))
+}
+
+/// The thin rounded track of Tını's sliders, filled up to the value.
+#[kompozable]
+pub fn thin_track(colors: ColorScheme) -> Rc<dyn Fn(SliderState)> {
+    Rc::new(move |st: SliderState| {
+        let f = st.coerced_value_as_fraction();
+        Canvas(Modifier.fill_max_width().height(24.dp()), on_draw = move |s: &mut DrawScope| {
+            let (w, h) = (s.size().width, s.size().height);
+            let thick = 4.0 * s.density().density.max(1.0);
+            let top = h / 2.0 - thick / 2.0;
+            let corner = CornerRadius::new(thick / 2.0, thick / 2.0);
+            named_args!(s.draw_round_rect(
+                colors.on_surface.copy(alpha = 0.18),
+                top_left = Offset::new(0.0, top),
+                size = Size::new(w, thick),
+                corner_radius = corner,
+            ));
+            named_args!(s.draw_round_rect(
+                colors.primary,
+                top_left = Offset::new(0.0, top),
+                size = Size::new((f * w).max(thick), thick),
+                corner_radius = corner,
+            ));
+        });
+    })
+}
+
 /// The current track's seek bar and times.
 #[kompozable]
 pub fn SeekBar(modifier: Modifier) {
@@ -82,29 +114,7 @@ pub fn SeekBar(modifier: Modifier) {
     Column(modifier = modifier, content = move || {
         let state = remember(|| SliderState::new(value, 0, 0.0..=1.0));
         state.set_value(value);
-        let thumb: Rc<dyn Fn(SliderState)> =
-            Rc::new(move |_: SliderState| Box(modifier = Modifier.size(14.dp()).clip(CircleShape).background(colors.primary)));
-        let track: Rc<dyn Fn(SliderState)> = Rc::new(move |st: SliderState| {
-            let f = st.coerced_value_as_fraction();
-            Canvas(Modifier.fill_max_width().height(24.dp()), on_draw = move |s: &mut DrawScope| {
-                let (w, h) = (s.size().width, s.size().height);
-                let thick = 4.0 * s.density().density.max(1.0);
-                let top = h / 2.0 - thick / 2.0;
-                let corner = CornerRadius::new(thick / 2.0, thick / 2.0);
-                named_args!(s.draw_round_rect(
-                    colors.on_surface.copy(alpha = 0.18),
-                    top_left = Offset::new(0.0, top),
-                    size = Size::new(w, thick),
-                    corner_radius = corner,
-                ));
-                named_args!(s.draw_round_rect(
-                    colors.primary,
-                    top_left = Offset::new(0.0, top),
-                    size = Size::new((f * w).max(thick), thick),
-                    corner_radius = corner,
-                ));
-            });
-        });
+        let (thumb, track) = (thin_thumb(colors), thin_track(colors));
         let (moving, letting_go, sought) = (moving.clone(), letting_go.clone(), sought.clone());
         StateSlider(
             state = state,

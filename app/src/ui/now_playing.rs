@@ -303,7 +303,8 @@ fn OutputButton() {
 fn RemoteVolume() {
     let volume = controller::volume();
     let name = string_resource(Res::string::volume());
-    let muted = MaterialTheme::color_scheme().on_surface_variant;
+    let colors = MaterialTheme::color_scheme();
+    let muted = colors.on_surface_variant;
     // (where the finger has the thumb, while dragging)
     let drag = remember(|| mutable_state_of(None::<f32>));
     let value = drag.get().unwrap_or(volume);
@@ -326,6 +327,8 @@ fn RemoteVolume() {
                     }
                     letting_go.set(None);
                 }) as Rc<dyn Fn()>),
+                thumb = Some(crate::ui::seek_bar::thin_thumb(colors)),
+                track = Some(crate::ui::seek_bar::thin_track(colors)),
             );
         },
     );
