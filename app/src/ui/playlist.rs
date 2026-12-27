@@ -144,8 +144,10 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
     let (shut, to_rename, to_delete) = (open.clone(), open.clone(), open.clone());
     let (rename_dialog, delete_dialog) = (asking.clone(), asking.clone());
     let menu_list = list.clone();
+    let picker_window = crate::ui::folders::remember_picker_window();
     Box(content = move || {
         let list = menu_list.clone();
+        let picker_window = picker_window.clone();
         let (shut, to_rename, to_delete) = (shut.clone(), to_rename.clone(), to_delete.clone());
         let (rename_dialog, delete_dialog) = (rename_dialog.clone(), delete_dialog.clone());
         let opener = open.clone();
@@ -157,10 +159,12 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
             expanded = open.get(), on_dismiss_request = move || shut.set(false), content = move || {
             let (a, b, ra, da) = (to_rename.clone(), to_delete.clone(), rename_dialog.clone(), delete_dialog.clone());
             let (pick_shut, remove_shut, id, id2) = (to_rename.clone(), to_rename.clone(), list.id.clone(), list.id.clone());
+            let picker_window = picker_window.clone();
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::choose_cover())),
                 on_click = move || {
                     pick_shut.set(false);
+                    picker_window();
                     playlists::choose_cover(&id);
                 },
             );

@@ -110,6 +110,18 @@ fn remember_pick() -> Rc<dyn Fn()> {
     Rc::new(move || pick_folder_over(platform.get().portal_parent_window().unwrap_or_default()))
 }
 
+/// A tap's action that tells the platform this composition's window, before it opens the photo picker (the desktop's
+/// portal shows the picker over it).
+#[kompozable]
+pub fn remember_picker_window() -> Rc<dyn Fn()> {
+    let platform = LocalPlatform.current();
+    Rc::new(move || {
+        let _window = platform.get().portal_parent_window().unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        crate::platform::desktop::files::set_parent_window(_window);
+    })
+}
+
 /// The button of an empty library with no folders: "Let's add some sounds here", the picker.
 #[kompozable]
 pub fn AddSoundsButton() {

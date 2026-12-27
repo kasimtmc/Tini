@@ -1,4 +1,5 @@
-//! The saved playlists: M3U files in `Music/Playlists`, read through the platform. The file is the truth: nothing of
+//! The saved playlists: M3U files in the platform's playlist folder (Android's `Music/Playlists`, the desktop's
+//! `<XDG Music>/Playlists`), read through the platform. The file is the truth: nothing of
 //! a list is kept but what was read from it, and every edit reads the file fresh, changes it and writes it back
 //! (`tini_library::M3u` keeps the lines Tını doesn't understand). A list another app made is written after the
 //! user's consent; a list that isn't UTF-8 is never rewritten.
@@ -9,9 +10,7 @@ use kompoz::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use tini_library::{
-    COVER_DIR, Library, M3u, PLAYLIST_DIR, decode, extinf, file_name, fold, list_name, relative, resolve,
-};
+use tini_library::{Library, M3u, decode, entry_path, extinf, file_name, fold, list_name, resolve};
 
 use crate::Res;
 
@@ -105,9 +104,42 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Where the platform keeps the lists and their pictures, asked once for a read or an edit.
+struct Places {
+    /// The lists' folder (a library path).
+    lists: String,
+    /// Tını's own pictures' folder (a library path).
+    covers: String,
+    roots: Vec<String>,
+}
+
+impl Places {
+    fn now() -> Places {
+        let b = bridge();
+        Places { lists: b.playlist_dir(), covers: b.cover_dir(), roots: b.storage_roots() }
+    }
+
+    /// A list's entry as a library path.
+    fn resolve(&self, entry: &str) -> Option<String> {
+        let roots: Vec<&str> = self.roots.iter().map(String::as_str).collect();
+        resolve(&self.lists, entry, &roots)
+    }
+
+    /// The library `path` as a list's entry.
+    fn entry(&self, path: &str) -> String {
+        let roots: Vec<&str> = self.roots.iter().map(String::as_str).collect();
+        entry_path(&self.lists, path, &roots)
+    }
+
+    /// Tını's own picture of the list file `file`.
+    fn own_picture(&self, file: &str) -> String {
+        format!("{}/{}.jpg", self.covers, list_name(file))
+    }
+}
+
 /// What a read of one entry's path gives.
-fn entry_of(lib: &Library, item: &tini_library::M3uItem) -> Entry {
-    let track = resolve(PLAYLIST_DIR, &item.path).and_then(|p| lib.by_path(&p));
+fn entry_of(lib: &Library, at: &Places, item: &tini_library::M3uItem) -> Entry {
+    let track = at.resolve(&item.path).and_then(|p| lib.by_path(&p));
     let label = match item.label() {
         Some(l) if !l.trim().is_empty() => l.to_string(),
         _ => item.path.replace('\\', "/").rsplit('/').next().unwrap_or("").to_string(),
@@ -116,13 +148,13 @@ fn entry_of(lib: &Library, item: &tini_library::M3uItem) -> Entry {
 }
 
 /// The library path of the picture a list's `#EXTIMG` line names.
-fn image_path(m: &M3u) -> Option<String> {
-    resolve(PLAYLIST_DIR, m.image()?)
+fn image_path(at: &Places, m: &M3u) -> Option<String> {
+    at.resolve(m.image()?)
 }
 
 /// Tını's own picture of the list file `file`: the path, when `image` is exactly that.
-fn own_picture(file: &str, image: Option<&str>) -> Option<String> {
-    let own = format!("{COVER_DIR}/{}.jpg", list_name(file));
+fn own_picture(at: &Places, file: &str, image: Option<&str>) -> Option<String> {
+    let own = at.own_picture(file);
     (image == Some(own.as_str())).then_some(own)
 }
 
@@ -180,8 +212,8 @@ fn trash_image(path: &str) -> Written {
     bridge().trash_image(path)
 }
 
-fn cover_of(lib: &Library, m: &M3u, entries: &[Entry]) -> Cover {
-    let picture = image_path(m).and_then(|p| picture_of(&p));
+fn cover_of(lib: &Library, at: &Places, m: &M3u, entries: &[Entry]) -> Cover {
+    let picture = image_path(at, m).and_then(|p| picture_of(&p));
     if let Some(p) = picture {
         return Cover::Picture(p);
     }
@@ -206,6 +238,7 @@ pub fn load(lib: &Library) -> Vec<Playlist> {
 /// Reads every list through the platform, the pictures already read taken as they are (an edit's reload).
 fn read_all(lib: &Library) -> Vec<Playlist> {
     let b = bridge();
+    let at = Places::now();
     let refused = lock(refused()).clone();
     let mut readable = 0;
     let mut lists: Vec<Playlist> = b
@@ -221,8 +254,8 @@ fn read_all(lib: &Library) -> Vec<Playlist> {
             // (not UTF-8: read with every byte a char, so the paths that are ASCII still resolve)
             let text = text.unwrap_or_else(|| bytes.iter().map(|&c| c as char).collect());
             let m = M3u::parse(&text);
-            let entries: Vec<Entry> = m.items().iter().map(|i| entry_of(lib, i)).collect();
-            let cover = cover_of(lib, &m, &entries);
+            let entries: Vec<Entry> = m.items().iter().map(|i| entry_of(lib, &at, i)).collect();
+            let cover = cover_of(lib, &at, &m, &entries);
             let has_picture_line = m.image().is_some();
             Playlist { name: list_name(&f.name).to_string(), id: f.id, own: f.own, editable, entries, cover, has_picture_line }
         })
@@ -292,6 +325,7 @@ fn needs_consent(id: &str, op: Op, retry: bool, picture: Option<String>) -> Resu
 /// Makes the edit on the list's file as it is now: read fresh, checked, changed, written, the lists read again.
 fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     let b = bridge();
+    let at = Places::now();
     if lock(refused()).contains(id) {
         return Err(Refusal::ReadOnly);
     }
@@ -304,7 +338,7 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     let file = file_of(id);
     let own = file.as_ref().and_then(|f| {
         let m = M3u::parse(&decode(bytes.as_deref()?)?);
-        own_picture(&f.name, image_path(&m).as_deref())
+        own_picture(&at, &f.name, image_path(&at, &m).as_deref())
     });
     let mut renamed_to = String::new();
     let written = match &op {
@@ -339,14 +373,14 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
             let changed = match &op {
                 Op::Add(ids) => {
                     for &t in ids {
-                        if let Some((path, info)) = item_for(&lib, t) {
+                        if let Some((path, info)) = item_for(&lib, &at, t) {
                             m.push(path, Some(info));
                         }
                     }
                     Ok(())
                 }
                 Op::Remove { index, shown } => {
-                    if same(&lib, &m, shown, *index) {
+                    if same(&lib, &at, &m, shown, *index) {
                         m.remove(*index);
                         Ok(())
                     } else {
@@ -354,7 +388,7 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                     }
                 }
                 Op::Move { from, to, shown } => {
-                    if same(&lib, &m, shown, *from) && *to < m.items().len() {
+                    if same(&lib, &at, &m, shown, *from) && *to < m.items().len() {
                         m.move_item(*from, *to);
                         Ok(())
                     } else {
@@ -362,7 +396,7 @@ fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                     }
                 }
                 Op::Image(path) => {
-                    m.set_image(path.as_deref().map(|p| relative(PLAYLIST_DIR, p)));
+                    m.set_image(path.as_deref().map(|p| at.entry(p)));
                     Ok(())
                 }
                 _ => Ok(()),
@@ -420,7 +454,8 @@ fn move_image(from: &str, to: &str) -> bool {
 fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     let Some(old) = own else { return };
     let b = bridge();
-    let new = format!("{COVER_DIR}/{}.jpg", list_name(file_name));
+    let at = Places::now();
+    let new = at.own_picture(file_name);
     let moved = new != old && move_image(&old, &new);
     if !moved {
         return;
@@ -428,7 +463,7 @@ fn move_picture(new_id: &str, file_name: &str, own: Option<String>) {
     let linked = (|| {
         let bytes = b.read_playlist(new_id)?;
         let mut m = M3u::parse(&decode(&bytes)?);
-        m.set_image(Some(relative(PLAYLIST_DIR, &new)));
+        m.set_image(Some(at.entry(&new)));
         let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
         let out = if bom { format!("\u{feff}{}", m.to_text()) } else { m.to_text() };
         matches!(b.write_playlist(Some(new_id), file_name, &out), Written::Done(_)).then_some(())
@@ -508,18 +543,19 @@ fn target_name(name: &str, except: Option<&str>, ext: &str) -> Result<String, Re
     Ok(format!("{stem}{}", if ext.is_empty() { ".m3u8" } else { ext }))
 }
 
-fn item_for(lib: &Library, id: i64) -> Option<(String, (u64, String))> {
+fn item_for(lib: &Library, at: &Places, id: i64) -> Option<(String, (u64, String))> {
     let t = lib.get(id)?;
-    Some((relative(PLAYLIST_DIR, &t.path), extinf(t)))
+    Some((at.entry(&t.path), extinf(t)))
 }
 
 /// Makes a list `name` of the library tracks among `ids`; its id.
 pub fn create(name: &str, ids: &[i64]) -> Result<String, Refusal> {
     let file = target_name(name, None, "")?;
     let lib = library();
+    let at = Places::now();
     let mut m = M3u::new();
     for &id in ids {
-        if let Some((path, info)) = item_for(&lib, id) {
+        if let Some((path, info)) = item_for(&lib, &at, id) {
             m.push(path, Some(info));
         }
     }
@@ -533,10 +569,10 @@ pub fn create(name: &str, ids: &[i64]) -> Result<String, Refusal> {
 }
 
 /// Whether the fresh item at `index` is the entry the screen showed.
-fn same(lib: &Library, m: &M3u, shown: &[Entry], index: usize) -> bool {
+fn same(lib: &Library, at: &Places, m: &M3u, shown: &[Entry], index: usize) -> bool {
     match (m.items().get(index), shown.get(index)) {
         (Some(item), Some(shown)) => {
-            let now = entry_of(lib, item);
+            let now = entry_of(lib, at, item);
             match shown.track {
                 Some(_) => now.track == shown.track,
                 None => now.track.is_none() && now.label == shown.label,
@@ -620,7 +656,7 @@ pub fn picked(answer: Picked) {
         return tell(Refusal::ReadOnly);
     }
     let b = bridge();
-    let path = format!("{COVER_DIR}/{}.jpg", list_name(&file.name));
+    let path = Places::now().own_picture(&file.name);
     // (a picture already there is the list's own, overwritten: it stays whatever happens)
     let fresh = b.read_image(&path).is_none();
     if !matches!(save_image(&path, &jpeg), Written::Done(_)) {

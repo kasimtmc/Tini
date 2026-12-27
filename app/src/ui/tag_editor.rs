@@ -336,8 +336,10 @@ fn EditorCover(opened: Opened, removed: MutableState<bool>, picked: Option<Vec<u
     };
     let can_remove = !removed.get() && (picked.is_some() || opened.cover.is_some() || album);
     let opener = menu.clone();
+    let picker_window = crate::ui::folders::remember_picker_window();
     Box(content = move || {
         let (shown, cached, opener) = (shown.clone(), cached.clone(), opener.clone());
+        let picker_window = picker_window.clone();
         Box(
             modifier = Modifier
                 .size(200.dp())
@@ -357,11 +359,13 @@ fn EditorCover(opened: Opened, removed: MutableState<bool>, picked: Option<Vec<u
             container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),
             expanded = menu.get(), on_dismiss_request = move || shut.set(false), content = move || {
             let (a, b, ra, rb) = (menu.clone(), menu.clone(), removed.clone(), removed.clone());
+            let picker_window = picker_window.clone();
             DropdownMenuItem(
                 text = || Text(string_resource(Res::string::choose_cover())),
                 on_click = move || {
                     a.set(false);
                     ra.set(false);
+                    picker_window();
                     tags::choose_cover();
                 },
             );

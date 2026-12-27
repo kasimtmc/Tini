@@ -1,14 +1,15 @@
 //! The desktop's side: the music of the user's folders ([`scan`], remembered in an [`index`], covers from [`cover`]),
 //! watched for changes ([`watch`]), the permission granted, XDG's cache and data folders; the user's XDG folders
-//! ([`xdg`]).
+//! ([`xdg`]); the playlists and their pictures ([`files`]).
 
 pub mod cover;
+pub mod files;
 pub mod index;
 pub mod scan;
 pub mod watch;
 pub mod xdg;
 
-use super::{Bridge, Permission, TrackFile};
+use super::{Bridge, Permission, PlaylistFile, TrackFile, Written};
 use scan::{Scanner, path_of_uri};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -75,6 +76,48 @@ impl Bridge for Desktop {
         let dir = xdg::music_dir_root().join("Tını");
         std::fs::create_dir_all(&dir).ok()?;
         Some(dir)
+    }
+    /// `<XDG Music>/Playlists`.
+    fn playlist_dir(&self) -> String {
+        files::library_path(&files::playlist_folder())
+    }
+    /// `<XDG Pictures>/Tını/Listeler`.
+    fn cover_dir(&self) -> String {
+        files::library_path(&files::cover_folder())
+    }
+    /// The whole disk: the library's paths are absolute ones.
+    fn storage_roots(&self) -> Vec<String> {
+        vec!["/".to_string()]
+    }
+    fn playlists(&self) -> Vec<PlaylistFile> {
+        files::playlists()
+    }
+    fn read_playlist(&self, id: &str) -> Option<Vec<u8>> {
+        files::read_playlist(id)
+    }
+    fn write_playlist(&self, id: Option<&str>, name: &str, text: &str) -> Written {
+        files::write_playlist(id, name, text)
+    }
+    fn rename_playlist(&self, id: &str, name: &str) -> Written {
+        files::rename_playlist(id, name)
+    }
+    fn trash_playlist(&self, id: &str) -> Written {
+        files::trash_playlist(id)
+    }
+    fn read_image(&self, path: &str) -> Option<Vec<u8>> {
+        files::read_image(path)
+    }
+    fn save_image(&self, path: &str, jpeg: &[u8]) -> Written {
+        files::save_image(path, jpeg)
+    }
+    fn rename_image(&self, from: &str, to: &str) -> Written {
+        files::rename_image(from, to)
+    }
+    fn trash_image(&self, path: &str) -> Written {
+        files::trash_image(path)
+    }
+    fn pick_image(&self) {
+        files::pick_image()
     }
     fn open_track(&self, uri: &str, _write: bool) -> Option<TrackFile> {
         path_of_uri(uri).filter(|p| p.is_file()).map(TrackFile::Path)

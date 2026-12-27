@@ -8,6 +8,10 @@ pub const PLAYLIST_DIR: &str = "Music/Playlists";
 /// The folder Tını's own list pictures live in (library-relative).
 pub const COVER_DIR: &str = "Pictures/Tını/Listeler";
 
+/// Android's storage roots: an absolute entry under one of them is a library path (the desktop's root is `/`, its
+/// library paths being the files' absolute paths without their leading `/`).
+pub const ANDROID_ROOTS: [&str; 2] = ["/storage/emulated/0/", "/sdcard/"];
+
 /// A playlist file: the lines before the first entry, the entries, the lines after the last one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct M3u {
@@ -197,8 +201,9 @@ fn fold_path(base: &str, rel: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// The entry as a library path (`Music/Album/01.flac`), or `None` when it points outside the phone's storage.
-pub fn resolve(list_dir: &str, entry: &str) -> Option<String> {
+/// The entry as a library path (`Music/Album/01.flac`), or `None` when it points outside the storage: an absolute
+/// entry is one under one of `roots` (Android's [`ANDROID_ROOTS`], the desktop's `/`).
+pub fn resolve(list_dir: &str, entry: &str, roots: &[&str]) -> Option<String> {
     let entry = entry.trim();
     if entry.is_empty() {
         return None;
@@ -208,7 +213,7 @@ pub fn resolve(list_dir: &str, entry: &str) -> Option<String> {
         None => entry.to_string(),
     };
     let entry = entry.replace('\\', "/");
-    for root in ["/storage/emulated/0/", "/sdcard/"] {
+    for root in roots {
         if let Some(rest) = entry.strip_prefix(root) {
             return fold_path("", rest);
         }
@@ -231,6 +236,22 @@ pub fn relative(list_dir: &str, path: &str) -> String {
     let mut parts: Vec<&str> = vec![".."; dir.len() - common];
     parts.extend(&target[common..]);
     parts.join("/")
+}
+
+/// The library `path` as an entry of a list in `list_dir`: relative to it ([`relative`]); on the desktop (`roots`
+/// holding `/`) only when the file shares at least its first two folders with the list (the same home), else the
+/// absolute path, which other players read as well.
+pub fn entry_path(list_dir: &str, path: &str, roots: &[&str]) -> String {
+    if roots.contains(&"/") {
+        let dir = list_dir.split('/').filter(|s| !s.is_empty());
+        let target: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let folders = &target[..target.len().saturating_sub(1)];
+        let common = dir.zip(folders).take_while(|(a, b)| a == *b).count();
+        if common < 2 {
+            return format!("/{}", target.join("/"));
+        }
+    }
+    relative(list_dir, path)
 }
 
 /// `(seconds rounded down, "artist - title" or "title")` for an `#EXTINF` line.
@@ -273,6 +294,35 @@ pub fn list_name(file: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Android's storage roots.
+    const A: &[&str] = &ANDROID_ROOTS;
+    /// The desktop's: the library paths are absolute ones.
+    const D: &[&str] = &["/"];
+    const HOME_LISTS: &str = "home/k/Music/Playlists";
+
+    #[test]
+    fn absolute_entry_round_trips() {
+        let written = entry_path(HOME_LISTS, "mnt/disk/a.flac", D);
+        assert_eq!(written, "/mnt/disk/a.flac");
+        assert_eq!(resolve(HOME_LISTS, &written, D).as_deref(), Some("mnt/disk/a.flac"));
+        // (another user's home shares one folder only: absolute too)
+        assert_eq!(entry_path(HOME_LISTS, "home/o/x.mp3", D), "/home/o/x.mp3");
+        assert_eq!(resolve(HOME_LISTS, "file:///mnt/disk/M%C3%BCzik.mp3", D).as_deref(), Some("mnt/disk/Müzik.mp3"));
+        // (Android's roots aren't the desktop's: an absolute entry there is outside the phone's storage)
+        assert_eq!(resolve(PLAYLIST_DIR, "/mnt/disk/a.flac", A), None);
+    }
+
+    #[test]
+    fn relative_entry_for_home_tracks() {
+        let written = entry_path(HOME_LISTS, "home/k/Music/A/1.flac", D);
+        assert_eq!(written, "../A/1.flac");
+        assert_eq!(resolve(HOME_LISTS, &written, D).as_deref(), Some("home/k/Music/A/1.flac"));
+        assert_eq!(entry_path(HOME_LISTS, "home/k/Pictures/Tını/Listeler/Yol.jpg", D), "../../Pictures/Tını/Listeler/Yol.jpg");
+        // (Android's lists always write relative paths)
+        assert_eq!(entry_path(PLAYLIST_DIR, "Download/x.mp3", A), "../../Download/x.mp3");
+        assert_eq!(entry_path(PLAYLIST_DIR, "Music/A/1.flac", A), "../A/1.flac");
+    }
 
     #[test]
     fn parse_and_write_back_keep_unknown_lines() {
@@ -345,38 +395,39 @@ mod tests {
     #[test]
     fn resolve_relative_and_dot_dot() {
         assert_eq!(
-            resolve(PLAYLIST_DIR, "../Album/01.flac").as_deref(),
+            resolve(PLAYLIST_DIR, "../Album/01.flac", A).as_deref(),
             Some("Music/Album/01.flac")
         );
         assert_eq!(
-            resolve(PLAYLIST_DIR, "./x.mp3").as_deref(),
+            resolve(PLAYLIST_DIR, "./x.mp3", A).as_deref(),
             Some("Music/Playlists/x.mp3")
         );
-        assert_eq!(resolve(PLAYLIST_DIR, "../../../x.mp3"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "../../../x.mp3", A), None);
     }
     #[test]
     fn resolve_windows_absolute_and_file_urls() {
         assert_eq!(
-            resolve(PLAYLIST_DIR, "..\\Album\\01.flac").as_deref(),
+            resolve(PLAYLIST_DIR, "..\\Album\\01.flac", A).as_deref(),
             Some("Music/Album/01.flac")
         );
         assert_eq!(
-            resolve(PLAYLIST_DIR, "/storage/emulated/0/Music/A/1.mp3").as_deref(),
+            resolve(PLAYLIST_DIR, "/storage/emulated/0/Music/A/1.mp3", A).as_deref(),
             Some("Music/A/1.mp3")
         );
         assert_eq!(
-            resolve(PLAYLIST_DIR, "/sdcard/Download/1.mp3").as_deref(),
+            resolve(PLAYLIST_DIR, "/sdcard/Download/1.mp3", A).as_deref(),
             Some("Download/1.mp3")
         );
         assert_eq!(
             resolve(
                 PLAYLIST_DIR,
-                "file:///storage/emulated/0/Music/My%20Song.mp3"
+                "file:///storage/emulated/0/Music/My%20Song.mp3",
+                A
             )
             .as_deref(),
             Some("Music/My Song.mp3")
         );
-        assert_eq!(resolve(PLAYLIST_DIR, "/home/k/Music/1.mp3"), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "/home/k/Music/1.mp3", A), None);
     }
     #[test]
     fn relative_paths_from_the_list_folder() {
@@ -404,15 +455,15 @@ mod tests {
 
     #[test]
     fn strict_percent_and_empty_entries() {
-        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/Music/M%C3%BCzik.mp3").as_deref(), Some("Music/Müzik.mp3"));
-        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%zz.mp3"), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%2.mp3"), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%+1.mp3"), None);
-        assert_eq!(resolve(PLAYLIST_DIR, ""), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "   "), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "."), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "./"), None);
-        assert_eq!(resolve(PLAYLIST_DIR, "../A/../B/x.mp3").as_deref(), Some("Music/B/x.mp3"));
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/Music/M%C3%BCzik.mp3", A).as_deref(), Some("Music/Müzik.mp3"));
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%zz.mp3", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%2.mp3", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "file:///sdcard/a%+1.mp3", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "   ", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, ".", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "./", A), None);
+        assert_eq!(resolve(PLAYLIST_DIR, "../A/../B/x.mp3", A).as_deref(), Some("Music/B/x.mp3"));
     }
 
     #[test]

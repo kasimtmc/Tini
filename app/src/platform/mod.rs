@@ -95,7 +95,22 @@ pub trait Bridge: Send + Sync {
     fn send_to_device(&self, _uris: &[String], _device: Option<&str>) {}
     /// What Konrul's fling gets of this phone now (`None`: nothing to send).
     fn set_shown(&self, _shown: Option<Shown>) {}
-    /// The playlist files (`.m3u`, `.m3u8`) in `Music/Playlists`.
+    /// The folder of the playlist files, as a library path (Android's `Music/Playlists`; the desktop's
+    /// `<XDG Music>/Playlists`, its absolute path without the leading `/`).
+    fn playlist_dir(&self) -> String {
+        tini_library::PLAYLIST_DIR.to_string()
+    }
+    /// The folder of Tını's own list pictures, as a library path (Android's `Pictures/Tını/Listeler`; the desktop's
+    /// `<XDG Pictures>/Tını/Listeler`, likewise).
+    fn cover_dir(&self) -> String {
+        tini_library::COVER_DIR.to_string()
+    }
+    /// The storage's roots: an absolute playlist entry under one of them maps to a library path (Android's two; the
+    /// desktop's `/`).
+    fn storage_roots(&self) -> Vec<String> {
+        tini_library::ANDROID_ROOTS.iter().map(|r| r.to_string()).collect()
+    }
+    /// The playlist files (`.m3u`, `.m3u8`) in [`playlist_dir`](Self::playlist_dir).
     fn playlists(&self) -> Vec<PlaylistFile> {
         Vec::new()
     }
