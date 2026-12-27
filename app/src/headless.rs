@@ -4,8 +4,9 @@
 //! another device. The screen beats each second while its coroutines run ([`UiBeat`], in the root); while it beats,
 //! this does nothing ([`step`]).
 //!
-//! On Android a thread wakes the main thread four times a second ([`ensure_running`]: once Konrul's broadcast came or
-//! a controller attached); the work runs there, under a KompozR dispatcher of its own (KompozR's player and its states
+//! On Android a thread wakes the main thread four times a second while there is work ([`pump_wanted`]: a controller
+//! attached, a `play` waiting for the library, commands not applied yet, the library being read), and 5 s more; then it
+//! sleeps until [`ensure_running`] wakes it (Konrul's message, a controller attaching, a held `play`). The work runs there, under a KompozR dispatcher of its own (KompozR's player and its states
 //! want one on the main thread, and a process with no activity has none). The process hook registers the foreground
 //! service's Rust side ([`process_start`]). The desktop's window always composes: there this is never started.
 
@@ -77,6 +78,15 @@ pub fn step(p: &Player, now: Instant) -> Vec<(String, Message)> {
     out
 }
 
+/// The library being read for the work with no screen (Android's).
+static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the work with no screen has anything to do now or soon: the receiver busy ([`receiver::busy`]) or the
+/// library being read for it.
+pub fn pump_wanted() -> bool {
+    receiver::busy() || READING.load(Ordering::Relaxed)
+}
+
 #[cfg(target_os = "android")]
 pub use android::{ensure_running, process_start};
 
@@ -91,12 +101,17 @@ mod android {
     use kompoz::coroutines::Dispatcher;
     use kompoz::platform::android::runtime::{self, BackgroundService, ServiceCommand, ServiceHandle, StartMode};
     use std::cell::RefCell;
-    use std::sync::Once;
+    use std::sync::{Condvar, Mutex, Once};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     /// How often the main thread is woken for the work.
     const PUMP: Duration = Duration::from_millis(250);
+    /// Rounds with nothing wanted before the thread sleeps (5 s: the last state's send, a stop's last round).
+    const IDLE_ROUNDS: u32 = 20;
+
+    /// Set to wake the sleeping thread.
+    static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
     /// The app's process starting (KompozR's runtime, on the main thread; with an activity or without): the
     /// foreground service's Rust side registered.
@@ -114,20 +129,35 @@ mod android {
         }
     }
 
-    /// The screen's work done on the main thread whenever the screen isn't there, from now on (once a process).
+    /// The screen's work done on the main thread whenever the screen isn't there, while there is work: the thread
+    /// started (once a process), and woken if it sleeps.
     pub fn ensure_running() {
         static STARTED: Once = Once::new();
         STARTED.call_once(|| {
             let spawned = std::thread::Builder::new().name("tini-headless".into()).spawn(|| {
                 loop {
-                    std::thread::sleep(PUMP);
-                    runtime::run_on_main_thread(pump);
+                    let mut idle = 0;
+                    while idle < IDLE_ROUNDS {
+                        std::thread::sleep(PUMP);
+                        runtime::run_on_main_thread(pump);
+                        idle = if super::pump_wanted() { 0 } else { idle + 1 };
+                    }
+                    // (nothing to do: asleep until woken)
+                    let (lock, woken) = &WAKE;
+                    let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*flag {
+                        flag = woken.wait(flag).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *flag = false;
                 }
             });
             if spawned.is_err() {
                 bridge().log("headless: no thread");
             }
         });
+        let (lock, woken) = &WAKE;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        woken.notify_one();
     }
 
     thread_local! {
@@ -182,11 +212,16 @@ mod android {
             return;
         }
         crate::settings::bridge_ready();
+        super::READING.store(true, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("tini-read".into()).spawn(|| {
             let result = crate::library::read_platform();
-            runtime::run_on_main_thread(move || crate::library::take(result));
+            runtime::run_on_main_thread(move || {
+                crate::library::take(result);
+                super::READING.store(false, Ordering::Relaxed);
+            });
         });
         if spawned.is_err() {
+            super::READING.store(false, Ordering::Relaxed);
             bridge().log("headless: no thread to read the library");
         }
     }

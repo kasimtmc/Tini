@@ -209,3 +209,60 @@ fn a_broadcast_of_another_app_or_body_is_dropped() {
     assert!(tini::headless::step(&p, Instant::now()).is_empty());
     assert!(backend.0.borrow().opens.is_empty());
 }
+
+fn refused(code: &str) -> Message {
+    Message::Ack(Ack { ok: false, pending: false, error: Some(code.into()) })
+}
+
+/// The play as the relay's thread hands it, read from Konrul `ago`.
+fn incoming_play(ago: Duration) -> relay::Incoming {
+    let Some(message) = decode(&serde_json::from_str(&play_body()).unwrap()) else { panic!("a play") };
+    relay::Incoming { device: "a".into(), message, received: Instant::now() - ago }
+}
+
+#[test]
+fn a_held_play_read_too_long_ago_is_refused_scanning() {
+    let _one = one();
+    let (fake, p, backend) = setup("held-too-long");
+    // (read from Konrul 9 s ago, handled now: its controller's 10 s are nearly gone)
+    receiver::receive(incoming_play(Duration::from_secs(9)));
+    assert!(sent(fake).is_empty());
+    tini::library::read_library(Library::new(tracks()));
+    until("refused", || sent(fake) == vec![("a".to_string(), refused("scanning"))]);
+    assert_eq!(receiver::controller(), None);
+    assert!(tini::headless::step(&p, Instant::now()).is_empty());
+    assert!(backend.0.borrow().opens.is_empty());
+}
+
+#[test]
+fn bye_drops_a_held_play() {
+    let _one = one();
+    let (fake, p, backend) = setup("held-bye");
+    receiver::receive(incoming_play(Duration::ZERO));
+    assert!(tini::headless::pump_wanted());
+    receiver::handle("a", Message::Bye(tini_konrul::Bye { from: Some(tini_konrul::Side::Controller) }));
+    assert!(!tini::headless::pump_wanted());
+    tini::library::read_library(Library::new(tracks()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(sent(fake).is_empty());
+    assert_eq!(receiver::controller(), None);
+    assert!(tini::headless::step(&p, Instant::now()).is_empty());
+    assert!(backend.0.borrow().opens.is_empty());
+}
+
+#[test]
+fn the_round_is_wanted_only_around_a_session() {
+    let _one = one();
+    let (fake, p, _) = setup("wanted");
+    tini::library::read_library(Library::new(tracks()));
+    assert!(!tini::headless::pump_wanted());
+    tini::remote::incoming_broadcast("a", "tini", &play_body());
+    until("the play acked", || sent(fake) == vec![("a".to_string(), ok())]);
+    assert!(tini::headless::pump_wanted());
+    receiver::send_all(tini::headless::step(&p, Instant::now()));
+    receiver::handle("a", Message::TakeBack);
+    // (the session's end still to apply: wanted until it is)
+    assert!(tini::headless::pump_wanted());
+    receiver::send_all(tini::headless::step(&p, Instant::now()));
+    assert!(!tini::headless::pump_wanted());
+}

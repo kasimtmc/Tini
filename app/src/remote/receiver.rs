@@ -81,7 +81,8 @@ struct Receiver {
     absolute: HashMap<i64, String>,
     /// The last `play` of each device being asked about ([`trust`]): played if it is allowed in time.
     waiting: HashMap<String, Play>,
-    /// A `play` that came before the library was read (Tını just started by Konrul), from whom, and when: handled
+    /// A `play` that came before the library was read (Tını just started by Konrul), from whom, and when it was read
+    /// from Konrul: handled
     /// once the library is read ([`library_read`]).
     early: Option<(String, Play, Instant)>,
 }
@@ -145,12 +146,17 @@ pub fn receive(incoming: Incoming) {
         bridge().log("remote: a stale message dropped");
         return;
     }
-    handle(&incoming.device, incoming.message);
+    handle_read(&incoming.device, incoming.message, incoming.received);
 }
 
 /// What `device`'s Tını sent this one. Answers are sent from here (blocking); what the player has to do is queued
 /// for the UI thread ([`apply`]). `state` and `ack` are a controller's to read, not the receiver's.
 pub fn handle(device: &str, message: Message) {
+    handle_read(device, message, Instant::now());
+}
+
+/// [`handle`], the message read from Konrul at `received` (a `play` waiting for the library counts from then).
+fn handle_read(device: &str, message: Message, received: Instant) {
     {
         // (the controller speaks: it can be reached again, a state at once)
         let mut r = receiver();
@@ -160,7 +166,7 @@ pub fn handle(device: &str, message: Message) {
         }
     }
     match message {
-        Message::Play(p) => play(device, p),
+        Message::Play(p) => play(device, p, received),
         Message::Control(c) => {
             let mut r = receiver();
             if r.controller.as_deref() == Some(device) {
@@ -215,7 +221,7 @@ fn refused(code: &str) -> Ack {
 
 /// A `play` from `device`: its paths found here, the playable ones queued from the asked one (or the next one
 /// there, from its start), `device` the controller.
-fn play(device: &str, p: Play) {
+fn play(device: &str, p: Play, received: Instant) {
     match trust::decide(device) {
         Decision::Allowed => {}
         Decision::Refused => {
@@ -227,13 +233,19 @@ fn play(device: &str, p: Play) {
             return answer(device, Ack { ok: false, pending: true, error: None });
         }
     }
-    let lib = crate::library::library();
-    if lib.tracks.is_empty() && !crate::library::status().checked {
+    {
         // (Tını just started, by Konrul, maybe with no screen: its library isn't read yet; the play waits for it, the
-        // last one only)
-        receiver().early = Some((device.to_string(), p, Instant::now()));
-        return;
+        // last one only. Looked at and kept under the receiver's lock: a read sets the status before it takes a held
+        // play, so the play is either seen as read or found held)
+        let mut r = receiver();
+        if crate::library::library().tracks.is_empty() && !crate::library::status().checked {
+            r.early = Some((device.to_string(), p, received));
+            drop(r);
+            crate::headless::ensure_running();
+            return;
+        }
     }
+    let lib = crate::library::library();
     let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
     let found = resolve(&lib, &absolute, &p.paths);
     if found.iter().all(Option::is_none) {
@@ -273,7 +285,7 @@ fn play(device: &str, p: Play) {
 }
 
 /// The library was read (on the UI thread, or the one doing the screen's work): a `play` that came before it is handled
-/// again on the relay's thread while its controller still waits for the answer (8 s), else refused `scanning` (the
+/// again on the relay's thread while its controller still waits for the answer (8 s since it was read from Konrul), else refused `scanning` (the
 /// controller has given up: it never plays by surprise).
 pub(crate) fn library_read() {
     let held = receiver().early.take();
@@ -476,6 +488,13 @@ pub fn send_all(out: Vec<(String, Message)>) {
             }
         }
     }
+}
+
+/// Whether the receiver has work for the UI thread's side now or soon: a controller attached, a `play` waiting for the
+/// library, or commands not applied yet (the session's end among them).
+pub fn busy() -> bool {
+    let r = receiver();
+    r.controller.is_some() || r.early.is_some() || !r.commands.is_empty()
 }
 
 /// Gives the relay's messages to the receiver and the controller ([`super::dispatch`]), once.
