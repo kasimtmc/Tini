@@ -942,13 +942,18 @@ impl Player {
                     self.inner.borrow_mut().run.clear();
                 }
             }
-            BackendState::Failed(_) => {
+            BackendState::Failed(why) => {
                 if self.ask_again(None) {
                     return;
                 }
-                // (not the engine's message: it may name the address)
+                // (the engine's message with any address in it masked, and nothing else of the track)
                 let remote = self.current().is_some_and(|t| is_remote_uri(&t.uri));
-                bridge().log(&format!("player: a track failed to play (remote={remote})"));
+                let why: String = why
+                    .split_whitespace()
+                    .map(|w| if w.contains("://") || w.contains('/') { "<…>" } else { w })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                bridge().log(&format!("player: a track failed to play (remote={remote}): {why}"));
                 self.inner.borrow_mut().handled = true;
                 self.skip_failed();
             }
