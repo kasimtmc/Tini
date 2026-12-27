@@ -4,9 +4,15 @@
 //! Konrul (`support/fake_relay.rs`); this process is device `b`, the controller `a`. One test at a time: the receiver,
 //! the library and the relay's thread are the process's.
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
 #[path = "support/fake_relay.rs"]
 #[allow(dead_code)]
 mod fake_relay;
+
+use json::At;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -113,7 +119,7 @@ fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player, Fake) {
 fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
     fake.calls("apps.send")
         .iter()
-        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .map(|c| (c.at("params").at("device").str().unwrap().to_string(), decode(&c.at("params").at("body")).expect("a message")))
         .collect()
 }
 
@@ -217,7 +223,7 @@ fn refused(code: &str) -> Message {
 
 /// The play as the relay's thread hands it, read from Konrul `ago`.
 fn incoming_play(ago: Duration) -> relay::Incoming {
-    let Some(message) = decode(&serde_json::from_str(&play_body()).unwrap()) else { panic!("a play") };
+    let Some(message) = decode(&kompoz::prelude::Json.parse_to_json_element(&play_body())) else { panic!("a play") };
     relay::Incoming { device: "a".into(), message, received: Instant::now() - ago }
 }
 

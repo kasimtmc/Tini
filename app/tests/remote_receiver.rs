@@ -3,9 +3,15 @@
 //! thread would); what it does to the player is applied to a player of the test's own with a fake backend, and what it
 //! answers is read from the fake's `apps.send` calls. The tests share the process's receiver: one at a time.
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
 #[path = "support/fake_relay.rs"]
 #[allow(dead_code)]
 mod fake_relay;
+
+use json::At;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -128,7 +134,7 @@ fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player, Fake) {
 fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
     fake.calls("apps.send")
         .iter()
-        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .map(|c| (c.at("params").at("device").str().unwrap().to_string(), decode(&c.at("params").at("body")).expect("a message")))
         .collect()
 }
 
@@ -528,7 +534,7 @@ fn unpaired_controller_ends_the_session() {
 
 /// The states this device tried to send so far.
 fn state_sends(fake: &fake_relay::FakeRelay) -> usize {
-    fake.calls("apps.send").iter().filter(|c| c["params"]["body"]["type"] == "state").count()
+    fake.calls("apps.send").iter().filter(|c| c.at("params").at("body").at("type").str() == Some("state")).count()
 }
 
 #[test]
@@ -701,7 +707,7 @@ fn a_silent_controller_ends_the_session_once_the_music_stops() {
     run(&p, t0, 360, 360);
     assert_eq!(receiver::controller(), None);
     assert_eq!(fake.world().serving.last(), Some(&false), "the playing service stopped");
-    assert!(fake.calls("apps.send").last().is_some_and(|c| c["params"]["body"]["type"] == "bye"), "a bye tried");
+    assert!(fake.calls("apps.send").last().is_some_and(|c| c.at("params").at("body").at("type").str() == Some("bye")), "a bye tried");
     assert_eq!(p.queue_ids(), vec![2]);
     assert_eq!(p.volume(), 0.7);
     assert!(!p.is_lent());

@@ -8,7 +8,8 @@ use kompoz::resources::{
     get_string_in, run_blocking,
 };
 use kompoz::test::{KompozTestRule, on_the_ui_thread};
-use serde_json::{Value, json};
+use kompoz::prelude::{Json, JsonElement, build_json_object};
+use tini_konrul::json::{string, unsigned};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tini::Res;
@@ -61,17 +62,28 @@ impl Bridge for FakeBridge {
         self.dir.join("data")
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let v: Value = serde_json::from_str(line).ok()?;
-        let id = v["id"].as_u64()?;
-        let result = match v["method"].as_str()? {
-            "devices" => json!([{ "id": "p1", "name": "Kasım's PC", "platform": "linux", "online": true, "takes_fling": true }]),
-            "media.thumb" => json!({ "id": v["params"]["id"], "image": encode64(JPEG) }),
-            "media.list" if v["params"]["device"] == "p9" => json!({ "offset": 0, "total": 1, "items": [
+        let v = Json.try_parse_to_json_element(line).ok()?;
+        let id = unsigned(v.get("id"))?;
+        let param = |k: &str| v.get("params").and_then(|p| p.get(k)).cloned();
+        let result: JsonElement = match string(v.get("method"))? {
+            "devices" => Json.parse_to_json_element(r#"[{ "id": "p1", "name": "Kasım's PC", "platform": "linux", "online": true, "takes_fling": true }]"#),
+            "media.thumb" => build_json_object(|o| {
+                o.put("id", param("id"));
+                o.put("image", encode64(JPEG));
+            })
+            .into(),
+            "media.list" if param("device") == Some("p9".into()) => Json.parse_to_json_element(r#"{ "offset": 0, "total": 1, "items": [
                 { "id": 9, "name": "9.flac", "path": "/m/9.flac", "size": 1, "title": "Dokuz", "artist": "Cem", "album": "Ada", "track": 1, "duration": 1000 }
-            ]}),
+            ]}"#),
             _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
         };
-        Some(json!({ "id": id, "result": result }).to_string())
+        Some(
+            build_json_object(|o| {
+                o.put("id", id);
+                o.put("result", result);
+            })
+            .to_string(),
+        )
     }
 }
 
@@ -89,7 +101,7 @@ fn install() -> PathBuf {
 fn track(path: &str, title: &str, artist: &str, album: &str) -> RemoteTrack {
     RemoteTrack {
         device: "p1".into(),
-        item: json!(path),
+        item: path.into(),
         path: path.into(),
         name: format!("{title}.flac"),
         size: 1,
@@ -105,7 +117,7 @@ fn track(path: &str, title: &str, artist: &str, album: &str) -> RemoteTrack {
 /// Device `p1` known to the app with `tracks` loaded (and why the loading stopped), the shell on its page.
 fn setup(tracks: Vec<RemoteTrack>, error: Option<Reason>) {
     install();
-    let devices = tini_konrul::devices(&json!([{ "id": "p1", "name": "Kasım's PC", "platform": "linux", "online": true }]));
+    let devices = tini_konrul::devices(&Json.parse_to_json_element(r#"[{ "id": "p1", "name": "Kasım's PC", "platform": "linux", "online": true }]"#));
     set_konrul_state(KonrulState::Ready(devices));
     let total = tracks.len();
     set_device_music("p1", DeviceMusic::new("p1", tracks, total, true, error));
@@ -214,7 +226,7 @@ fn an_errored_device_is_read_again_when_its_page_opens() {
 fn remote_cover_from_media_thumb() {
     let dir = install();
     let album = remote_album_id("p1", "Ayla", "Deniz");
-    let uri = remote_uri("p1", &json!("/m/a.flac"));
+    let uri = remote_uri("p1", &"/m/a.flac".into());
     assert_eq!(tini::library::cover_path(album, &uri, 192), None);
     let file = dir.join("cache").join("covers").join(format!("{album}-192.jpg"));
     let start = std::time::Instant::now();

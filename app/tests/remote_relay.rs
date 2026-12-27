@@ -4,10 +4,15 @@
 //! transfer (messages are handled on the relay's own thread, in order). The tests share the process's relay and fake:
 //! they run one at a time.
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
 #[path = "support/fake_relay.rs"]
 mod fake_relay;
 
-use serde_json::{Value, json};
+use json::At;
+use kompoz::prelude::JsonElement;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tini::remote::relay::{self, Incoming, RelayError};
@@ -63,7 +68,7 @@ fn send_reaches_the_other_device() {
     assert_eq!(relay::send("b", &pause(), true), Ok(()));
     let sent = fake.calls("apps.send");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["params"], json!({ "device": "b", "app": "tini", "body": encode(&pause()), "open": true }));
+    assert_eq!(sent[0].at("params"), json!({ "device": "b", "app": "tini", "body": encode(&pause()), "open": true }));
     // (a's own events: nothing for a)
     let before = Instant::now();
     assert!(relay::listen_once());
@@ -213,7 +218,7 @@ fn a_transfers_ask_keeps_the_other_transfers_events() {
 fn bad_messages_are_dropped() {
     let _one = one();
     let (fake, got) = setup();
-    let bodies: [Value; 4] = [
+    let bodies: [JsonElement; 4] = [
         json!({ "tini": 2, "type": "bye" }),
         json!("not json"),
         json!(r#"{"tini":1,"type":"bye"}"#),

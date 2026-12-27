@@ -1,6 +1,7 @@
 //! The paired devices (`devices`).
 
-use serde_json::Value;
+use crate::json::{flag, string};
+use kompoz_json::JsonElement;
 
 /// A paired device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,9 +14,9 @@ pub struct Device {
 }
 
 /// The devices of a `devices` result; rows without an id are skipped.
-pub fn devices(v: &Value) -> Vec<Device> {
-    let text = |d: &Value, k: &str| d.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let flag = |d: &Value, k: &str| d.get(k).and_then(Value::as_bool).unwrap_or(false);
+pub fn devices(v: &JsonElement) -> Vec<Device> {
+    let text = |d: &JsonElement, k: &str| string(d.get(k)).unwrap_or_default().to_string();
+    let flag = |d: &JsonElement, k: &str| flag(d.get(k)).unwrap_or(false);
     v.as_array()
         .map(|a| {
             a.iter()
@@ -55,7 +56,7 @@ pub fn send_target(devices: &[Device]) -> SendTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use kompoz_json::Json;
 
     fn d(id: &str, online: bool) -> Device {
         Device { id: id.into(), name: id.into(), platform: "linux".into(), online, takes_fling: false }
@@ -63,16 +64,18 @@ mod tests {
 
     #[test]
     fn devices_skip_empty_ids() {
-        let v = json!([
+        let v = Json.parse_to_json_element(
+            r#"[
             { "id": "p1", "name": "Phone", "platform": "android", "online": true, "takes_fling": true },
             { "id": "", "name": "Ghost" },
             { "id": "c1" }
-        ]);
+        ]"#,
+        );
         let ds = devices(&v);
         assert_eq!(ds.len(), 2);
         assert_eq!(ds[0], Device { id: "p1".into(), name: "Phone".into(), platform: "android".into(), online: true, takes_fling: true });
         assert!(!ds[1].online);
-        assert!(devices(&json!({})).is_empty());
+        assert!(devices(&Json.parse_to_json_element("{}")).is_empty());
     }
 
     #[test]

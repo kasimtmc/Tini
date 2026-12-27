@@ -7,7 +7,7 @@ use kompoz::resources::{
     DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
     get_string_in, run_blocking,
 };
-use kompoz::prelude::Offset;
+use kompoz::prelude::{Json, JsonElement, Offset, build_json_object};
 use kompoz::test::{InjectionScope, KompozTestRule, on_the_ui_thread};
 use kompoz::ui::input::PointerType;
 use std::cell::RefCell;
@@ -54,21 +54,36 @@ impl Bridge for FakeBridge {
     /// on (Tını installed on d1, every send delivered; its events not asked of it: a long-poll always pending would
     /// keep the UI from ever being idle, and the tests hand the devices' answers to the controller themselves).
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let v: serde_json::Value = serde_json::from_str(line).ok()?;
-        let id = v["id"].as_u64()?;
+        use tini_konrul::json::{string, unsigned};
+        let v = Json.try_parse_to_json_element(line).ok()?;
+        let id = unsigned(v.get("id"))?;
         let relay = RELAY.load(Ordering::SeqCst);
-        let result = match v["method"].as_str()? {
-            "devices" => serde_json::json!([{ "id": "d1", "name": "Laptop", "platform": "linux", "online": true, "takes_fling": true }]),
-            "files.stream" => serde_json::json!({ "url": STREAM_URL, "size": 1 }),
-            "status" if relay => serde_json::json!({ "api_version": 6, "ready": true, "device_id": "me", "features": ["files.stream", "apps.relay"] }),
-            "apps.has" if relay => serde_json::json!({ "installed": v["params"]["device"] == "d1", "running": true }),
+        let result: JsonElement = match string(v.get("method"))? {
+            "devices" => Json.parse_to_json_element(r#"[{ "id": "d1", "name": "Laptop", "platform": "linux", "online": true, "takes_fling": true }]"#),
+            "files.stream" => build_json_object(|o| {
+                o.put("size", 1);
+                o.put("url", STREAM_URL);
+            })
+            .into(),
+            "status" if relay => Json.parse_to_json_element(r#"{ "api_version": 6, "ready": true, "device_id": "me", "features": ["files.stream", "apps.relay"] }"#),
+            "apps.has" if relay => build_json_object(|o| {
+                o.put("installed", string(v.get("params").and_then(|p| p.get("device"))) == Some("d1"));
+                o.put("running", true);
+            })
+            .into(),
             "apps.send" if relay => {
                 SENDS.fetch_add(1, Ordering::SeqCst);
-                serde_json::json!({})
+                Json.parse_to_json_element("{}")
             }
             _ => return Some(format!(r#"{{"id":{id},"error":{{"code":"not_shared"}}}}"#)),
         };
-        Some(serde_json::json!({ "id": id, "result": result }).to_string())
+        Some(
+            build_json_object(|o| {
+                o.put("id", id);
+                o.put("result", result);
+            })
+            .to_string(),
+        )
     }
 }
 
@@ -486,7 +501,7 @@ fn queue_shows_a_remote_track() {
         setup(true);
         let r = tini_konrul::RemoteTrack {
             device: "d1".into(),
-            item: serde_json::json!(8),
+            item: 8.into(),
             path: "/home/k/Music/q.flac".into(),
             name: "q.flac".into(),
             size: 1,
@@ -616,7 +631,7 @@ fn now_playing_says_where_from() {
         }]));
         let r = tini_konrul::RemoteTrack {
             device: "d1".into(),
-            item: serde_json::json!(7),
+            item: 7.into(),
             path: "/home/k/Music/r.flac".into(),
             name: "r.flac".into(),
             size: 1,
@@ -832,7 +847,7 @@ fn relay(on: bool) {
 fn far(n: u32) -> tini_konrul::RemoteTrack {
     tini_konrul::RemoteTrack {
         device: "d1".into(),
-        item: serde_json::json!(n),
+        item: n.into(),
         path: format!("/home/k/Music/far{n}.flac"),
         name: format!("far{n}.flac"),
         size: 1,

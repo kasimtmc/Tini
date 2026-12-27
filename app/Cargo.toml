@@ -8,10 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-kompoz = { workspace = true, features = ["material3", "resources", "coil", "media", "media-codecs", "reorderable", "audio-tags", "audio-spectrum"] }
+kompoz = { workspace = true, features = ["material3", "resources", "coil", "media", "media-codecs", "reorderable", "audio-tags", "audio-spectrum", "json"] }
 tini-library = { path = "../crates/tini-library" }
 tini-konrul = { path = "../crates/tini-konrul" }
-serde_json = "1"
 
 # The desktop's: one running Tını (a second launch goes to it); the system's folder picker (the user's folders); the
 # media keys and the system's player panel (MPRIS); the notifications that ask whether another device may control it.

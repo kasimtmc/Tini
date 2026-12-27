@@ -42,7 +42,7 @@ impl Bridge for FakeBridge {
         self.dir.join("data")
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let id = serde_json::from_str::<serde_json::Value>(line).ok()?["id"].as_u64()?;
+        let id = tini_konrul::json::unsigned(kompoz::prelude::Json.try_parse_to_json_element(line).ok()?.get("id"))?;
         let result = DEVICES.lock().unwrap().clone()?;
         Some(format!(r#"{{"id":{id},"result":{result}}}"#))
     }
@@ -71,7 +71,7 @@ const TWO: &str = r#"[{"id":"p1","name":"Kasım's PC","platform":"linux","online
                       {"id":"p2","name":"Old Tablet","platform":"android","online":false,"takes_fling":false}]"#;
 
 fn two() -> KonrulState {
-    KonrulState::Ready(tini_konrul::devices(&serde_json::from_str(TWO).unwrap()))
+    KonrulState::Ready(tini_konrul::devices(&kompoz::prelude::Json.parse_to_json_element(TWO)))
 }
 
 fn text(r: StringResource) -> String {

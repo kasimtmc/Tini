@@ -1,6 +1,7 @@
 //! Another device's audio (`media.list`) as remote tracks.
 
-use serde_json::Value;
+use crate::json::{array, string, unsigned};
+use kompoz_json::{Json, JsonElement};
 use tini_library::Track;
 
 /// An audio file on another device.
@@ -8,7 +9,7 @@ use tini_library::Track;
 pub struct RemoteTrack {
     pub device: String,
     /// The item's `id` as `media.list` gave it, given back to Konrul.
-    pub item: Value,
+    pub item: JsonElement,
     /// The device's own path, for `files.stream` and `files.get`.
     pub path: String,
     pub name: String,
@@ -32,19 +33,17 @@ pub struct Page {
     pub items: Vec<RemoteTrack>,
 }
 
-fn text(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+fn text(v: &JsonElement, key: &str) -> String {
+    string(v.get(key)).unwrap_or_default().to_string()
 }
 
-fn number(v: &Value, key: &str) -> u64 {
-    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+fn number(v: &JsonElement, key: &str) -> u64 {
+    unsigned(v.get(key)).unwrap_or(0)
 }
 
 /// A page of `device`'s audio; `None` when `v` has no `items` list. Items without an id are skipped.
-pub fn page(device: &str, v: &Value) -> Option<Page> {
-    let items = v
-        .get("items")?
-        .as_array()?
+pub fn page(device: &str, v: &JsonElement) -> Option<Page> {
+    let items = array(v.get("items"))?
         .iter()
         .filter_map(|i| {
             Some(RemoteTrack {
@@ -104,14 +103,14 @@ const URI_PREFIX: &str = "konrul:";
 const SEP: char = '\u{1f}';
 
 /// The uri a remote track plays from: `konrul:` + device + U+001F + the item id's JSON.
-pub fn remote_uri(device: &str, item: &Value) -> String {
+pub fn remote_uri(device: &str, item: &JsonElement) -> String {
     format!("{URI_PREFIX}{device}{SEP}{item}")
 }
 
 /// The device and item id of a remote uri.
-pub fn parse_remote_uri(uri: &str) -> Option<(String, Value)> {
+pub fn parse_remote_uri(uri: &str) -> Option<(String, JsonElement)> {
     let (device, item) = uri.strip_prefix(URI_PREFIX)?.split_once(SEP)?;
-    Some((device.to_string(), serde_json::from_str(item).ok()?))
+    Some((device.to_string(), Json.try_parse_to_json_element(item).ok()?))
 }
 
 pub fn is_remote_uri(uri: &str) -> bool {
@@ -182,7 +181,7 @@ impl RemoteTrack {
         let sound = |i: usize| f.get(i).map_or(Some(0), |v| v.parse().ok());
         Some(RemoteTrack {
             device: f[0].to_string(),
-            item: serde_json::from_str(f[1]).ok()?,
+            item: Json.try_parse_to_json_element(f[1]).ok()?,
             path: f[2].to_string(),
             name: f[3].to_string(),
             size: f[4].parse().ok()?,
@@ -201,17 +200,20 @@ impl RemoteTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
-    fn sample() -> Value {
-        json!({ "offset": 0, "total": 2, "items": [
+    fn json(text: &str) -> JsonElement {
+        Json.parse_to_json_element(text)
+    }
+
+    fn sample() -> JsonElement {
+        json(r#"{ "offset": 0, "total": 2, "items": [
             { "id": 42, "name": "01 Su.flac", "path": "/home/k/Music/A/01 Su.flac", "size": 10, "title": "", "artist": "", "album": "", "track": 0, "duration": 1000 },
             { "id": "a:b/c", "name": "x.mp3", "path": "/m/x.mp3", "size": 5, "title": "X", "artist": "Y", "album": "Z", "track": 3, "duration": 2000 }
-        ]})
+        ]}"#)
     }
 
     fn rt(device: &str, path: &str, artist: &str, album: &str) -> RemoteTrack {
-        RemoteTrack { device: device.into(), item: json!(1), path: path.into(), name: "a.flac".into(), size: 1, title: "t".into(), artist: artist.into(), album: album.into(), track: 1, duration_ms: 1, ..Default::default() }
+        RemoteTrack { device: device.into(), item: JsonElement::from(1), path: path.into(), name: "a.flac".into(), size: 1, title: "t".into(), artist: artist.into(), album: album.into(), track: 1, duration_ms: 1, ..Default::default() }
     }
 
     #[test]
@@ -232,7 +234,7 @@ mod tests {
         let t2 = p.items[1].to_track();
         assert_eq!((t2.title.as_str(), t2.artist.as_deref(), t2.album.as_deref(), t2.track), ("X", Some("Y"), Some("Z"), 3));
         assert_eq!(t2.album_artist.as_deref(), Some("Y"));
-        assert_eq!(p.items[1].item, json!("a:b/c"));
+        assert_eq!(p.items[1].item, JsonElement::from("a:b/c"));
     }
 
     #[test]
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn remote_uri_round_trips() {
-        for item in [json!(42), json!("a:b/c")] {
+        for item in [JsonElement::from(42), JsonElement::from("a:b/c")] {
             let u = remote_uri("dev:1", &item);
             assert!(u.starts_with("konrul:"));
             assert!(is_remote_uri(&u));
@@ -278,10 +280,10 @@ mod tests {
 
     #[test]
     fn the_sound_konrul_tells_shows_as_the_local_files_does() {
-        let v = json!({ "offset": 0, "total": 2, "items": [
-            { "id": 1, "name": "a.flac", "path": "/m/a.flac", "size": 1, "duration": 1, "sample_rate": 44100, "bits_per_sample": 16, "bitrate": 842_000 },
+        let v = json(r#"{ "offset": 0, "total": 2, "items": [
+            { "id": 1, "name": "a.flac", "path": "/m/a.flac", "size": 1, "duration": 1, "sample_rate": 44100, "bits_per_sample": 16, "bitrate": 842000 },
             { "id": 2, "name": "b.mp3", "path": "/m/b.mp3", "size": 1, "duration": 1 }
-        ]});
+        ]}"#);
         let p = page("d", &v).unwrap();
         assert_eq!(p.items[0].to_track().format_line(), "FLAC · 44.1 kHz · 16-bit · 842 kbps");
         // (a Konrul that doesn't tell it: the type alone, as before)
@@ -296,7 +298,7 @@ mod tests {
     #[test]
     fn remote_row_round_trips() {
         let mut r = rt("d1", "/a/b.flac", "Ar", "Al");
-        r.item = json!("i:7");
+        r.item = JsonElement::from("i:7");
         r.title = "Two\tparts\nhere".into();
         let row = r.to_row();
         assert!(!row.contains('\n'));

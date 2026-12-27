@@ -1,9 +1,10 @@
 //! A fake Konrul with the app-message relay (`features` holding "apps.relay"): a bridge whose `konrul_call` answers
 //! `status`, `apps.send`, `apps.has` and `events` for in-process "devices", as Konrul's contract says. The process is one Tını at a time: `as_device` says which
 //! device it is now; what one device sends is queued as an `apps.message` event for the other, given by `events`
-//! when the fake is that device. Every request is recorded.
+//! when the fake is that device. Every request is recorded. Its including test declares `support/json.rs` first.
 
-use serde_json::{Value, json};
+use crate::json::At;
+use kompoz::prelude::{Json, JsonArray, JsonElement};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -20,7 +21,7 @@ pub struct Device {
     /// Tını runs there (else a send without `open` is refused `not_running`).
     pub running: bool,
     /// Its events not asked for yet.
-    pub queue: VecDeque<Value>,
+    pub queue: VecDeque<JsonElement>,
 }
 
 /// What the fake is now.
@@ -34,7 +35,7 @@ pub struct World {
     /// An error code every `apps.send` answers (Konrul's own refusals).
     pub send_error: Option<String>,
     /// Every request line, as sent.
-    pub calls: Vec<Value>,
+    pub calls: Vec<JsonElement>,
     /// How long `events` takes to answer (its queue read at the end).
     pub events_delay: Option<std::time::Duration>,
     /// The bridge's absolute paths of its audio, by id (Android's MediaStore DATA).
@@ -77,37 +78,37 @@ impl FakeRelay {
     }
 
     /// Queues `event` for device `id`.
-    pub fn queue(&self, id: &str, event: Value) {
+    pub fn queue(&self, id: &str, event: JsonElement) {
         self.world().devices.entry(id.to_string()).or_default().queue.push_back(event);
     }
 
     /// The requests of `method` so far.
-    pub fn calls(&self, method: &str) -> Vec<Value> {
-        self.world().calls.iter().filter(|c| c["method"] == method).cloned().collect()
+    pub fn calls(&self, method: &str) -> Vec<JsonElement> {
+        self.world().calls.iter().filter(|c| c.at("method").str() == Some(method)).cloned().collect()
     }
 
-    fn answer(&self, request: &Value) -> Result<Value, String> {
+    fn answer(&self, request: &JsonElement) -> Result<JsonElement, String> {
         let mut w = self.world();
         w.calls.push(request.clone());
-        if let Some(delay) = w.events_delay.filter(|_| request["method"] == "events") {
+        if let Some(delay) = w.events_delay.filter(|_| request.at("method").str() == Some("events")) {
             // (the world free meanwhile)
             drop(w);
             std::thread::sleep(delay);
             w = self.world();
         }
-        let p = &request["params"];
-        match request["method"].as_str().unwrap_or_default() {
+        let p = &request.at("params");
+        match request.at("method").str().unwrap_or_default() {
             "status" => {
                 let features: Vec<&str> = if w.relay { vec!["files.stream", "apps.relay"] } else { vec!["files.stream"] };
-                Ok(json!({ "api_version": 6, "ready": true, "device_id": w.me, "features": features }))
+                Ok(json!({ "api_version": 6, "ready": true, "device_id": w.me.as_str(), "features": features.into_iter().collect::<JsonArray>() }))
             }
             "apps.send" | "apps.has" if !w.relay => Err("unknown_method".into()),
             "apps.send" => {
                 if let Some(code) = w.send_error.clone() {
                     return Err(code);
                 }
-                let to = p["device"].as_str().unwrap_or_default().to_string();
-                let body = p["body"].clone();
+                let to = p.at("device").str().unwrap_or_default().to_string();
+                let body = p.at("body");
                 if body.to_string().len() > MAX_BODY {
                     return Err("too_big".into());
                 }
@@ -116,28 +117,28 @@ impl FakeRelay {
                 if !d.online {
                     return Err("device_offline".into());
                 }
-                if !d.tini || p["app"] != "tini" {
+                if !d.tini || p.at("app").str() != Some("tini") {
                     return Err("app_missing".into());
                 }
-                if !d.running && p["open"] != true {
+                if !d.running && tini_konrul::json::flag(p.get("open")) != Some(true) {
                     return Err("not_running".into());
                 }
                 d.queue.push_back(json!({ "event": "apps.message", "device": me, "app": "tini", "body": body }));
                 Ok(json!({}))
             }
             "apps.has" => {
-                let to = p["device"].as_str().unwrap_or_default();
-                let d = w.devices.get(to).filter(|d| d.paired).ok_or("not_paired")?;
+                let to = p.at("device").str().unwrap_or_default().to_string();
+                let d = w.devices.get(&to).filter(|d| d.paired).ok_or("not_paired")?;
                 if !d.online {
                     return Err("device_offline".into());
                 }
-                let installed = d.tini && p["app"] == "tini";
+                let installed = d.tini && p.at("app").str() == Some("tini");
                 Ok(json!({ "installed": installed, "running": installed && d.running }))
             }
             "events" => {
                 let me = w.me.clone();
                 let q = &mut w.devices.entry(me).or_default().queue;
-                Ok(Value::Array(q.drain(..).collect()))
+                Ok(q.drain(..).collect::<JsonArray>().into())
             }
             _ => Err("unknown_method".into()),
         }
@@ -177,12 +178,12 @@ impl Bridge for FakeBridge {
         self.0.world().serving.push(on);
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let request: Value = serde_json::from_str(line).ok()?;
+        let request = Json.try_parse_to_json_element(line).ok()?;
         if self.0.world().down {
             self.0.world().calls.push(request);
             return None;
         }
-        let id = request["id"].clone();
+        let id = request.at("id");
         Some(match self.0.answer(&request) {
             Ok(result) => json!({ "id": id, "result": result }),
             Err(code) => json!({ "id": id, "error": { "code": code } }),

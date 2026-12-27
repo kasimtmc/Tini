@@ -2,13 +2,18 @@
 //! at the end. A fake bridge answers Konrul from a script the test sets and records what it was asked. Its own
 //! process: the tests run one after the other on one UI thread (KompozR's).
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
+use json::At;
 use kompoz::named_args;
+use kompoz::prelude::{Json, JsonElement as Value, JsonObject};
 use kompoz::resources::{
     DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
     get_string_in, run_blocking,
 };
 use kompoz::test::{KompozTestRule, on_the_ui_thread};
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tini::Res;
@@ -77,12 +82,12 @@ impl Bridge for FakeBridge {
         script().lock().unwrap_or_else(|e| e.into_inner()).scanned.extend(paths.iter().cloned());
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let v: Value = serde_json::from_str(line).ok()?;
-        let id = v["id"].as_u64()?;
+        let v = Json.try_parse_to_json_element(line).ok()?;
+        let id = v.at("id").u64()?;
         called_here();
         let mut s = script().lock().unwrap_or_else(|e| e.into_inner());
         s.calls.push(v.clone());
-        let result = match v["method"].as_str()? {
+        let result = match v.at("method").str()? {
             "files.get" => json!({ "transfer_id": "t1" }),
             "transfers" => {
                 let row = if s.rows.len() > 1 { s.rows.remove(0) } else { s.rows[0].clone() };
@@ -165,7 +170,7 @@ fn on_device_page() {
 }
 
 fn calls(method: &str) -> Vec<Value> {
-    script().lock().unwrap_or_else(|e| e.into_inner()).calls.iter().filter(|c| c["method"] == method).cloned().collect()
+    script().lock().unwrap_or_else(|e| e.into_inner()).calls.iter().filter(|c| c.at("method").str() == Some(method)).cloned().collect()
 }
 
 fn wait_idle(rule: &KompozTestRule) {
@@ -185,7 +190,7 @@ fn download_asks_files_get_into_music_dir() {
         wait_for_text(&rule, &text(Res::string::downloaded()));
         let get = calls("files.get");
         assert_eq!(get.len(), 1);
-        assert_eq!(get[0]["params"], json!({ "device": "p1", "paths": ["/m/a.flac"], "dest": MUSIC }));
+        assert_eq!(get[0].at("params"), json!({ "device": "p1", "paths": ["/m/a.flac"], "dest": MUSIC }));
     });
 }
 
@@ -196,7 +201,7 @@ fn finished_download_scans_and_says_where() {
         let got = format!("{MUSIC}/a.flac");
         set_script(
             vec![row("running", ""), row("done", "")],
-            json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [got] }]),
+            json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [&got] }]),
         );
         while pop() {}
         let rule = KompozTestRule::new(tini::App);
@@ -216,7 +221,7 @@ fn a_late_files_got_is_waited_for() {
     on_the_ui_thread(|| {
         install();
         let got = format!("{MUSIC}/a.flac");
-        set_script(vec![row("done", "")], json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [got] }]));
+        set_script(vec![row("done", "")], json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [&got] }]));
         script().lock().unwrap_or_else(|e| e.into_inner()).events_late = 2;
         while pop() {}
         let rule = KompozTestRule::new(tini::App);
@@ -226,7 +231,7 @@ fn a_late_files_got_is_waited_for() {
         // (asked again, waiting a while each time)
         let events = calls("events");
         assert_eq!(events.len(), 3);
-        assert!(events.iter().all(|e| e["params"]["wait_ms"].as_u64().is_some_and(|ms| ms > 0)), "{events:?}");
+        assert!(events.iter().all(|e| e.at("params").at("wait_ms").u64().is_some_and(|ms| ms > 0)), "{events:?}");
     });
 }
 
@@ -247,9 +252,8 @@ fn no_files_got_scans_the_transfers_name_in_music() {
 
 /// `row` as Konrul gives it for a download: no name (it names only the file it sends).
 fn unnamed(state: &str) -> Value {
-    let mut r = row(state, "");
-    r["name"] = json!("");
-    r
+    let r = row(state, "");
+    r.json_object().iter().map(|(k, v)| (k, if k == "name" { json!("") } else { v.clone() })).collect::<JsonObject>().into()
 }
 
 #[test]
@@ -375,7 +379,7 @@ fn only_one_transfer_at_a_time() {
         // (cancel is asked of Konrul by the id it gave)
         transfers::cancel();
         named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
-        assert_eq!(calls("cancel")[0]["params"], json!({ "transfer_id": "t1" }));
+        assert_eq!(calls("cancel")[0].at("params"), json!({ "transfer_id": "t1" }));
         // (a cancelled one says nothing and ends)
         script().lock().unwrap_or_else(|e| e.into_inner()).rows = vec![row("cancelled", "")];
         wait_idle(&rule);

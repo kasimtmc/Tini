@@ -209,11 +209,11 @@ fn track_menu_offers_edit_info() {
 fn remote_track_menu_has_no_edit_info() {
     on_the_ui_thread(|| {
         setup();
-        let devices = tini_konrul::devices(&serde_json::json!([{ "id": "p1", "name": "PC", "platform": "linux", "online": true }]));
+        let devices = tini_konrul::devices(&kompoz::prelude::Json.parse_to_json_element(r#"[{ "id": "p1", "name": "PC", "platform": "linux", "online": true }]"#));
         tini::konrul::set_konrul_state(tini::konrul::KonrulState::Ready(devices));
         let remote = tini_konrul::RemoteTrack {
             device: "p1".into(),
-            item: serde_json::json!("/m/a.flac"),
+            item: "/m/a.flac".into(),
             path: "/m/a.flac".into(),
             name: "a.flac".into(),
             size: 1,

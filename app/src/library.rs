@@ -294,7 +294,12 @@ fn covers() -> &'static Covers {
 /// (`no_thumb`) or can't be asked. Blocking: on the covers' worker.
 fn remote_cover(uri: &str, size: u32, out: &std::path::Path) -> bool {
     let Some((device, item)) = tini_konrul::parse_remote_uri(uri) else { return false };
-    let params = serde_json::json!({ "device": device, "kind": "audio", "id": item, "size": size });
+    let params = build_json_object(|o| {
+        o.put("device", device.as_str());
+        o.put("id", item);
+        o.put("kind", "audio");
+        o.put("size", size);
+    });
     let Ok(answer) = crate::konrul::call("media.thumb", params) else { return false };
     match tini_konrul::base64(&answer, "image") {
         Some(bytes) if !bytes.is_empty() => std::fs::write(out, bytes).is_ok(),

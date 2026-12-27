@@ -4,16 +4,21 @@
 //! answers is handed to the dispatcher directly (as the relay's thread would). Time is given to `tick`, so the
 //! 10 s, 20 s and 60 s waits pass at once. The tests share the process's controller: one at a time.
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
 #[path = "support/fake_relay.rs"]
 #[allow(dead_code)]
 mod fake_relay;
+
+use json::At;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use serde_json::json;
 use tini::konrul::{KonrulState, set_konrul_state};
 use tini::player::{Backend, BackendState, Player, install_player, player};
 use tini::remote::controller::{self, Notice, Output};
@@ -89,7 +94,7 @@ fn local(id: i64) -> Track {
 fn remote(device: &str, path: &str) -> RemoteTrack {
     RemoteTrack {
         device: device.into(),
-        item: json!(path),
+        item: path.into(),
         path: path.into(),
         name: path.rsplit('/').next().unwrap().into(),
         size: 1,
@@ -170,7 +175,7 @@ fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
     controller::settle();
     fake.calls("apps.send")
         .iter()
-        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .map(|c| (c.at("params").at("device").str().unwrap().to_string(), decode(&c.at("params").at("body")).expect("a message")))
         .collect()
 }
 
@@ -234,7 +239,7 @@ fn handoff_sends_the_whole_queue() {
     assert_eq!((play.tracks[0].title.as_str(), play.tracks[0].duration_ms), ("Local 1", LENGTH));
     assert_eq!((play.tracks[2].title.as_str(), play.tracks[2].artist.as_str()), (format!("Remote {Y}").as_str(), "Artist"));
     // (Tını opened there if it isn't running)
-    assert_eq!(fake.calls("apps.send")[0]["params"]["open"], true);
+    assert_eq!(fake.calls("apps.send")[0].at("params").at("open"), json!(true));
     // (the local queue as it was, silent)
     let p = player();
     assert_eq!(p.queue_ids(), vec![1, remote_id("b", X), remote_id("c", Y), remote_id("b", Z), 2]);
@@ -450,7 +455,7 @@ fn lost_remote_can_be_taken_back() {
     // (asked to stop there anyway, in case it hears)
     controller::settle();
     let calls = fake.calls("apps.send");
-    assert_eq!(decode(&calls[n]["params"]["body"]), Some(Message::TakeBack));
+    assert_eq!(decode(&calls[n].at("params").at("body")), Some(Message::TakeBack));
 }
 
 #[test]

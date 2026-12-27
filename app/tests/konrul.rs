@@ -1,6 +1,7 @@
 //! The app reaching Konrul: one request line through the bridge, its answer read, the devices as a state.
 //! Its own process: the installed bridge is the test's.
 
+use kompoz::prelude::{Json, JsonObject};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tini::konrul::{KonrulState, call, read_devices};
@@ -47,27 +48,27 @@ fn install(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> &
 }
 
 fn id_of(line: &str) -> u64 {
-    serde_json::from_str::<serde_json::Value>(line).unwrap()["id"].as_u64().unwrap()
+    tini_konrul::json::unsigned(Json.parse_to_json_element(line).get("id")).unwrap()
 }
 
 #[test]
 fn call_sends_one_line_and_reads_result() {
     let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let fake = install(|line| Some(format!(r#"{{"id":{},"result":[{{"id":"a"}}]}}"#, id_of(line))));
-    let got = call("devices", serde_json::json!({})).unwrap();
-    assert_eq!(got, serde_json::json!([{"id": "a"}]));
+    let got = call("devices", JsonObject::default()).unwrap();
+    assert_eq!(got, Json.parse_to_json_element(r#"[{"id": "a"}]"#));
     let lines = fake.lines.lock().unwrap();
     assert_eq!(lines.len(), 1);
     assert!(!lines[0].contains('\n'));
-    let sent: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(sent["method"], "devices");
+    let sent = Json.parse_to_json_element(&lines[0]);
+    assert_eq!(tini_konrul::json::string(sent.get("method")), Some("devices"));
 }
 
 #[test]
 fn no_konrul_is_not_running() {
     let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     install(|_| None);
-    assert_eq!(call("devices", serde_json::json!({})), Err("not_running".to_string()));
+    assert_eq!(call("devices", JsonObject::default()), Err("not_running".to_string()));
     assert_eq!(read_devices(), KonrulState::Missing(Reason::NotInstalled));
 }
 

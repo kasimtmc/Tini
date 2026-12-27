@@ -9,10 +9,10 @@
 use crate::konrul::call;
 use crate::platform::bridge;
 use kompoz::prelude::*;
-use serde_json::{Value, json};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+use tini_konrul::json::{array, string};
 use tini_konrul::{Message, decode, encode};
 
 /// Konrul's method for what it is and what it can (`{"features": [...], …}`).
@@ -99,15 +99,12 @@ pub fn available() -> bool {
     {
         return on;
     }
-    let Ok(status) = call(STATUS, json!({})) else {
+    let Ok(status) = call(STATUS, JsonObject::default()) else {
         // (no Konrul to ask: a "no" too, asked again after a minute, not at each look)
         *known() = Some((false, Instant::now(), false));
         return false;
     };
-    let on = status
-        .get("features")
-        .and_then(Value::as_array)
-        .is_some_and(|features| features.iter().any(|f| f.as_str() == Some(FEATURE)));
+    let on = array(status.get("features")).is_some_and(|features| features.iter().any(|f| string(Some(f)) == Some(FEATURE)));
     *known() = Some((on, Instant::now(), true));
     on
 }
@@ -123,7 +120,12 @@ pub fn send(device: &str, message: &Message, open: bool) -> Result<(), RelayErro
     if !available() {
         return Err(RelayError::Konrul);
     }
-    let params = json!({ "device": device, "app": APP, "body": encode(message), "open": open });
+    let params = build_json_object(|o| {
+        o.put("app", APP);
+        o.put("body", encode(message));
+        o.put("device", device);
+        o.put("open", open);
+    });
     let Err(code) = call(SEND, params) else { return Ok(()) };
     bridge().log(&format!("relay: send failed ({code})"));
     Err(RelayError::from_code(&code))
@@ -135,8 +137,14 @@ pub fn has_tini(device: &str) -> bool {
     if !available() {
         return false;
     }
-    let answer = call(HAS, json!({ "device": device, "app": APP }));
-    let flag = |a: &Value, k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let answer = call(
+        HAS,
+        build_json_object(|o| {
+            o.put("app", APP);
+            o.put("device", device);
+        }),
+    );
+    let flag = |a: &JsonElement, k: &str| tini_konrul::json::flag(a.get(k)).unwrap_or(false);
     match &answer {
         Ok(a) => bridge().log(&format!("relay: has: installed={} running={}", flag(a, "installed"), flag(a, "running"))),
         Err(code) => bridge().log(&format!("relay: has failed ({code:.20})")),
@@ -204,17 +212,17 @@ fn queue() -> Option<&'static Sender<Incoming>> {
 /// An `apps.message` event, its body read and checked ([`decode`]), stamped with now, and queued for the relay's
 /// thread (never handled on the caller's). Another app's (or one naming no app), one without its device, and a body that isn't a message
 /// of this protocol are dropped.
-pub(crate) fn deliver(event: &Value) {
-    if event.get("app").and_then(Value::as_str) != Some(APP) {
+pub(crate) fn deliver(event: &JsonElement) {
+    if string(event.get("app")) != Some(APP) {
         return;
     }
-    let Some(device) = event.get("device").and_then(Value::as_str).filter(|d| !d.is_empty()) else {
+    let Some(device) = string(event.get("device")).filter(|d| !d.is_empty()) else {
         bridge().log("relay: a message without its device dropped");
         return;
     };
     // (a body given as JSON text is read like one given as JSON)
     let body = match event.get("body") {
-        Some(Value::String(text)) => serde_json::from_str(text).ok(),
+        Some(JsonElement::Primitive(p)) if p.is_string() => Json.try_parse_to_json_element(p.as_str()).ok(),
         other => other.cloned(),
     };
     let Some(message) = body.as_ref().and_then(decode) else {
@@ -231,7 +239,13 @@ pub(crate) fn deliver(event: &Value) {
 /// `device` (the sender's Konrul id), `app` (the sender's app) and `body` (JSON text) taken as the `apps.message`
 /// event they stand for ([`deliver`]: checked the same way, never handled on the caller's thread).
 pub fn broadcast(device: &str, app: &str, body: &str) {
-    deliver(&json!({ "event": MESSAGE_EVENT, "device": device, "app": app, "body": body }));
+    let event = build_json_object(|o| {
+        o.put("app", app);
+        o.put("body", body);
+        o.put("device", device);
+        o.put("event", MESSAGE_EVENT);
+    });
+    deliver(&event.into());
 }
 
 /// `message` from `device` queued for the relay's thread again, as if it came now: a `play` held while the user was

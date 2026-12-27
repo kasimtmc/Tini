@@ -473,7 +473,7 @@ const URL_B: &str = "http://127.0.0.1:1/tb/b.flac";
 fn remote(n: u32) -> RemoteTrack {
     RemoteTrack {
         device: "d1".into(),
-        item: serde_json::json!(n),
+        item: n.into(),
         path: format!("/home/k/Music/{n}.flac"),
         name: format!("{n}.flac"),
         size: 1,

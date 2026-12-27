@@ -349,7 +349,7 @@ fn setup(test: &str) -> Vec<PathBuf> {
         Track {
             id: 5,
             album_id: 40,
-            uri: tini_konrul::remote_uri("laptop", &serde_json::json!(5)),
+            uri: tini_konrul::remote_uri("laptop", &5.into()),
             name: "tone.flac".into(),
             ..Track::default()
         },

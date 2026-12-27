@@ -18,9 +18,9 @@ pub mod trust;
 use crate::konrul::call;
 use crate::library::{Catalog, Views};
 use kompoz::prelude::*;
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
+use tini_konrul::json::string;
 use tini_konrul::{Bye, Message, Page, Reason, RemoteTrack, Side, page, reason};
 use tini_library::Library;
 
@@ -165,8 +165,14 @@ pub fn remote_tracks(device: &str, ids: &[i64]) -> Vec<RemoteTrack> {
 
 /// The address `device`'s file at `path` plays from (Konrul's `files.stream`, blocking), or the error code.
 pub fn stream_url(device: &str, path: &str) -> Result<String, String> {
-    let v = call("files.stream", json!({ "device": device, "path": path }))?;
-    v.get("url").and_then(serde_json::Value::as_str).map(str::to_string).ok_or_else(|| "bad_answer".to_string())
+    let v = call(
+        "files.stream",
+        build_json_object(|o| {
+            o.put("device", device);
+            o.put("path", path);
+        }),
+    )?;
+    string(v.get("url")).map(str::to_string).ok_or_else(|| "bad_answer".to_string())
 }
 
 /// The devices whose pages are being asked now (one loading per device at a time).
@@ -219,7 +225,14 @@ pub fn refresh(device: &str) {
 
 /// One page of `device`'s audio from offset `offset` (blocking).
 fn fetch(device: &str, offset: usize) -> Result<Page, String> {
-    let v = call("media.list", json!({ "device": device, "kind": "audio", "offset": offset }))?;
+    let v = call(
+        "media.list",
+        build_json_object(|o| {
+            o.put("device", device);
+            o.put("kind", "audio");
+            o.put("offset", offset);
+        }),
+    )?;
     page(device, &v).ok_or_else(|| "bad_answer".to_string())
 }
 
@@ -260,13 +273,12 @@ pub fn DeviceLoader(device: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn items(device: &str, from: usize, n: usize) -> Vec<RemoteTrack> {
         (from..from + n)
             .map(|i| RemoteTrack {
                 device: device.into(),
-                item: json!(i),
+                item: JsonElement::from(i),
                 path: format!("/m/{i}.flac"),
                 name: format!("{i}.flac"),
                 size: 1,

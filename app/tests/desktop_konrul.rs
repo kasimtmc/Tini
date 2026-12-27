@@ -5,14 +5,19 @@
 //! thread (KompozR's).
 #![cfg(target_os = "linux")]
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
+use json::At;
 use kompoz::named_args;
+use kompoz::prelude::{Json, JsonElement as Value};
 use kompoz::resources::{
     DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
     get_string_in, run_blocking,
 };
 use kompoz::test::{KompozTestRule, has_content_description, has_role, has_text, on_the_ui_thread};
 use kompoz::ui::semantics::Role;
-use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -125,7 +130,7 @@ fn client(stream: UnixStream, stop: &AtomicBool, answer: &Answer) {
         match lines.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) if line.ends_with('\n') => {
-                let request: Value = serde_json::from_str(line.trim()).unwrap();
+                let request = Json.parse_to_json_element(line.trim());
                 for back in answer(&request) {
                     write.write_all(format!("{back}\n").as_bytes()).unwrap();
                 }
@@ -148,7 +153,7 @@ impl Drop for Fake {
 }
 
 fn result(request: &Value, result: Value) -> String {
-    json!({ "id": request["id"], "result": result }).to_string()
+    json!({ "id": request.at("id"), "result": result }).to_string()
 }
 
 const TWO: &str = r#"[{"id":"p1","name":"Kasım's PC","platform":"linux","online":true,"takes_fling":true},
@@ -206,9 +211,9 @@ fn open_devices(home: &Path) -> KompozTestRule {
 fn devices_through_the_socket() {
     on_the_ui_thread(|| {
         let home = setup();
-        let _konrul = fake(|r| match r["method"].as_str() {
-            Some("devices") => vec![result(r, serde_json::from_str(TWO).unwrap())],
-            _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
+        let _konrul = fake(|r| match r.at("method").str() {
+            Some("devices") => vec![result(r, Json.parse_to_json_element(TWO))],
+            _ => vec![json!({ "id": r.at("id"), "error": { "code": "unknown_method" } }).to_string()],
         });
         // (a song in a folder of the user's: the library's screens show)
         let rule = open_devices(home);
@@ -271,7 +276,7 @@ fn a_konrul_that_went_is_asked_anew() {
         assert_eq!(read_devices(), KonrulState::Ready(vec![]));
         drop(first);
         assert_eq!(read_devices(), KonrulState::Missing(tini_konrul::Reason::NotInstalled));
-        let _again = fake(|r| vec![result(r, serde_json::from_str(TWO).unwrap())]);
+        let _again = fake(|r| vec![result(r, Json.parse_to_json_element(TWO))]);
         assert!(matches!(read_devices(), KonrulState::Ready(v) if v.len() == 2));
     });
 }
@@ -284,19 +289,19 @@ fn download_adds_the_tini_folder() {
         std::fs::create_dir_all(home.join("Music/Other")).unwrap();
         settings::add_folder(home.join("Music/Other"));
         // Konrul as on Linux: files.get puts the file in dest and tells files.got on the same connection.
-        let _konrul = fake(|r| match r["method"].as_str() {
+        let _konrul = fake(|r| match r.at("method").str() {
             Some("files.get") => {
-                let dest = PathBuf::from(r["params"]["dest"].as_str().unwrap());
+                let dest = PathBuf::from(r.at("params").at("dest").str().unwrap());
                 let to = dest.join("Uzak.flac");
                 std::fs::copy(data("tone.flac"), &to).unwrap();
-                let got = json!({ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [to] });
+                let got = json!({ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [to.to_string_lossy().into_owned()] });
                 vec![result(r, json!({ "transfer_id": "t1" })), got.to_string()]
             }
             Some("transfers") => vec![result(
                 r,
                 json!([{ "id": "t1", "device_id": "p1", "name": "Uzak.flac", "state": "done", "bytes_done": 10, "bytes_total": 10 }]),
             )],
-            _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
+            _ => vec![json!({ "id": r.at("id"), "error": { "code": "unknown_method" } }).to_string()],
         });
         tini::transfers::download("p1", vec!["/Music/Uzak.flac".into()]);
         wait("files.get", || tini::transfers::running().is_some_and(|r| !r.id.is_empty()));
@@ -330,13 +335,13 @@ fn relay_messages_come_through_the_socket() {
         setup();
         tini::remote::relay::forget();
         // Konrul as on Linux: a message for Tını comes as a line of its own on the connection, kept for `events`.
-        let _konrul = fake(|r| match r["method"].as_str() {
+        let _konrul = fake(|r| match r.at("method").str() {
             Some("status") => {
                 let body = tini_konrul::encode(&tini_konrul::Message::Bye(tini_konrul::Bye::default()));
                 let message = json!({ "event": "apps.message", "device": "p1", "app": "tini", "body": body });
                 vec![result(r, json!({ "api_version": 6, "ready": true, "features": ["apps.relay"] })), message.to_string()]
             }
-            _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
+            _ => vec![json!({ "id": r.at("id"), "error": { "code": "unknown_method" } }).to_string()],
         });
         let got = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mine = got.clone();

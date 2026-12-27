@@ -2,6 +2,7 @@
 //! `media.list` pages with their remote tracks, and transfers. Adapted from Sergi's Konrul code.
 
 mod devices;
+pub mod json;
 mod protocol;
 mod remote;
 mod remote_play;

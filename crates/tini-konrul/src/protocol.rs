@@ -1,27 +1,33 @@
 //! Request lines and answers (Konrul's API 5: one JSON line a request, one an answer).
 
-use serde_json::{Value, json};
+use crate::json::string;
+use kompoz_json::{Json, JsonElement, build_json_object};
 
 /// The API's version Tını needs (`media.*`, `files.stream`, `files.get`, `transfers`).
 pub const API_VERSION: u32 = 5;
 
 /// A request line: one line, no `\n`.
-pub fn request_line(id: u64, method: &str, params: Value) -> String {
-    json!({ "id": id, "method": method, "params": params }).to_string()
+pub fn request_line(id: u64, method: &str, params: impl Into<JsonElement>) -> String {
+    build_json_object(|o| {
+        o.put("id", id);
+        o.put("method", method);
+        o.put("params", params);
+    })
+    .to_string()
 }
 
 /// An answer line's result, or its error code (`bad_answer` when the line is not an answer).
-pub fn answer(line: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(line.trim()).map_err(|_| "bad_answer".to_string())?;
+pub fn answer(line: &str) -> Result<JsonElement, String> {
+    let v = Json.try_parse_to_json_element(line.trim()).map_err(|_| "bad_answer".to_string())?;
     if let Some(e) = v.get("error") {
-        return Err(e.get("code").and_then(Value::as_str).unwrap_or("error").to_string());
+        return Err(string(e.get("code")).unwrap_or("error").to_string());
     }
     v.get("result").cloned().ok_or_else(|| "bad_answer".to_string())
 }
 
 /// A base64 field's bytes (`files.read`'s `data`), in the standard or the url-safe alphabet.
-pub fn base64(v: &Value, key: &str) -> Option<Vec<u8>> {
-    decode64(v.get(key)?.as_str()?)
+pub fn base64(v: &JsonElement, key: &str) -> Option<Vec<u8>> {
+    decode64(string(v.get(key))?)
 }
 
 fn decode64(s: &str) -> Option<Vec<u8>> {
@@ -82,33 +88,39 @@ pub fn reason(code: &str) -> Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use kompoz_json::JsonObject;
+
+    fn json(text: &str) -> JsonElement {
+        Json.parse_to_json_element(text)
+    }
 
     #[test]
     fn a_request_is_one_json_line() {
-        let l = request_line(7, "media.list", json!({ "device": "d1", "offset": 0 }));
+        let l = request_line(7, "media.list", json(r#"{ "device": "d1", "offset": 0 }"#));
         assert!(!l.contains('\n'));
-        let v: Value = serde_json::from_str(&l).unwrap();
-        assert_eq!(v["id"], 7);
-        assert_eq!(v["method"], "media.list");
-        assert_eq!(v["params"]["device"], "d1");
+        let v = json(&l);
+        assert_eq!(v.get("id"), Some(&JsonElement::from(7)));
+        assert_eq!(string(v.get("method")), Some("media.list"));
+        assert_eq!(v.get("params").and_then(|p| string(p.get("device"))), Some("d1"));
+        // (no params: an empty object, as before)
+        assert_eq!(request_line(1, "devices", JsonObject::default()), r#"{"id":1,"method":"devices","params":{}}"#);
     }
 
     #[test]
     fn answers_give_result_or_code() {
-        assert_eq!(answer(r#"{"id":1,"result":{"x":2}}"#), Ok(json!({ "x": 2 })));
+        assert_eq!(answer(r#"{"id":1,"result":{"x":2}}"#), Ok(json(r#"{ "x": 2 }"#)));
         assert_eq!(answer(r#"{"id":1,"error":{"code":"not_shared"}}"#), Err("not_shared".into()));
         assert_eq!(answer("nonsense"), Err("bad_answer".into()));
     }
 
     #[test]
     fn base64_both_alphabets() {
-        assert_eq!(base64(&json!({ "image": "aGVsbG8=" }), "image"), Some(b"hello".to_vec()));
-        assert_eq!(base64(&json!({ "data": "aGk" }), "data"), Some(b"hi".to_vec()));
-        assert_eq!(base64(&json!({ "data": "" }), "data"), Some(Vec::new()));
-        assert_eq!(base64(&json!({ "data": "@@" }), "data"), None);
-        assert_eq!(base64(&json!({ "d": "-_8=" }), "d"), Some(vec![0xfb, 0xff]));
-        assert_eq!(base64(&json!({ "d": "+/8=" }), "d"), Some(vec![0xfb, 0xff]));
+        assert_eq!(base64(&json(r#"{ "image": "aGVsbG8=" }"#), "image"), Some(b"hello".to_vec()));
+        assert_eq!(base64(&json(r#"{ "data": "aGk" }"#), "data"), Some(b"hi".to_vec()));
+        assert_eq!(base64(&json(r#"{ "data": "" }"#), "data"), Some(Vec::new()));
+        assert_eq!(base64(&json(r#"{ "data": "@@" }"#), "data"), None);
+        assert_eq!(base64(&json(r#"{ "d": "-_8=" }"#), "d"), Some(vec![0xfb, 0xff]));
+        assert_eq!(base64(&json(r#"{ "d": "+/8=" }"#), "d"), Some(vec![0xfb, 0xff]));
     }
 
     #[test]

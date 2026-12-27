@@ -8,7 +8,8 @@
 //! does; every other line is the answer of the request with its `id`. A connection that went (Konrul restarted) is
 //! made again at the next request.
 
-use serde_json::Value;
+use kompoz::prelude::Json;
+use tini_konrul::json::{signed, string};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,7 +115,7 @@ fn read_lines(read: std::os::unix::net::UnixStream, shared: &Shared) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
                 let l = line.trim_end_matches(['\n', '\r']);
-                let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+                let Ok(v) = Json.try_parse_to_json_element(l) else { continue };
                 let mut inbox = shared.inbox();
                 match v.get("id") {
                     Some(id) => {
@@ -153,11 +154,11 @@ fn shared(fresh: bool) -> Option<(Arc<Shared>, std::os::unix::net::UnixStream)> 
 /// One request line and its answer line; `None` when Konrul can't be asked (no socket, nobody listening), the
 /// connection went before the answer, or no answer came within 25 s. Blocks: never on the UI thread.
 pub fn call(line: &str) -> Option<String> {
-    let request: Value = serde_json::from_str(line).ok()?;
-    let id = request.get("id").cloned().unwrap_or(Value::Null).to_string();
+    let request = Json.try_parse_to_json_element(line).ok()?;
+    let id = request.get("id").cloned().unwrap_or_default().to_string();
     let wait = timeout();
-    if request["method"].as_str() == Some("events") {
-        let ms = request["params"]["wait_ms"].as_i64().unwrap_or(0).max(0) as u64;
+    if string(request.get("method")) == Some("events") {
+        let ms = signed(request.get("params").and_then(|p| p.get("wait_ms"))).unwrap_or(0).max(0) as u64;
         return events(&id, Duration::from_millis(ms).min(wait));
     }
     // (a connection Konrul closed meanwhile fails at its write: once more on a new one)

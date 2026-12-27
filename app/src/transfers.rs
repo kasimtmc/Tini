@@ -8,9 +8,9 @@ use crate::konrul::call;
 use crate::platform::bridge;
 use crate::ui::shell::{Message, notify};
 use kompoz::prelude::*;
-use serde_json::json;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use tini_konrul::json::string;
 use tini_konrul::{Transfer, TransferState, find_transfer, got_paths};
 
 /// This many polls in a row without an answer or without the transfer's row (Konrul restarted, the device is gone):
@@ -112,9 +112,13 @@ fn start_download(device: &str, paths: &[String]) {
         notify(Message::TransferFailed(String::new()));
         return;
     };
-    let params = json!({ "device": device, "paths": paths, "dest": dest.to_string_lossy() });
+    let params = build_json_object(|o| {
+        o.put("dest", dest.to_string_lossy().as_ref());
+        o.put("device", device);
+        o.put("paths", paths.iter().collect::<JsonArray>());
+    });
     match call("files.get", params) {
-        Ok(v) => match v.get("transfer_id").and_then(serde_json::Value::as_str) {
+        Ok(v) => match string(v.get("transfer_id")) {
             Some(id) => {
                 let asked = state().peek().map(|r| r.asked).unwrap_or_default();
                 state().set(Some(Running { kind: Kind::Download, id: id.to_string(), transfer: None, asked }));
@@ -137,8 +141,11 @@ fn failed(code: &str) {
 pub fn cancel() {
     let Some(r) = running().filter(|r| !r.id.is_empty()) else { return };
     on_worker(move || {
+        let params = build_json_object(|o| {
+            o.put("transfer_id", r.id.as_str());
+        });
         // (Konrul can't be asked: the transfer is let go here, or the bar would stay for good)
-        if call("cancel", json!({ "transfer_id": r.id })).is_err() && running().is_some_and(|now| now.id == r.id) {
+        if call("cancel", params).is_err() && running().is_some_and(|now| now.id == r.id) {
             state().set(None);
         }
     });
@@ -148,7 +155,7 @@ pub fn cancel() {
 /// running, and what its end says is said ([`finish`]).
 pub fn poll() {
     let Some(r) = running().filter(|r| !r.id.is_empty()) else { return };
-    let row = call("transfers", json!({})).ok().and_then(|all| find_transfer(&all, &r.id));
+    let row = call("transfers", JsonObject::default()).ok().and_then(|all| find_transfer(&all, &r.id));
     let Some(t) = row else {
         if MISSES.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_MISSES && running().is_some_and(|now| now.id == r.id) {
             MISSES.store(0, Ordering::Relaxed);
@@ -173,12 +180,9 @@ pub fn poll() {
 /// as the event may not be queued yet when the row says done. `None` if it never came. The `events` asks are shared
 /// with the relay's listener ([`crate::konrul::take_event`]): a `files.got` in its answer is kept for this.
 pub fn wait_for_got(id: &str) -> Option<Vec<String>> {
-    let wanted = |e: &serde_json::Value| {
-        e.get("event").and_then(serde_json::Value::as_str) == Some("files.got")
-            && e.get("transfer_id").and_then(serde_json::Value::as_str) == Some(id)
-    };
+    let wanted = |e: &JsonElement| string(e.get("event")) == Some("files.got") && string(e.get("transfer_id")) == Some(id);
     let event = crate::konrul::take_event(wanted, std::time::Duration::from_millis(GOT_WAIT_MS), GOT_ASKS)?;
-    got_paths(&serde_json::Value::Array(vec![event]), id)
+    got_paths(&JsonArray::new([event]).into(), id)
 }
 
 /// Says how a finished transfer ended. A download that is done is scanned into the music library first: the paths

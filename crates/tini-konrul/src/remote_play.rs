@@ -2,14 +2,17 @@
 //! steers (`control`), the receiver reports (`state`, `ack`), and either side leaves (`take_back`, `bye`). A `bye`
 //! says which side leaves (`from`), as two devices may each control the other; one without it is from either.
 //! Bodies are JSON objects `{"tini": 1, "type": ...}`; any other version, or anything else, is ignored.
+//!
+//! Read as strictly as the Tını before read them (devices running it talk to this one): a member left
+//! out is its default where it has one, a member of another kind (null too) refuses the body, unknown members are
+//! passed over.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use crate::json::{array, flag, number, string, unsigned};
+use kompoz_json::{JsonArray, JsonElement, JsonObject, JsonObjectBuilder, build_json_object};
 
 const VERSION: u64 = 1;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Play(Play),
     Control(Control),
@@ -20,8 +23,7 @@ pub enum Message {
 }
 
 /// The side a device speaks as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     /// The device steering another's Tını.
     Controller,
@@ -29,11 +31,20 @@ pub enum Side {
     Receiver,
 }
 
+impl Side {
+    /// Its name in a body.
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Controller => "controller",
+            Side::Receiver => "receiver",
+        }
+    }
+}
+
 /// One side leaves: `from` the controller (it no longer steers) or the receiver (it no longer plays for it); none
 /// said (or a side this version doesn't know): either.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bye {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "side")]
     pub from: Option<Side>,
 }
 
@@ -44,18 +55,18 @@ impl Bye {
     }
 }
 
-/// A side, read leniently: anything but a known one is none.
-fn side<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Side>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)?.as_ref().and_then(Value::as_str) {
+/// A side, read leniently: anything but a known one (or none) is none.
+fn side(v: Option<&JsonElement>) -> Option<Side> {
+    match string(v) {
         Some("controller") => Some(Side::Controller),
         Some("receiver") => Some(Side::Receiver),
         _ => None,
-    })
+    }
 }
 
 /// Start these tracks at `index`: `paths` are where each file is on the device that has it, which `tracks` says
 /// (with what to show for it) when they aren't all the receiving device's own; no `tracks`: all its own, as before.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Play {
     pub paths: Vec<String>,
     pub index: usize,
@@ -63,8 +74,7 @@ pub struct Play {
     pub playing: bool,
     pub shuffle: bool,
     pub repeat: String,
-    /// One for each path, or none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// One for each path, or none (left out of the body then).
     pub tracks: Vec<Item>,
 }
 
@@ -74,43 +84,58 @@ pub const RECEIVER: &str = "receiver";
 pub const CONTROLLER: &str = "controller";
 
 /// A path of a `play`: the device that has its file ([`RECEIVER`] when empty, [`CONTROLLER`], or a Konrul id) and
-/// what to show for it before (or without) reading it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// what to show for it before (or without) reading it. Every member may be left out (empty texts and zeros are).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Item {
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub owner: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(skip_serializing_if = "is_zero")]
     pub size: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub artist: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub album: String,
-    #[serde(skip_serializing_if = "is_zero")]
     pub duration_ms: u64,
     /// The file's sound, as its library tells it (0: not known).
-    #[serde(skip_serializing_if = "is_zero32")]
     pub sample_rate: u32,
-    #[serde(skip_serializing_if = "is_zero32")]
     pub bits_per_sample: u32,
-    #[serde(skip_serializing_if = "is_zero32")]
     pub bitrate: u32,
 }
 
-fn is_zero32(n: &u32) -> bool {
-    *n == 0
+impl Item {
+    /// Its object in a `play`'s `tracks`: the empty texts and the zeros left out.
+    pub fn to_json(&self) -> JsonObject {
+        build_json_object(|o| {
+            put_text(o, "owner", &self.owner);
+            put_text(o, "name", &self.name);
+            put_number(o, "size", self.size);
+            put_text(o, "title", &self.title);
+            put_text(o, "artist", &self.artist);
+            put_text(o, "album", &self.album);
+            put_number(o, "duration_ms", self.duration_ms);
+            put_number(o, "sample_rate", self.sample_rate.into());
+            put_number(o, "bits_per_sample", self.bits_per_sample.into());
+            put_number(o, "bitrate", self.bitrate.into());
+        })
+    }
+
+    /// An item of a `play`'s `tracks` (an object; any member may be left out).
+    fn read(v: &JsonElement) -> Option<Item> {
+        let o = v.as_object()?;
+        Some(Item {
+            owner: or_default(o, "owner", text)?,
+            name: or_default(o, "name", text)?,
+            size: or_default(o, "size", unsigned)?,
+            title: or_default(o, "title", text)?,
+            artist: or_default(o, "artist", text)?,
+            album: or_default(o, "album", text)?,
+            duration_ms: or_default(o, "duration_ms", unsigned)?,
+            sample_rate: or_default(o, "sample_rate", unsigned32)?,
+            bits_per_sample: or_default(o, "bits_per_sample", unsigned32)?,
+            bitrate: or_default(o, "bitrate", unsigned32)?,
+        })
+    }
 }
 
-fn is_zero(n: &u64) -> bool {
-    *n == 0
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Pause,
     Play,
@@ -120,20 +145,43 @@ pub enum Action {
     Volume,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl Action {
+    /// Its name in a body.
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Pause => "pause",
+            Action::Play => "play",
+            Action::Next => "next",
+            Action::Previous => "previous",
+            Action::Seek => "seek",
+            Action::Volume => "volume",
+        }
+    }
+
+    fn read(v: Option<&JsonElement>) -> Option<Action> {
+        Some(match string(v)? {
+            "pause" => Action::Pause,
+            "play" => Action::Play,
+            "next" => Action::Next,
+            "previous" => Action::Previous,
+            "seek" => Action::Seek,
+            "volume" => Action::Volume,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Control {
     pub action: Action,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<f32>,
 }
 
 /// The receiver's playback, as of `at_ms` on its own clock: its song's file at `path` on `owner`'s device (as a
-/// [`Item`]'s: none, the receiver's own).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// [`Item`]'s: none, the receiver's own; left out of the body when empty).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
     pub path: String,
     pub title: String,
@@ -147,20 +195,90 @@ pub struct State {
 }
 
 /// The receiver's answer to `play`; `error` is `missing`, `unplayable`, `scanning` or `refused`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ack {
     pub ok: bool,
     pub pending: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-pub fn encode(message: &Message) -> Value {
-    let mut value = serde_json::to_value(message).expect("messages serialize");
-    if let Some(map) = value.as_object_mut() {
-        map.insert("tini".into(), VERSION.into());
+fn put_text(o: &mut JsonObjectBuilder, key: &str, text: &str) {
+    if !text.is_empty() {
+        o.put(key, text);
     }
-    value
+}
+
+fn put_number(o: &mut JsonObjectBuilder, key: &str, n: u64) {
+    if n != 0 {
+        o.put(key, n);
+    }
+}
+
+/// A volume as the Tını before wrote it (an f32 widened to an f64).
+fn put_volume(o: &mut JsonObjectBuilder, key: &str, volume: f32) {
+    o.put(key, f64::from(volume));
+}
+
+/// A body: the version, the type, then the message's members in the order the Tını before wrote them.
+pub fn encode(message: &Message) -> JsonElement {
+    build_json_object(|o| {
+        o.put("tini", VERSION);
+        match message {
+            Message::Play(p) => {
+                o.put("type", "play");
+                o.put("paths", p.paths.iter().map(String::as_str).collect::<JsonArray>());
+                o.put("index", p.index);
+                o.put("position_ms", p.position_ms);
+                o.put("playing", p.playing);
+                o.put("shuffle", p.shuffle);
+                o.put("repeat", p.repeat.as_str());
+                if !p.tracks.is_empty() {
+                    o.put("tracks", p.tracks.iter().map(Item::to_json).collect::<JsonArray>());
+                }
+            }
+            Message::Control(c) => {
+                o.put("type", "control");
+                o.put("action", c.action.name());
+                if let Some(at) = c.position_ms {
+                    o.put("position_ms", at);
+                }
+                if let Some(v) = c.volume {
+                    put_volume(o, "volume", v);
+                }
+            }
+            Message::State(s) => {
+                o.put("type", "state");
+                put_text(o, "owner", &s.owner);
+                o.put("path", s.path.as_str());
+                o.put("title", s.title.as_str());
+                o.put("artist", s.artist.as_str());
+                o.put("album", s.album.as_str());
+                o.put("duration_ms", s.duration_ms);
+                o.put("position_ms", s.position_ms);
+                o.put("playing", s.playing);
+                put_volume(o, "volume", s.volume);
+                o.put("at_ms", s.at_ms);
+            }
+            Message::Ack(a) => {
+                o.put("type", "ack");
+                o.put("ok", a.ok);
+                o.put("pending", a.pending);
+                if let Some(e) = &a.error {
+                    o.put("error", e.as_str());
+                }
+            }
+            Message::TakeBack => {
+                o.put("type", "take_back");
+            }
+            Message::Bye(b) => {
+                o.put("type", "bye");
+                if let Some(side) = b.from {
+                    o.put("from", side.name());
+                }
+            }
+        }
+    })
+    .into()
 }
 
 /// Most paths in one `play`, longest path (bytes), and the largest position or duration believed (7 days).
@@ -184,11 +302,99 @@ fn cap(text: &mut String) {
 
 /// Reads a body. Besides the version, it checks what the receiver would otherwise have to: sizes, `index` inside
 /// `paths`, a finite volume (clamped to 0..=1), what `seek` and `volume` need, a known `repeat`, sane times.
-pub fn decode(value: &Value) -> Option<Message> {
-    if value.get("tini")?.as_u64()? != VERSION {
+pub fn decode(value: &JsonElement) -> Option<Message> {
+    let o = value.as_object()?;
+    if unsigned(o.get_ref("tini"))? != VERSION {
         return None;
     }
-    sanitize(Message::deserialize(value).ok()?)
+    sanitize(read(o)?)
+}
+
+fn text(v: Option<&JsonElement>) -> Option<String> {
+    string(v).map(str::to_string)
+}
+
+fn unsigned32(v: Option<&JsonElement>) -> Option<u32> {
+    unsigned(v).and_then(|n| u32::try_from(n).ok())
+}
+
+fn size(v: Option<&JsonElement>) -> Option<usize> {
+    unsigned(v).and_then(|n| usize::try_from(n).ok())
+}
+
+/// An f32 as the Tını before read one: any number, narrowed (one too large for an f32 is infinite).
+fn float(v: Option<&JsonElement>) -> Option<f32> {
+    number(v).map(|n| n as f32)
+}
+
+fn texts(v: Option<&JsonElement>) -> Option<Vec<String>> {
+    array(v)?.iter().map(|p| text(Some(p))).collect()
+}
+
+fn items(v: Option<&JsonElement>) -> Option<Vec<Item>> {
+    array(v)?.iter().map(Item::read).collect()
+}
+
+/// A member every body of its type has: refused when missing or of another kind.
+fn required<T>(o: &JsonObject, key: &str, read: fn(Option<&JsonElement>) -> Option<T>) -> Option<T> {
+    read(o.get_ref(key))
+}
+
+/// A member that may be left out (its default then); one of another kind (null too) refuses the body.
+fn or_default<T: Default>(o: &JsonObject, key: &str, read: fn(Option<&JsonElement>) -> Option<T>) -> Option<T> {
+    match o.get_ref(key) {
+        None => Some(T::default()),
+        v => read(v),
+    }
+}
+
+/// A member that may be left out or null (none then); one of another kind refuses the body.
+fn optional<T>(o: &JsonObject, key: &str, read: fn(Option<&JsonElement>) -> Option<T>) -> Option<Option<T>> {
+    match o.get_ref(key) {
+        None => Some(None),
+        Some(v) if v.is_null() => Some(None),
+        v => read(v).map(Some),
+    }
+}
+
+/// A body's message by its `type` (unchecked yet).
+fn read(o: &JsonObject) -> Option<Message> {
+    Some(match string(o.get_ref("type"))? {
+        "play" => Message::Play(Play {
+            paths: required(o, "paths", texts)?,
+            index: required(o, "index", size)?,
+            position_ms: required(o, "position_ms", unsigned)?,
+            playing: required(o, "playing", flag)?,
+            shuffle: required(o, "shuffle", flag)?,
+            repeat: required(o, "repeat", text)?,
+            tracks: or_default(o, "tracks", items)?,
+        }),
+        "control" => Message::Control(Control {
+            action: required(o, "action", Action::read)?,
+            position_ms: optional(o, "position_ms", unsigned)?,
+            volume: optional(o, "volume", float)?,
+        }),
+        "state" => Message::State(State {
+            owner: or_default(o, "owner", text)?,
+            path: required(o, "path", text)?,
+            title: required(o, "title", text)?,
+            artist: required(o, "artist", text)?,
+            album: required(o, "album", text)?,
+            duration_ms: required(o, "duration_ms", unsigned)?,
+            position_ms: required(o, "position_ms", unsigned)?,
+            playing: required(o, "playing", flag)?,
+            volume: required(o, "volume", float)?,
+            at_ms: required(o, "at_ms", unsigned)?,
+        }),
+        "ack" => Message::Ack(Ack {
+            ok: required(o, "ok", flag)?,
+            pending: required(o, "pending", flag)?,
+            error: optional(o, "error", text)?,
+        }),
+        "take_back" => Message::TakeBack,
+        "bye" => Message::Bye(Bye { from: side(o.get_ref("from")) }),
+        _ => return None,
+    })
 }
 
 fn volume(v: f32) -> Option<f32> {
@@ -251,7 +457,26 @@ fn sanitize(message: Message) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use kompoz_json::Json;
+
+    fn json(text: &str) -> JsonElement {
+        Json.parse_to_json_element(text)
+    }
+
+    /// `body` with its member `key` set to `value` (bodies are immutable: a new one).
+    fn with(body: &JsonElement, key: &str, value: impl Into<JsonElement>) -> JsonElement {
+        let mut members = body.json_object().entries();
+        let value = value.into();
+        match members.iter_mut().find(|(k, _)| k == key) {
+            Some(member) => member.1 = value,
+            None => members.push((key.to_string(), value)),
+        }
+        JsonObject::new(members).into()
+    }
+
+    fn strings<'a>(texts: impl IntoIterator<Item = &'a str>) -> JsonArray {
+        texts.into_iter().collect()
+    }
 
     fn round(message: Message) {
         assert_eq!(decode(&encode(&message)), Some(message));
@@ -294,7 +519,7 @@ mod tests {
         let Some(Message::Play(read)) = decode(&encode(&Message::Play(long_title))) else { panic!("refused") };
         assert!(read.tracks[0].title.len() <= MAX_TEXT_BYTES && read.tracks[0].title.starts_with('ş'));
         // (a play of before: no tracks, all the receiver's own)
-        let old = json!({ "tini": 1, "type": "play", "paths": ["/m/a.flac"], "index": 0, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off" });
+        let old = json(r#"{ "tini": 1, "type": "play", "paths": ["/m/a.flac"], "index": 0, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off" }"#);
         assert!(matches!(decode(&old), Some(Message::Play(p)) if p.tracks.is_empty()));
     }
 
@@ -337,22 +562,22 @@ mod tests {
         }));
         assert_eq!(
             play,
-            json!({"tini": 1, "type": "play", "paths": ["p"], "index": 0, "position_ms": 1, "playing": false, "shuffle": true, "repeat": "off"})
+            json(r#"{"tini": 1, "type": "play", "paths": ["p"], "index": 0, "position_ms": 1, "playing": false, "shuffle": true, "repeat": "off"}"#)
         );
         let control = encode(&Message::Control(Control { action: Action::Seek, position_ms: Some(5), volume: None }));
-        assert_eq!(control, json!({"tini": 1, "type": "control", "action": "seek", "position_ms": 5}));
+        assert_eq!(control, json(r#"{"tini": 1, "type": "control", "action": "seek", "position_ms": 5}"#));
         let st = encode(&Message::State(state()));
         assert_eq!(
             st,
-            json!({"tini": 1, "type": "state", "path": "/m/a.flac", "title": "T", "artist": "A", "album": "B",
-                   "duration_ms": 200000, "position_ms": 1500, "playing": true, "volume": 0.5, "at_ms": 99})
+            json(r#"{"tini": 1, "type": "state", "path": "/m/a.flac", "title": "T", "artist": "A", "album": "B",
+                   "duration_ms": 200000, "position_ms": 1500, "playing": true, "volume": 0.5, "at_ms": 99}"#)
         );
         let ack = encode(&Message::Ack(Ack { ok: false, pending: true, error: Some("scanning".into()) }));
-        assert_eq!(ack, json!({"tini": 1, "type": "ack", "ok": false, "pending": true, "error": "scanning"}));
-        assert_eq!(encode(&Message::TakeBack), json!({"tini": 1, "type": "take_back"}));
-        assert_eq!(encode(&Message::Bye(Bye::default())), json!({"tini": 1, "type": "bye"}));
-        assert_eq!(encode(&Bye::from(Side::Controller)), json!({"tini": 1, "type": "bye", "from": "controller"}));
-        assert_eq!(encode(&Bye::from(Side::Receiver)), json!({"tini": 1, "type": "bye", "from": "receiver"}));
+        assert_eq!(ack, json(r#"{"tini": 1, "type": "ack", "ok": false, "pending": true, "error": "scanning"}"#));
+        assert_eq!(encode(&Message::TakeBack), json(r#"{"tini": 1, "type": "take_back"}"#));
+        assert_eq!(encode(&Message::Bye(Bye::default())), json(r#"{"tini": 1, "type": "bye"}"#));
+        assert_eq!(encode(&Bye::from(Side::Controller)), json(r#"{"tini": 1, "type": "bye", "from": "controller"}"#));
+        assert_eq!(encode(&Bye::from(Side::Receiver)), json(r#"{"tini": 1, "type": "bye", "from": "receiver"}"#));
     }
 
     #[test]
@@ -365,69 +590,98 @@ mod tests {
             (Action::Seek, "seek"),
             (Action::Volume, "volume"),
         ] {
-            assert_eq!(serde_json::to_value(action).unwrap(), json!(name));
+            assert_eq!(action.name(), name);
         }
     }
 
     #[test]
     fn other_versions_and_junk_are_ignored() {
-        assert_eq!(decode(&json!({"tini": 2, "type": "bye"})), None);
-        assert_eq!(decode(&json!({"type": "bye"})), None);
-        assert_eq!(decode(&json!({"tini": "1", "type": "bye"})), None);
-        assert_eq!(decode(&json!({"tini": 1, "type": "dance"})), None);
-        assert_eq!(decode(&json!({"tini": 1, "type": "play"})), None);
-        assert_eq!(decode(&json!("bye")), None);
-        assert_eq!(decode(&json!([1, 2])), None);
-        assert_eq!(decode(&Value::Null), None);
+        assert_eq!(decode(&json(r#"{"tini": 2, "type": "bye"}"#)), None);
+        assert_eq!(decode(&json(r#"{"type": "bye"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": "1", "type": "bye"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "dance"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "play"}"#)), None);
+        assert_eq!(decode(&json(r#""bye""#)), None);
+        assert_eq!(decode(&json(r#"[1, 2]"#)), None);
+        assert_eq!(decode(&JsonElement::default()), None);
     }
 
     #[test]
     fn a_bye_without_a_known_side_is_from_either() {
-        for body in [json!({"tini": 1, "type": "bye"}), json!({"tini": 1, "type": "bye", "from": "dancer"}), json!({"tini": 1, "type": "bye", "from": 7})] {
+        for body in [json(r#"{"tini": 1, "type": "bye"}"#), json(r#"{"tini": 1, "type": "bye", "from": "dancer"}"#), json(r#"{"tini": 1, "type": "bye", "from": 7}"#)] {
             assert_eq!(decode(&body), Some(Message::Bye(Bye { from: None })), "{body}");
         }
-        assert_eq!(decode(&json!({"tini": 1, "type": "bye", "from": "receiver"})), Some(Bye::from(Side::Receiver)));
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "bye", "from": "receiver"}"#)), Some(Bye::from(Side::Receiver)));
     }
 
     #[test]
     fn a_control_without_optional_fields_decodes() {
-        let decoded = decode(&json!({"tini": 1, "type": "control", "action": "pause"}));
+        let decoded = decode(&json(r#"{"tini": 1, "type": "control", "action": "pause"}"#));
         assert_eq!(decoded, Some(Message::Control(Control { action: Action::Pause, position_ms: None, volume: None })));
     }
 
-    fn play_body() -> Value {
-        json!({"tini": 1, "type": "play", "paths": ["a", "b"], "index": 1, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off"})
+    #[test]
+    fn members_are_read_as_strictly_as_before() {
+        // (unknown members passed over, a member left out its default where it has one)
+        let extra = json(r#"{"tini": 1, "type": "take_back", "why": "bored"}"#);
+        assert_eq!(decode(&extra), Some(Message::TakeBack));
+        let bare = json(r#"{"tini": 1, "type": "play", "paths": ["a"], "index": 0, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off", "tracks": [{}]}"#);
+        assert!(matches!(decode(&bare), Some(Message::Play(p)) if p.tracks == vec![Item::default()]));
+        let nulls = json(r#"{"tini": 1, "type": "ack", "ok": true, "pending": false, "error": null}"#);
+        assert_eq!(decode(&nulls), Some(Message::Ack(Ack { ok: true, pending: false, error: None })));
+        // (a member of another kind refuses the body: a string for a number, a number for a boolean, null for a list,
+        // a fraction for a whole number, one too large for its field)
+        for (key, value) in [
+            ("index", json(r#""0""#)),
+            ("playing", json("1")),
+            ("tracks", JsonElement::default()),
+            ("position_ms", json("1.5")),
+            ("tracks", json(r#"[{"sample_rate": 4294967296}]"#)),
+            ("tracks", json(r#"[{"owner": 7}]"#)),
+        ] {
+            assert_eq!(decode(&with(&play_body(), key, value.clone())), None, "{key}: {value}");
+        }
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "control", "action": "seek", "position_ms": "5"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "control", "action": 3}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1.0, "type": "bye"}"#)), None);
+        // (a whole volume is a number too)
+        let whole = decode(&json(r#"{"tini": 1, "type": "control", "action": "volume", "volume": 1}"#));
+        assert_eq!(whole, Some(Message::Control(Control { action: Action::Volume, position_ms: None, volume: Some(1.0) })));
+    }
+
+    fn play_body() -> JsonElement {
+        json(r#"{"tini": 1, "type": "play", "paths": ["a", "b"], "index": 1, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off"}"#)
     }
 
     #[test]
     fn play_is_checked() {
         assert!(decode(&play_body()).is_some());
         let mut b = play_body();
-        b["paths"] = json!([]);
-        b["index"] = json!(0);
+        b = with(&b, "paths", strings([]));
+        b = with(&b, "index", 0);
         assert_eq!(decode(&b), None);
         let mut b = play_body();
-        b["index"] = json!(2);
+        b = with(&b, "index", 2);
         assert_eq!(decode(&b), None);
         let mut b = play_body();
-        b["paths"] = json!(vec!["x"; MAX_PATHS + 1]);
+        b = with(&b, "paths", strings(vec!["x"; MAX_PATHS + 1]));
         assert_eq!(decode(&b), None);
         let mut b = play_body();
-        b["paths"] = json!(vec!["x"; MAX_PATHS]);
+        b = with(&b, "paths", strings(vec!["x"; MAX_PATHS]));
         assert!(decode(&b).is_some());
         let mut b = play_body();
-        b["paths"] = json!(["a", "y".repeat(MAX_PATH_BYTES + 1)]);
+        b = with(&b, "paths", strings(["a", "y".repeat(MAX_PATH_BYTES + 1).as_str()]));
         assert_eq!(decode(&b), None);
         let mut b = play_body();
-        b["repeat"] = json!("sometimes");
+        b = with(&b, "repeat", "sometimes");
         assert_eq!(decode(&b), None);
         for r in ["off", "all", "one"] {
             let mut b = play_body();
-            b["repeat"] = json!(r);
+            b = with(&b, "repeat", r);
             assert!(decode(&b).is_some());
         }
         let mut b = play_body();
-        b["position_ms"] = json!(u64::MAX);
+        b = with(&b, "position_ms", u64::MAX);
         match decode(&b) {
             Some(Message::Play(p)) => assert_eq!(p.position_ms, MAX_MS),
             other => panic!("{other:?}"),
@@ -436,26 +690,26 @@ mod tests {
 
     #[test]
     fn controls_need_what_they_use() {
-        assert_eq!(decode(&json!({"tini": 1, "type": "control", "action": "seek"})), None);
-        assert_eq!(decode(&json!({"tini": 1, "type": "control", "action": "volume"})), None);
-        assert_eq!(decode(&json!({"tini": 1, "type": "control", "action": "volume", "volume": 1e39})), None);
-        let loud = decode(&json!({"tini": 1, "type": "control", "action": "volume", "volume": 7.0}));
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "control", "action": "seek"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "control", "action": "volume"}"#)), None);
+        assert_eq!(decode(&json(r#"{"tini": 1, "type": "control", "action": "volume", "volume": 1e39}"#)), None);
+        let loud = decode(&json(r#"{"tini": 1, "type": "control", "action": "volume", "volume": 7.0}"#));
         assert_eq!(loud, Some(Message::Control(Control { action: Action::Volume, position_ms: None, volume: Some(1.0) })));
-        let quiet = decode(&json!({"tini": 1, "type": "control", "action": "volume", "volume": -2.0}));
+        let quiet = decode(&json(r#"{"tini": 1, "type": "control", "action": "volume", "volume": -2.0}"#));
         assert_eq!(quiet, Some(Message::Control(Control { action: Action::Volume, position_ms: None, volume: Some(0.0) })));
-        let far = decode(&json!({"tini": 1, "type": "control", "action": "seek", "position_ms": u64::MAX}));
+        let far = decode(&json(&format!(r#"{{"tini": 1, "type": "control", "action": "seek", "position_ms": {}}}"#, u64::MAX)));
         assert_eq!(far, Some(Message::Control(Control { action: Action::Seek, position_ms: Some(MAX_MS), volume: None })));
     }
 
     #[test]
     fn state_is_checked() {
         let mut b = encode(&Message::State(state()));
-        b["volume"] = json!(1e39);
+        b = with(&b, "volume", 1e39);
         assert_eq!(decode(&b), None);
         let mut b = encode(&Message::State(state()));
-        b["volume"] = json!(3.0);
-        b["duration_ms"] = json!(u64::MAX);
-        b["position_ms"] = json!(u64::MAX);
+        b = with(&b, "volume", 3.0);
+        b = with(&b, "duration_ms", u64::MAX);
+        b = with(&b, "position_ms", u64::MAX);
         match decode(&b) {
             Some(Message::State(s)) => {
                 assert_eq!((s.volume, s.duration_ms, s.position_ms), (1.0, MAX_MS, MAX_MS));
@@ -463,7 +717,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let mut b = encode(&Message::State(state()));
-        b["path"] = json!("y".repeat(MAX_PATH_BYTES + 1));
+        b = with(&b, "path", "y".repeat(MAX_PATH_BYTES + 1));
         assert_eq!(decode(&b), None);
     }
 }

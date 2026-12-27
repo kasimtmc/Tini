@@ -1,6 +1,7 @@
 //! Transfers (`transfers`, and the `files.got` event of a download).
 
-use serde_json::Value;
+use crate::json::{array, string, unsigned};
+use kompoz_json::JsonElement;
 
 /// Where a transfer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,18 +28,18 @@ pub struct Transfer {
     pub error: Option<String>,
 }
 
-fn text(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+fn text(v: &JsonElement, key: &str) -> String {
+    string(v.get(key)).unwrap_or_default().to_string()
 }
 
-fn number(v: &Value, key: &str) -> u64 {
-    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+fn number(v: &JsonElement, key: &str) -> u64 {
+    unsigned(v.get(key)).unwrap_or(0)
 }
 
 /// A transfer row, or `None` without an id or with an unknown state.
-pub fn transfer(v: &Value) -> Option<Transfer> {
+pub fn transfer(v: &JsonElement) -> Option<Transfer> {
     let id = text(v, "id");
-    let state = match v.get("state")?.as_str()? {
+    let state = match string(v.get("state"))? {
         "queued" => TransferState::Queued,
         "running" => TransferState::Running,
         "done" => TransferState::Done,
@@ -71,54 +72,58 @@ impl Transfer {
 }
 
 /// The transfer with `id` in a `transfers` result.
-pub fn find_transfer(transfers: &Value, id: &str) -> Option<Transfer> {
+pub fn find_transfer(transfers: &JsonElement, id: &str) -> Option<Transfer> {
     transfers.as_array()?.iter().filter_map(transfer).find(|t| t.id == id)
 }
 
 /// The final paths of a `files.got` event for `transfer_id` among `events`' result.
-pub fn got_paths(events: &Value, transfer_id: &str) -> Option<Vec<String>> {
+pub fn got_paths(events: &JsonElement, transfer_id: &str) -> Option<Vec<String>> {
     let e = events.as_array()?.iter().find(|e| text(e, "event") == "files.got" && text(e, "transfer_id") == transfer_id)?;
-    Some(e.get("paths")?.as_array()?.iter().filter_map(|p| p.as_str().map(String::from)).collect())
+    Some(array(e.get("paths"))?.iter().filter_map(|p| string(Some(p)).map(String::from)).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use kompoz_json::Json;
+
+    fn json(text: &str) -> JsonElement {
+        Json.parse_to_json_element(text)
+    }
 
     #[test]
     fn transfer_rows_and_fraction() {
-        let t = transfer(&json!({
+        let t = transfer(&json(r#"{
             "id": "t1", "device_id": "p1", "name": "a.flac", "files_done": 1, "files_total": 2,
             "bytes_done": 50, "bytes_total": 100, "state": "running", "error": "", "direction": "outgoing", "origin": "api"
-        }))
+        }"#))
         .unwrap();
         assert_eq!((t.id.as_str(), t.files_total, t.state, t.error.as_deref()), ("t1", 2, TransferState::Running, None));
         assert_eq!(t.fraction(), Some(0.5));
         assert_eq!(t.device, "p1");
         assert!(!t.is_finished());
-        assert!(transfer(&json!({ "id": "t1", "state": "odd" })).is_none());
-        let q = transfer(&json!({ "id": "t2", "state": "queued", "bytes_total": 10 })).unwrap();
+        assert!(transfer(&json(r#"{ "id": "t1", "state": "odd" }"#)).is_none());
+        let q = transfer(&json(r#"{ "id": "t2", "state": "queued", "bytes_total": 10 }"#)).unwrap();
         assert_eq!(q.fraction(), None);
-        let f = transfer(&json!({ "id": "t3", "state": "failed", "error": "disk_full" })).unwrap();
+        let f = transfer(&json(r#"{ "id": "t3", "state": "failed", "error": "disk_full" }"#)).unwrap();
         assert!(f.is_finished());
         assert_eq!(f.error.as_deref(), Some("disk_full"));
     }
 
     #[test]
     fn find_transfer_by_id() {
-        let all = json!([{ "id": "t1", "state": "done" }, { "id": "t2", "state": "running" }]);
+        let all = json(r#"[{ "id": "t1", "state": "done" }, { "id": "t2", "state": "running" }]"#);
         assert_eq!(find_transfer(&all, "t2").unwrap().state, TransferState::Running);
         assert!(find_transfer(&all, "t9").is_none());
-        assert!(find_transfer(&json!({}), "t1").is_none());
+        assert!(find_transfer(&json(r#"{}"#), "t1").is_none());
     }
 
     #[test]
     fn got_paths_picks_the_transfer() {
-        let ev = json!([
+        let ev = json(r#"[
             { "event": "files.got", "transfer_id": "t2", "paths": ["/a"] },
             { "event": "files.got", "transfer_id": "t1", "paths": ["/b"] }
-        ]);
+        ]"#);
         assert_eq!(got_paths(&ev, "t1"), Some(vec!["/b".to_string()]));
         assert_eq!(got_paths(&ev, "t9"), None);
     }

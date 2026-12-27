@@ -432,7 +432,7 @@ pub fn streamed_tracks(controller: &str, p: &Play) -> Vec<Option<RemoteTrack>> {
             let name = if item.name.is_empty() { path.rsplit('/').next().unwrap_or_default().to_string() } else { item.name.clone() };
             Some(RemoteTrack {
                 device: device.to_string(),
-                item: serde_json::Value::Null,
+                item: JsonElement::default(),
                 path,
                 name,
                 size: item.size,

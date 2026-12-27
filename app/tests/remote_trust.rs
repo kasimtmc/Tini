@@ -4,9 +4,15 @@
 //! directly (as the relay's thread would); an answer's `play` goes through the relay's thread, so its `ack` is waited
 //! for. The tests share the process's receiver and settings: one at a time.
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
 #[path = "support/fake_relay.rs"]
 #[allow(dead_code)]
 mod fake_relay;
+
+use json::At;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -112,7 +118,7 @@ fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player) {
 fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
     fake.calls("apps.send")
         .iter()
-        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .map(|c| (c.at("params").at("device").str().unwrap().to_string(), decode(&c.at("params").at("body")).expect("a message")))
         .collect()
 }
 
@@ -341,7 +347,7 @@ fn pending_goes_out_before_the_name_is_asked() {
     set_konrul_state(KonrulState::Unknown);
     receiver::handle("a", play());
     let calls = fake.world().calls.clone();
-    let at = |method: &str| calls.iter().position(|c| c["method"] == method);
+    let at = |method: &str| calls.iter().position(|c| c.at("method").str() == Some(method));
     let (ack, devices) = (at("apps.send"), at("devices"));
     assert!(ack.is_some() && devices.is_some(), "{calls:?}");
     assert!(ack < devices, "the controller isn't kept waiting for the name");

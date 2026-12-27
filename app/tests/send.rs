@@ -3,13 +3,18 @@
 //! fake bridge records what it was asked to send and answers Konrul from a script. Its own process: the tests run one
 //! after the other on one UI thread (KompozR's).
 
+#[macro_use]
+#[path = "support/json.rs"]
+mod json;
+
+use json::At;
 use kompoz::named_args;
+use kompoz::prelude::{Json, JsonArray, JsonElement as Value};
 use kompoz::resources::{
     DensityQualifier, LanguageQualifier, RegionQualifier, ResourceEnvironment, StringResource, ThemeQualifier,
     get_string_in, run_blocking,
 };
 use kompoz::test::{KompozTestRule, on_the_ui_thread};
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tini::Res;
@@ -58,10 +63,10 @@ impl Bridge for FakeBridge {
         script().lock().unwrap().sends.push((uris.to_vec(), device.map(String::from)));
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let v: Value = serde_json::from_str(line).ok()?;
-        let id = v["id"].as_u64()?;
+        let v = Json.try_parse_to_json_element(line).ok()?;
+        let id = v.at("id").u64()?;
         let mut s = script().lock().unwrap();
-        let result = match v["method"].as_str()? {
+        let result = match v.at("method").str()? {
             "devices" => match DEVICES.lock().unwrap().clone() {
                 Some(d) => d,
                 None => return None,
@@ -117,8 +122,9 @@ fn setup(devices: Vec<Value>) {
         dir
     });
     *script().lock().unwrap() = Script::default();
-    *DEVICES.lock().unwrap() = Some(Value::Array(devices.clone()));
-    set_konrul_state(KonrulState::Ready(tini_konrul::devices(&Value::Array(devices))));
+    let devices: Value = devices.into_iter().collect::<JsonArray>().into();
+    *DEVICES.lock().unwrap() = Some(devices.clone());
+    set_konrul_state(KonrulState::Ready(tini_konrul::devices(&devices)));
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let root = dir.join(format!("player-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let fake = Fake;

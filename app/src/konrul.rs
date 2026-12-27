@@ -9,15 +9,15 @@
 
 use crate::platform::bridge;
 use kompoz::prelude::*;
-use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tini_konrul::json::string;
 use tini_konrul::{Device, Reason, answer, devices, reason, request_line};
 
 /// Calls Konrul's `method`: its result, or its error code (`not_running` when there is no Konrul to ask).
-pub fn call(method: &str, params: Value) -> Result<Value, String> {
+pub fn call(method: &str, params: impl Into<JsonElement>) -> Result<JsonElement, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let line = request_line(NEXT.fetch_add(1, Ordering::Relaxed), method, params);
     let Some(back) = bridge().konrul_call(&line) else {
@@ -36,7 +36,7 @@ const KEEP_FOR: Duration = Duration::from_secs(30);
 /// The events kept (not `apps.message`: those go to the relay) with when they came, and a signal when an `events`
 /// ask ends.
 struct Kept {
-    events: Mutex<VecDeque<(Instant, Value)>>,
+    events: Mutex<VecDeque<(Instant, JsonElement)>>,
     changed: Condvar,
 }
 
@@ -64,7 +64,7 @@ pub fn poll_events(wait_ms: u64) -> bool {
 }
 
 /// `others` kept, the ones kept too long (or too many) let go.
-fn keep(events: &mut VecDeque<(Instant, Value)>, others: Vec<Value>) {
+fn keep(events: &mut VecDeque<(Instant, JsonElement)>, others: Vec<JsonElement>) {
     let now = Instant::now();
     events.retain(|(at, _)| now.duration_since(*at) < KEEP_FOR);
     events.extend(others.into_iter().map(|e| (now, e)));
@@ -75,23 +75,27 @@ fn keep(events: &mut VecDeque<(Instant, Value)>, others: Vec<Value>) {
 
 /// One `events` ask (its caller holds [`POLLING`]): whether Konrul was asked, its `apps.message` events (for
 /// [`crate::remote::relay::deliver`]), and the other events.
-fn ask_events(wait_ms: u64) -> (bool, Vec<Value>, Vec<Value>) {
-    let answer = call(crate::remote::relay::EVENTS, serde_json::json!({ "wait_ms": wait_ms }));
+fn ask_events(wait_ms: u64) -> (bool, Vec<JsonElement>, Vec<JsonElement>) {
+    let answer = call(
+        crate::remote::relay::EVENTS,
+        build_json_object(|o| {
+            o.put("wait_ms", wait_ms);
+        }),
+    );
     let asked = answer.is_ok();
     let list = match answer {
-        Ok(Value::Array(list)) => list,
+        Ok(JsonElement::Array(list)) => list.to_vec(),
         _ => Vec::new(),
     };
-    let (messages, others): (Vec<Value>, Vec<Value>) = list
-        .into_iter()
-        .partition(|e| e.get("event").and_then(Value::as_str) == Some(crate::remote::relay::MESSAGE_EVENT));
+    let (messages, others): (Vec<JsonElement>, Vec<JsonElement>) =
+        list.into_iter().partition(|e| string(e.get("event")) == Some(crate::remote::relay::MESSAGE_EVENT));
     (asked, messages, others)
 }
 
 /// The first event `wanted` picks: one the relay's listener kept, else from `events` asked here (at most `asks`
 /// times, within `wait`; the rest of those answers is kept as the listener's is, for another download's wait). While the listener's
 /// ask runs, its answer is waited for instead. `None` if none came. Blocking.
-pub fn take_event(wanted: impl Fn(&Value) -> bool, wait: Duration, asks: u32) -> Option<Value> {
+pub fn take_event(wanted: impl Fn(&JsonElement) -> bool, wait: Duration, asks: u32) -> Option<JsonElement> {
     let k = kept();
     let until = Instant::now() + wait;
     let mut asked = 0;
@@ -152,7 +156,7 @@ pub enum KonrulState {
 
 /// Asks Konrul for the paired devices (blocking).
 pub fn read_devices() -> KonrulState {
-    match call("devices", Value::Object(Default::default())) {
+    match call("devices", JsonObject::default()) {
         Ok(v) => KonrulState::Ready(devices(&v)),
         Err(code) => KonrulState::Missing(reason(&code)),
     }

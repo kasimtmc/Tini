@@ -465,7 +465,7 @@ fn repeat_name(r: Repeat) -> &'static str {
 fn fit<T>(entries: Vec<((Key, Item), T)>, index: usize) -> (Vec<((Key, Item), T)>, usize) {
     let size = |e: &((Key, Item), T)| {
         let ((key, item), _) = e;
-        serde_json::to_string(&key.1).map_or(key.1.len() + 2, |s| s.len()) + 1 + serde_json::to_string(item).map_or(0, |s| s.len() + 1)
+        kompoz::json::quote(&key.1).len() + 1 + item.to_json().to_string().len() + 1
     };
     let total: usize = entries.iter().map(size).sum();
     if total <= PLAY_BUDGET && entries.len() <= MAX_PATHS {
@@ -876,7 +876,7 @@ fn remote_track_of(device: &str, s: &State) -> Option<RemoteTrack> {
     };
     Some(RemoteTrack {
         device: owner.to_string(),
-        item: serde_json::Value::Null,
+        item: JsonElement::default(),
         path: s.path.clone(),
         name: s.path.rsplit('/').next().unwrap_or_default().to_string(),
         size: 0,
