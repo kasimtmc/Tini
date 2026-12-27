@@ -1,4 +1,4 @@
-//! The app's settings: the theme and the system's colours, and the desktop's folders, kept in the app's own files
+//! The app's settings: the theme and the system's colours, the UI's language, and the desktop's folders, kept in the app's own files
 //! (`settings.txt`, one `name=value` a line, a folder a `folder=<path>` line each, in their order; a missing or
 //! unknown line keeps its default), a state the UI follows.
 
@@ -16,18 +16,38 @@ pub enum Theme {
     Dark,
 }
 
+/// The UI's language: the system's, or Turkish or English whatever the system says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    System,
+    Turkish,
+    English,
+}
+
+impl Language {
+    /// The language's tag (none: the system's).
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            Language::System => None,
+            Language::Turkish => Some("tr"),
+            Language::English => Some("en"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
     /// The system's colours (made from the wallpaper), else the app's own.
     pub system_colors: bool,
+    pub language: Language,
     /// The folders whose music the desktop reads, in the order they were added (Android's are the system's).
     pub folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { theme: Theme::Auto, system_colors: true, folders: Vec::new() }
+        Settings { theme: Theme::Auto, system_colors: true, language: Language::System, folders: Vec::new() }
     }
 }
 
@@ -49,6 +69,9 @@ impl Settings {
                 ("theme", "dark") => s.theme = Theme::Dark,
                 ("system_colors", "1") => s.system_colors = true,
                 ("system_colors", "0") => s.system_colors = false,
+                ("language", "system") => s.language = Language::System,
+                ("language", "tr") => s.language = Language::Turkish,
+                ("language", "en") => s.language = Language::English,
                 _ => {}
             }
         }
@@ -61,7 +84,8 @@ impl Settings {
             Theme::Light => "light",
             Theme::Dark => "dark",
         };
-        let mut text = format!("theme={theme}\nsystem_colors={}\n", self.system_colors as u8);
+        let language = self.language.tag().unwrap_or("system");
+        let mut text = format!("theme={theme}\nsystem_colors={}\nlanguage={language}\n", self.system_colors as u8);
         for folder in &self.folders {
             // (only paths a line can hold: see `add_folder`)
             if let Some(path) = folder.to_str() {
@@ -194,6 +218,7 @@ mod tests {
         let s = Settings {
             theme: Theme::Dark,
             system_colors: false,
+            language: Language::English,
             folders: vec![PathBuf::from("/home/u/Müzik"), PathBuf::from("/mnt/x y/a=b ")],
         };
         assert_eq!(Settings::parse(&s.text()), s);
@@ -205,5 +230,16 @@ mod tests {
         let s = Settings::parse("theme=purple\nsystem_colors=maybe\nvolume=11\nno equals sign\n");
         assert_eq!(s, Settings::default());
         assert_eq!(Settings::parse("theme=light").theme, Theme::Light);
+    }
+
+    #[test]
+    fn the_language_round_trips_and_defaults_to_the_systems() {
+        for language in [Language::System, Language::Turkish, Language::English] {
+            let s = Settings { language, ..Settings::default() };
+            assert_eq!(Settings::parse(&s.text()).language, language);
+        }
+        assert!(Settings { language: Language::Turkish, ..Settings::default() }.text().contains("language=tr\n"));
+        assert_eq!(Settings::parse("language=de").language, Language::System);
+        assert_eq!(Settings::parse("theme=dark").language, Language::System);
     }
 }

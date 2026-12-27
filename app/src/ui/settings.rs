@@ -1,9 +1,9 @@
 //! The settings screen (Sergi's look): the desktop's folders ([`crate::ui::folders`]); the theme (automatic, light,
-//! dark) and the system's colours, kept at once; about the app: its version (the repository's `VERSION`), its
+//! dark), the system's colours and the UI's language (the system's, Turkish, English), kept at once; about the app: its version (the repository's `VERSION`), its
 //! licence and where its source is.
 
 use crate::Res;
-use crate::settings::{self, Theme};
+use crate::settings::{self, Language, Theme};
 use crate::ui::shell::BackBar;
 use kompoz::prelude::*;
 use std::rc::Rc;
@@ -47,6 +47,7 @@ pub fn SettingsScreen() {
                     s.system_colors,
                     Rc::new(|v| settings::change(|s| s.system_colors = v)),
                 );
+                LanguageChoice(s.language);
                 Heading(string_resource(Res::string::settings_about()));
                 Item(
                     string_resource(Res::string::app_name()),
@@ -113,6 +114,33 @@ fn Toggle(title: String, info: String, on: bool, set: Rc<dyn Fn(bool)>) {
     );
 }
 
+/// The UI's language: the system's, or Turkish or English (each named in its own language, whatever the UI's). A
+/// wide window: the title and the chips in a row; a narrow one: the chips under the title, wrapping.
+#[kompozable]
+fn LanguageChoice(now: Language) {
+    let values = vec![
+        (string_resource(Res::string::language_system()), now == Language::System),
+        ("Türkçe".to_string(), now == Language::Turkish),
+        ("English".to_string(), now == Language::English),
+    ];
+    let pick: Rc<dyn Fn(usize)> =
+        Rc::new(|i| settings::change(|s| s.language = [Language::System, Language::Turkish, Language::English][i]));
+    let title = string_resource(Res::string::language());
+    if crate::ui::shell::window_width_dp() < crate::ui::shell::WIDE_FROM_DP {
+        Choice(title, values, pick);
+        return;
+    }
+    Row(
+        modifier = Modifier.fill_max_width().padding_hv(16.dp(), 12.dp()),
+        vertical_alignment = Alignment::CenterVertically,
+        horizontal_arrangement = Arrangement::spaced_by(8.dp()),
+        content = move || {
+            Text(title.clone(), style = MaterialTheme::typography().body_large, modifier = Modifier.weight(1.0));
+            Chips(values.clone(), pick.clone());
+        },
+    );
+}
+
 /// A setting with a few values: its title, the values as chips (`pick` gets the tapped one's place).
 #[kompozable]
 fn Choice(title: String, values: Vec<(String, bool)>, pick: Rc<dyn Fn(usize)>) {
@@ -122,12 +150,16 @@ fn Choice(title: String, values: Vec<(String, bool)>, pick: Rc<dyn Fn(usize)>) {
         FlowRow(
             modifier = Modifier.padding_sides(top = 8.dp()),
             horizontal_arrangement = Arrangement::spaced_by(8.dp()),
-            content = move || {
-                for (i, (name, on)) in values.clone().into_iter().enumerate() {
-                    let pick = pick.clone();
-                    FilterChip(selected = on, on_click = move || pick(i), label = move || Text(name.clone()));
-                }
-            },
+            content = move || Chips(values.clone(), pick.clone()),
         );
     });
+}
+
+/// The values as chips, the picked one selected (`pick` gets the tapped one's place).
+#[kompozable]
+fn Chips(values: Vec<(String, bool)>, pick: Rc<dyn Fn(usize)>) {
+    for (i, (name, on)) in values.into_iter().enumerate() {
+        let pick = pick.clone();
+        FilterChip(selected = on, on_click = move || pick(i), label = move || Text(name.clone()));
+    }
 }

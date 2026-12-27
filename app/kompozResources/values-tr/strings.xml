@@ -65,6 +65,8 @@
     <string name="settings_theme_dark">Koyu</string>
     <string name="settings_system_colors">Sistem renkleri</string>
     <string name="settings_system_colors_info">Duvar kâğıdından gelen sistem renkleri</string>
+    <string name="language">Dil</string>
+    <string name="language_system">Sistem dili</string>
     <string name="settings_about">Hakkında</string>
     <string name="settings_version">Sürüm %1$s</string>
     <string name="settings_licence">Lisans</string>

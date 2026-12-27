@@ -42,6 +42,19 @@ pub fn App() {
         (false, true) => dark_color_scheme(),
         (false, false) => light_color_scheme(),
     };
+    // (a language chosen: the app's texts, KompozR's and Material's in it whatever the system's; resources are
+    // picked by LocalStrings' locale)
+    let mut chosen = Vec::new();
+    if let Some(tag) = s.language.tag() {
+        chosen.push(kompoz::ui::strings::LocalStrings.provides(kompoz::ui::strings::Strings::for_language(tag)));
+        chosen.push(LocalLayoutDirection.provides(LayoutDirection::Ltr));
+    }
+    KompozitionLocalProvider(&chosen, move || Themed(scheme));
+}
+
+/// The app in its colours.
+#[kompozable]
+fn Themed(scheme: ColorScheme) {
     MaterialTheme(color_scheme = scheme, content = move || {
         // (transparent: the shell lays the ground, and on the desktop the window's frosted glass shows through;
         // a transparent color is no role of the scheme, so its content color is named: else text and icons go black)

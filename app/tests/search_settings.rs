@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use tini::Res;
 use tini::platform::{Bridge, Permission, install_bridge};
 use tini::player::{Backend, BackendState, Player, install_player};
-use tini::settings::Theme;
+use tini::settings::{Language, Theme};
 use tini_library::{Library, Track};
 
 struct FakeBridge {
@@ -138,13 +138,18 @@ fn setup() -> Fake {
 
 /// The string as the test host shows it (in English, whatever the machine's language).
 fn text(r: StringResource) -> String {
-    let english = ResourceEnvironment::new(
-        LanguageQualifier::new("en"),
+    text_in("en", r)
+}
+
+/// The string in `language`.
+fn text_in(language: &str, r: StringResource) -> String {
+    let environment = ResourceEnvironment::new(
+        LanguageQualifier::new(language),
         RegionQualifier::new(""),
         ThemeQualifier::select_by_value(false),
         DensityQualifier::Mdpi,
     );
-    run_blocking(get_string_in(&english, &r)).unwrap()
+    run_blocking(get_string_in(&environment, &r)).unwrap()
 }
 
 /// Waits (the clock advancing: the library is read, and searched, on a worker) until `t` shows.
@@ -289,6 +294,54 @@ fn theme_setting_persists() {
         rule.wait_for_idle();
         tini::settings::reload();
         assert_eq!(tini::settings::get().theme, Theme::Light);
+    });
+}
+
+#[test]
+fn language_setting_overrides_the_systems() {
+    on_the_ui_thread(|| {
+        setup();
+        tini::settings::change(|s| s.language = Language::System);
+        let rule = KompozTestRule::new(tini::App);
+        // A Turkish system: the app in Turkish.
+        rule.host().set_strings(kompoz::ui::strings::Strings::for_language("tr"));
+        wait_for_text(&rule, "Sezen Aksu");
+        rule.on_node_with_content_description(&text_in("tr", Res::string::settings())).perform_click();
+        wait_for_text(&rule, &text_in("tr", Res::string::language()));
+        rule.on_node_with_text(&text_in("tr", Res::string::settings_theme_dark())).assert_exists();
+        rule.on_node_with_text(&text_in("tr", Res::string::language_system())).assert_exists();
+        // English chosen: English at once, kept.
+        rule.on_node_with_text("English").perform_scroll_to().perform_click();
+        wait_for_text(&rule, &text(Res::string::language()));
+        rule.on_node_with_text(&text(Res::string::settings_theme_dark())).assert_exists();
+        rule.on_node_with_text(&text_in("tr", Res::string::settings_theme_dark())).assert_does_not_exist();
+        // (the chips name their languages in their own, whatever the UI's)
+        rule.on_node_with_text("Türkçe").assert_exists();
+        assert_eq!(tini::settings::get().language, Language::English);
+        tini::settings::reload();
+        assert_eq!(tini::settings::get().language, Language::English);
+        let file = std::fs::read_to_string(dir().join("data").join("settings.txt")).unwrap();
+        assert!(file.contains("language=en"), "{file}");
+        // The system's again: Turkish again.
+        rule.on_node_with_text(&text(Res::string::language_system())).perform_scroll_to().perform_click();
+        wait_for_text(&rule, &text_in("tr", Res::string::language()));
+        rule.on_node_with_text(&text_in("tr", Res::string::settings_theme_dark())).assert_exists();
+        assert_eq!(tini::settings::get().language, Language::System);
+    });
+}
+
+#[test]
+fn language_chips_beside_the_title_in_a_wide_window() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::with_viewport(tini::App, kompoz::prelude::IntSize::new(1000, 800));
+        wait_for_text(&rule, "Sezen Aksu");
+        rule.on_node_with_content_description(&text(Res::string::settings())).perform_click();
+        wait_for_text(&rule, &text(Res::string::language()));
+        let title = rule.on_node_with_text(&text(Res::string::language())).get_unclipped_bounds_in_root();
+        let chip = rule.on_node_with_text("English").get_unclipped_bounds_in_root();
+        assert!((title.center().y - chip.center().y).abs() < 2.0, "{title:?} {chip:?}");
+        assert!(chip.left > title.right, "{title:?} {chip:?}");
     });
 }
 
