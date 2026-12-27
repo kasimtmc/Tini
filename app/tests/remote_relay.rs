@@ -92,6 +92,9 @@ fn error_codes_map() {
         ("device_offline", RelayError::Offline),
         ("app_missing", RelayError::AppMissing),
         ("too_big", RelayError::TooBig),
+        ("not_running", RelayError::NotRunning),
+        ("timeout", RelayError::Timeout),
+        ("not_allowed", RelayError::NotAllowed),
         ("not_ready", RelayError::Konrul),
         ("whatever", RelayError::Konrul),
     ];
@@ -113,15 +116,25 @@ fn error_codes_map() {
     }
     assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::AppMissing));
     assert!(!relay::has_tini("b"));
+    // (Tını there and not running: refused without `open`, delivered with it)
+    {
+        let mut w = fake.world();
+        let b = w.devices.get_mut("b").unwrap();
+        b.tini = true;
+        b.running = false;
+    }
+    assert!(relay::has_tini("b"));
+    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::NotRunning));
+    assert_eq!(relay::send("b", &Message::Bye, true), Ok(()));
     // (Konrul's refusals leave the relay on)
     assert!(relay::available());
 }
 
 #[test]
-fn old_konrul_is_unavailable() {
+fn konrul_without_the_feature_is_unavailable() {
     let _one = one();
     let (fake, got) = setup();
-    fake.world().api = 5;
+    fake.world().relay = false;
     fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) }));
     assert!(!relay::available());
     assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Konrul));
@@ -136,16 +149,15 @@ fn old_konrul_is_unavailable() {
 }
 
 #[test]
-fn konrul_without_apps_is_unavailable() {
+fn has_reads_installed() {
     let _one = one();
     let (fake, _) = setup();
-    // (API 6 said, the relay not there: the first refusal turns it off)
-    fake.world().send_error = Some("unknown_method".into());
-    assert!(relay::available());
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Konrul));
-    assert!(!relay::available());
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Konrul));
-    assert_eq!(fake.calls("apps.send").len(), 1);
+    assert!(relay::has_tini("b"));
+    fake.world().devices.get_mut("b").unwrap().tini = false;
+    assert!(!relay::has_tini("b"));
+    // (a Konrul refusing, or an answer of another shape: no)
+    assert!(!relay::has_tini("nobody"));
+    assert_eq!(fake.calls("apps.has").len(), 3);
 }
 
 #[test]
@@ -247,10 +259,10 @@ fn transfer_waits_for_the_listeners_ask() {
 fn konrul_gone_is_asked_anew() {
     let _one = one();
     let (fake, _) = setup();
-    fake.world().api = 5;
+    fake.world().relay = false;
     assert!(!relay::available());
     // (a new Konrul connection: asked again)
-    fake.world().api = 6;
+    fake.world().relay = true;
     relay::forget();
     assert!(relay::available());
     assert_eq!(fake.calls("status").len(), 2);

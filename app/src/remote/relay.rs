@@ -1,8 +1,7 @@
-//! What this Tını says to another device's Tını, through Konrul's app-message relay (Konrul's API 6): a message sent
-//! to Tını on a paired device ([`send`]), whether Tını is there ([`has_tini`]), and the messages that come, read
-//! from Konrul's `events` and handed to one handler ([`on_message`]). The relay is used only while Konrul says its API
-//! is 6 or later ([`available`]); a Konrul that refuses the relay's methods anyway turns it off until Konrul is
-//! asked anew. Konrul's names for all this are kept here alone: they are Konrul's call, and may change when it ships.
+//! What this Tını says to another device's Tını, through Konrul's app-message relay: a message sent to Tını on a
+//! paired device ([`send`]), whether Tını is there ([`has_tini`]), and the messages that come, read from Konrul's
+//! `events` and handed to one handler ([`on_message`]). The relay is used only while Konrul's `status` lists it among
+//! its `features` ([`available`]). Konrul's names for all this are kept here alone.
 //!
 //! Every call blocks (up to 25 s): on a worker, never on the UI thread. The logs say error codes and counts, never a
 //! device, a path or a body.
@@ -16,31 +15,29 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tini_konrul::{Message, decode, encode};
 
-/// Konrul's method for what it is and its API's version (`{"api_version": n, …}`).
+/// Konrul's method for what it is and what it can (`{"features": [...], …}`).
 pub const STATUS: &str = "status";
-/// Konrul's method: `{device, app, body, open}` → ok, or one of the codes below.
+/// The feature in `status`'s `features` that says the relay is there.
+pub const FEATURE: &str = "apps.relay";
+/// Konrul's method: `{device, app, body, open}` → `{}` once delivered, or one of the codes below.
 pub const SEND: &str = "apps.send";
-/// Konrul's method: `{device, app}` → whether the app is on the device (a bool, or `{has, version}`).
+/// Konrul's method: `{device, app}` → `{installed, running}`.
 pub const HAS: &str = "apps.has";
 /// Konrul's long-poll of its events (`{wait_ms}` → a list).
 pub const EVENTS: &str = "events";
-/// The event of a message for this app: `{"event": "apps.message", "device", "body"}`.
+/// The event of a message for this app: `{"event": "apps.message", "device", "app", "body"}` (`app`: the sender's).
 pub const MESSAGE_EVENT: &str = "apps.message";
 /// The app's name in the relay, here and there.
 pub const APP: &str = "tini";
-/// Konrul's API version from which the relay is there.
-pub const API_VERSION: u64 = 6;
 
 /// Konrul's answers to [`SEND`] besides ok.
 pub const NOT_PAIRED: &str = "not_paired";
 pub const DEVICE_OFFLINE: &str = "device_offline";
 pub const APP_MISSING: &str = "app_missing";
 pub const TOO_BIG: &str = "too_big";
-/// What Konrul says to a method it doesn't have.
-pub const UNKNOWN_METHOD: &str = "unknown_method";
-
-/// The protocol this Tını speaks (the bodies' `tini`): a device's Tını speaking another isn't used.
-const PROTOCOL: u64 = 1;
+pub const NOT_RUNNING: &str = "not_running";
+pub const TIMEOUT: &str = "timeout";
+pub const NOT_ALLOWED: &str = "not_allowed";
 
 /// How long a Konrul without the relay is believed before it is asked again (it may be updated meanwhile).
 const RECHECK: Duration = Duration::from_secs(60);
@@ -60,6 +57,12 @@ pub enum RelayError {
     AppMissing,
     /// The body is larger than Konrul carries.
     TooBig,
+    /// Tını is there and not running, and it wasn't asked to be opened.
+    NotRunning,
+    /// The other Konrul didn't confirm the delivery in time (20 s).
+    Timeout,
+    /// Konrul doesn't let this app use the relay.
+    NotAllowed,
     /// Konrul can't be asked, has no relay, or failed otherwise.
     Konrul,
 }
@@ -72,6 +75,9 @@ impl RelayError {
             DEVICE_OFFLINE => RelayError::Offline,
             APP_MISSING => RelayError::AppMissing,
             TOO_BIG => RelayError::TooBig,
+            NOT_RUNNING => RelayError::NotRunning,
+            TIMEOUT => RelayError::Timeout,
+            NOT_ALLOWED => RelayError::NotAllowed,
             _ => RelayError::Konrul,
         }
     }
@@ -84,8 +90,8 @@ fn known() -> MutexGuard<'static, Option<(bool, Instant)>> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether Konrul has the relay (its API is [`API_VERSION`] or later): asked once per Konrul (`status`), a "no"
-/// asked again after a minute. False when Konrul can't be asked. Blocking.
+/// Whether Konrul has the relay (its `status`'s `features` hold [`FEATURE`]; none said: no): asked once per Konrul, a
+/// "no" asked again after a minute. False when Konrul can't be asked. Blocking.
 pub fn available() -> bool {
     if let Some((on, at)) = *known()
         && (on || at.elapsed() < RECHECK)
@@ -93,7 +99,10 @@ pub fn available() -> bool {
         return on;
     }
     let Ok(status) = call(STATUS, json!({})) else { return false };
-    let on = status.get("api_version").and_then(Value::as_u64).is_some_and(|v| v >= API_VERSION);
+    let on = status
+        .get("features")
+        .and_then(Value::as_array)
+        .is_some_and(|features| features.iter().any(|f| f.as_str() == Some(FEATURE)));
     *known() = Some((on, Instant::now()));
     on
 }
@@ -103,11 +112,6 @@ pub fn forget() {
     *known() = None;
 }
 
-/// A Konrul that said API 6 and refused the relay's method: no relay, until it is asked again.
-fn turn_off() {
-    *known() = Some((false, Instant::now()));
-}
-
 /// Sends `message` to Tını on `device` (a Konrul device id); `open` asks Konrul to start Tını there first. Nothing
 /// is sent while the relay isn't [`available`]. Blocking.
 pub fn send(device: &str, message: &Message, open: bool) -> Result<(), RelayError> {
@@ -115,58 +119,19 @@ pub fn send(device: &str, message: &Message, open: bool) -> Result<(), RelayErro
         return Err(RelayError::Konrul);
     }
     let params = json!({ "device": device, "app": APP, "body": encode(message), "open": open });
-    let code = match call(SEND, params) {
-        Ok(answer) => match refusal(&answer) {
-            None => return Ok(()),
-            Some(code) => code,
-        },
-        Err(code) => code,
-    };
-    if code == UNKNOWN_METHOD {
-        turn_off();
-    }
+    let Err(code) = call(SEND, params) else { return Ok(()) };
     bridge().log(&format!("relay: send failed ({code})"));
     Err(RelayError::from_code(&code))
 }
 
-/// A refusal Konrul gave as its result rather than as an error (`"not_paired"`, `{"status": "not_paired"}`).
-fn refusal(answer: &Value) -> Option<String> {
-    let said = match answer {
-        Value::String(s) => Some(s.as_str()),
-        Value::Object(o) => o.get("status").or_else(|| o.get("error")).and_then(Value::as_str),
-        _ => None,
-    };
-    said.filter(|s| *s != "ok" && !s.is_empty()).map(str::to_string)
-}
-
-/// Whether Tını is on `device`, speaking this Tını's protocol (when Konrul says which). False while the relay
-/// isn't [`available`] or Konrul can't tell. Blocking.
+/// Whether Tını is installed on `device` (running or not: a send with `open` starts it). False while the relay isn't
+/// [`available`] or Konrul can't tell. Blocking.
 pub fn has_tini(device: &str) -> bool {
     if !available() {
         return false;
     }
-    match call(HAS, json!({ "device": device, "app": APP })) {
-        Ok(answer) => installed(&answer),
-        Err(code) => {
-            if code == UNKNOWN_METHOD {
-                turn_off();
-            }
-            false
-        }
-    }
-}
-
-/// Konrul's [`HAS`] answer: `true`, or `{"has": true, "version": 1}` (the version, when given, must be ours).
-fn installed(answer: &Value) -> bool {
-    match answer {
-        Value::Bool(has) => *has,
-        Value::Object(o) => {
-            let has = o.get("has").or_else(|| o.get("installed")).and_then(Value::as_bool).unwrap_or(false);
-            let version = o.get("version").or_else(|| o.get("tini")).and_then(Value::as_u64);
-            has && version.is_none_or(|v| v == PROTOCOL)
-        }
-        _ => false,
-    }
+    call(HAS, json!({ "device": device, "app": APP }))
+        .is_ok_and(|answer| answer.get("installed").and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// A message from another device's Tını, as the handler gets it.

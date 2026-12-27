@@ -1,5 +1,5 @@
-//! A fake Konrul with the app-message relay (API 6): a bridge whose `konrul_call` answers `status`, `apps.send`,
-//! `apps.has` and `events` for in-process "devices". The process is one Tını at a time: `as_device` says which
+//! A fake Konrul with the app-message relay (`features` holding "apps.relay"): a bridge whose `konrul_call` answers
+//! `status`, `apps.send`, `apps.has` and `events` for in-process "devices", as Konrul's contract says. The process is one Tını at a time: `as_device` says which
 //! device it is now; what one device sends is queued as an `apps.message` event for the other, given by `events`
 //! when the fake is that device. Every request is recorded.
 
@@ -17,6 +17,8 @@ pub struct Device {
     pub online: bool,
     /// Tını is installed there.
     pub tini: bool,
+    /// Tını runs there (else a send without `open` is refused `not_running`).
+    pub running: bool,
     /// Its events not asked for yet.
     pub queue: VecDeque<Value>,
 }
@@ -26,8 +28,8 @@ pub struct Device {
 pub struct World {
     /// The device this process is.
     pub me: String,
-    /// The API version `status` reports.
-    pub api: u64,
+    /// Whether `status` reports the relay (`features` holding "apps.relay").
+    pub relay: bool,
     pub devices: HashMap<String, Device>,
     /// An error code every `apps.send` answers (Konrul's own refusals).
     pub send_error: Option<String>,
@@ -50,12 +52,12 @@ impl FakeRelay {
         self.world.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A fresh world: devices `a` and `b`, paired, online, both with Tını; this process is `a`; API 6.
+    /// A fresh world: devices `a` and `b`, paired, online, both with Tını running; this process is `a`; the relay on.
     pub fn reset(&self) {
         let mut w = self.world();
-        *w = World { me: "a".into(), api: 6, ..World::default() };
+        *w = World { me: "a".into(), relay: true, ..World::default() };
         for id in ["a", "b"] {
-            w.devices.insert(id.into(), Device { paired: true, online: true, tini: true, queue: VecDeque::new() });
+            w.devices.insert(id.into(), Device { paired: true, online: true, tini: true, running: true, queue: VecDeque::new() });
         }
     }
 
@@ -85,8 +87,11 @@ impl FakeRelay {
         }
         let p = &request["params"];
         match request["method"].as_str().unwrap_or_default() {
-            "status" => Ok(json!({ "api_version": w.api, "ready": true, "device_id": w.me })),
-            _ if w.api < 6 => Err("unknown_method".into()),
+            "status" => {
+                let features: Vec<&str> = if w.relay { vec!["files.stream", "apps.relay"] } else { vec!["files.stream"] };
+                Ok(json!({ "api_version": 6, "ready": true, "device_id": w.me, "features": features }))
+            }
+            "apps.send" | "apps.has" if !w.relay => Err("unknown_method".into()),
             "apps.send" => {
                 if let Some(code) = w.send_error.clone() {
                     return Err(code);
@@ -104,12 +109,20 @@ impl FakeRelay {
                 if !d.tini || p["app"] != "tini" {
                     return Err("app_missing".into());
                 }
-                d.queue.push_back(json!({ "event": "apps.message", "device": me, "body": body }));
+                if !d.running && p["open"] != true {
+                    return Err("not_running".into());
+                }
+                d.queue.push_back(json!({ "event": "apps.message", "device": me, "app": "tini", "body": body }));
                 Ok(json!({}))
             }
             "apps.has" => {
                 let to = p["device"].as_str().unwrap_or_default();
-                Ok(json!(w.devices.get(to).is_some_and(|d| d.paired && d.online && d.tini) && p["app"] == "tini"))
+                let d = w.devices.get(to).filter(|d| d.paired).ok_or("not_paired")?;
+                if !d.online {
+                    return Err("device_offline".into());
+                }
+                let installed = d.tini && p["app"] == "tini";
+                Ok(json!({ "installed": installed, "running": installed && d.running }))
             }
             "events" => {
                 let me = w.me.clone();

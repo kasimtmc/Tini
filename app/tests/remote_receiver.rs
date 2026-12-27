@@ -105,7 +105,7 @@ fn tracks() -> Vec<Track> {
 fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player, Fake) {
     let fake = fake_relay::install();
     fake.as_device("b");
-    fake.world().devices.insert("c".into(), fake_relay::Device { paired: true, online: true, tini: true, ..Default::default() });
+    fake.world().devices.insert("c".into(), fake_relay::Device { paired: true, online: true, tini: true, running: true, ..Default::default() });
     relay::forget();
     receiver::reset();
     tini::library::install_library(Library::new(tracks()));

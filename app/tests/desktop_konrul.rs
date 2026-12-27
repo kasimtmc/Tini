@@ -333,8 +333,8 @@ fn relay_messages_come_through_the_socket() {
         let _konrul = fake(|r| match r["method"].as_str() {
             Some("status") => {
                 let body = tini_konrul::encode(&tini_konrul::Message::Bye);
-                let message = json!({ "event": "apps.message", "device": "p1", "body": body });
-                vec![result(r, json!({ "api_version": 6, "ready": true })), message.to_string()]
+                let message = json!({ "event": "apps.message", "device": "p1", "app": "tini", "body": body });
+                vec![result(r, json!({ "api_version": 6, "ready": true, "features": ["apps.relay"] })), message.to_string()]
             }
             _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
         });
