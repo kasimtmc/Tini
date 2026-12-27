@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The index file's first line (another one: the file is ignored).
-const HEADER: &str = "tini-library-index 1";
+const HEADER: &str = "tini-library-index 2";
 
 /// What a music file's tags say, as the library keeps it (none / 0: unknown).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,10 @@ pub struct Tags {
     pub duration_ms: u64,
     /// The MIME type the file's contents say (an `.ogg`'s Opus or Vorbis); empty: its extension decides.
     pub mime: String,
+    /// Its sound: samples a second, bits a sample (lossless files), bits a second.
+    pub sample_rate: u32,
+    pub bits_per_sample: u32,
+    pub bitrate: u32,
 }
 
 /// One file of the index.
@@ -108,6 +112,9 @@ impl Index {
                 t.year.to_string(),
                 t.duration_ms.to_string(),
                 escape(&t.mime),
+                t.sample_rate.to_string(),
+                t.bits_per_sample.to_string(),
+                t.bitrate.to_string(),
             ];
             out.push_str(&fields.join("\t"));
             out.push('\n');
@@ -127,7 +134,7 @@ impl Index {
         let mut entries = HashMap::new();
         for line in lines.filter(|l| !l.is_empty()) {
             let f: Vec<&str> = line.split('\t').collect();
-            if f.len() != 13 {
+            if f.len() != 16 {
                 return None;
             }
             let text = |i: usize| unescape(f[i]);
@@ -142,6 +149,9 @@ impl Index {
                 year: f[10].parse().ok()?,
                 duration_ms: f[11].parse().ok()?,
                 mime: text(12)?,
+                sample_rate: f[13].parse().ok()?,
+                bits_per_sample: f[14].parse().ok()?,
+                bitrate: f[15].parse().ok()?,
             };
             let path = text(0)?;
             if !path.starts_with('/') {
@@ -206,11 +216,16 @@ mod tests {
             year: 1987,
             duration_ms: 1234,
             mime: "audio/flac".into(),
+            sample_rate: 44100,
+            bits_per_sample: 16,
+            bitrate: 0,
         };
         ix.insert("/m/a.flac".into(), Entry { root: "/m".into(), size: 9, mtime_ns: 77, tags });
         assert_eq!(Index::parse(&ix.text()), Some(ix.clone()));
         let text = ix.text();
         assert_eq!(Index::parse(&text[..text.len() - 3]), None);
         assert_eq!(Index::parse("garbage\n"), None);
+        // (an index of the version before, without the sound: read again)
+        assert_eq!(Index::parse(&text.replacen("tini-library-index 2", "tini-library-index 1", 1)), None);
     }
 }

@@ -39,6 +39,9 @@ pub fn read_tags(path: &Path) -> Option<Tags> {
         year: t.year().and_then(|y| u32::try_from(y).ok()).unwrap_or(0),
         duration_ms: t.duration_ms().and_then(|d| u64::try_from(d).ok()).unwrap_or(0),
         mime: mime.to_string(),
+        sample_rate: t.sample_rate().unwrap_or(0),
+        bits_per_sample: t.bits_per_sample().unwrap_or(0),
+        bitrate: t.bitrate().unwrap_or(0),
     })
 }
 
@@ -195,6 +198,9 @@ pub fn track_of(path: &str, e: &Entry) -> Track {
         disc: t.disc,
         duration_ms: t.duration_ms,
         year: t.year,
+        sample_rate: t.sample_rate,
+        bits_per_sample: t.bits_per_sample,
+        bitrate: t.bitrate,
         ..Track::default()
     }
 }
