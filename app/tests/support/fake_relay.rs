@@ -45,6 +45,8 @@ pub struct World {
     pub unasks: Vec<u64>,
     /// What the bridge was told of playing for a controller (`Bridge::serve`), in order.
     pub serving: Vec<bool>,
+    /// Konrul isn't there (closed, restarting): every request fails as an unreachable socket does.
+    pub down: bool,
 }
 
 /// The largest body the fake relays (Konrul's cap).
@@ -176,6 +178,10 @@ impl Bridge for FakeBridge {
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
         let request: Value = serde_json::from_str(line).ok()?;
+        if self.0.world().down {
+            self.0.world().calls.push(request);
+            return None;
+        }
         let id = request["id"].clone();
         Some(match self.0.answer(&request) {
             Ok(result) => json!({ "id": id, "result": result }),

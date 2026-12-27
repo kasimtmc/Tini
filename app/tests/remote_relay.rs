@@ -149,6 +149,20 @@ fn konrul_without_the_feature_is_unavailable() {
 }
 
 #[test]
+fn the_listener_finds_konrul_again_as_soon_as_it_is_back() {
+    let _one = one();
+    let (fake, got) = setup();
+    // (Konrul closed, or restarting: the listener can't ask)
+    fake.world().down = true;
+    assert!(!relay::listen_once());
+    // (back: the listener's next ask reaches it, not a minute later, as other devices find this Tını only while it asks)
+    fake.world().down = false;
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::TakeBack) }));
+    assert!(relay::listen_once());
+    assert_eq!(handled(&got, 1), vec![("b".to_string(), Message::TakeBack)]);
+}
+
+#[test]
 fn has_reads_installed() {
     let _one = one();
     let (fake, _) = setup();

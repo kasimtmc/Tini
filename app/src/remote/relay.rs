@@ -83,31 +83,32 @@ impl RelayError {
     }
 }
 
-/// Whether the relay is there, and when that was learnt; `None`: Konrul not asked yet (or anew).
-static KNOWN: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+/// Whether the relay is there, when that was learnt, and whether Konrul answered (a "no" of a Konrul that couldn't
+/// be asked: false); `None`: Konrul not asked yet (or anew).
+static KNOWN: Mutex<Option<(bool, Instant, bool)>> = Mutex::new(None);
 
-fn known() -> MutexGuard<'static, Option<(bool, Instant)>> {
+fn known() -> MutexGuard<'static, Option<(bool, Instant, bool)>> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether Konrul has the relay (its `status`'s `features` hold [`FEATURE`]; none said: no): asked once per Konrul, a
 /// "no" asked again after a minute. False when Konrul can't be asked (a "no" as well). Blocking.
 pub fn available() -> bool {
-    if let Some((on, at)) = *known()
+    if let Some((on, at, _)) = *known()
         && (on || at.elapsed() < RECHECK)
     {
         return on;
     }
     let Ok(status) = call(STATUS, json!({})) else {
         // (no Konrul to ask: a "no" too, asked again after a minute, not at each look)
-        *known() = Some((false, Instant::now()));
+        *known() = Some((false, Instant::now(), false));
         return false;
     };
     let on = status
         .get("features")
         .and_then(Value::as_array)
         .is_some_and(|features| features.iter().any(|f| f.as_str() == Some(FEATURE)));
-    *known() = Some((on, Instant::now()));
+    *known() = Some((on, Instant::now(), true));
     on
 }
 
@@ -241,6 +242,11 @@ pub(crate) fn redeliver(device: &str, message: Message) {
 /// the handler; false, asking nothing, while no handler is set or the relay isn't [`available`], and when Konrul
 /// couldn't be asked. Blocking.
 pub fn listen_once() -> bool {
+    // (a Konrul that couldn't be asked is asked again at once: another device reaches this Tını only while it asks,
+    // so a Konrul restarted is found at the listener's next ask, not a minute later)
+    if matches!(*known(), Some((false, _, false))) {
+        forget();
+    }
     if handler().is_none() || !available() {
         return false;
     }
