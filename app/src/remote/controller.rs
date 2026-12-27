@@ -173,6 +173,11 @@ fn steering_state() -> &'static MutableState<bool> {
     STATE.get_or_init(|| mutable_state_of(false))
 }
 
+/// Whether this Tını plays on (or hands music to, or takes it back from) another device now. Any thread.
+pub fn away() -> bool {
+    controller().phase != Phase::Here
+}
+
 /// Where the music plays now. Read in a composition, that composition runs again when it changes.
 pub fn output() -> Output {
     output_state().get()
@@ -382,7 +387,8 @@ fn fit(paths: Vec<String>, index: usize) -> (Vec<String>, usize) {
 ///
 /// A device: the current track must be its own (else nothing happens; [`choices`] lists only that one). Its entries
 /// of the queue go to it, from the current one at its position; this device's player pauses. A remote played on
-/// another device is let go first.
+/// another device is let go first, and so is a controller this Tını plays for ([`super::receiver::hand_on`]: what
+/// plays is this device's own from then on, and that controller is told `bye` before the `play` goes).
 ///
 /// None: the remote is asked for the music back (`take_back`), and it plays on here from where it was there (a lost
 /// remote: from where it was last known, at once). A handoff still awaiting its answer is called off.
@@ -427,6 +433,10 @@ pub fn choose(device: Option<String>) {
         return;
     }
     let Some(play) = handoff(p, &device, None, p.position_ms()) else { return };
+    // (this Tını playing for a controller: that session ends, what plays is handed on, the controller told first)
+    if let Some(old) = super::receiver::hand_on(p) {
+        send_later(&old, Bye::from(Side::Receiver));
+    }
     // (from another remote: as it played there)
     let playing = match c.phase {
         Phase::Here => p.is_playing(),
@@ -497,7 +507,14 @@ pub fn stand_down() {
     let mut c = controller();
     let device = c.device.clone();
     match c.phase {
-        Phase::Here => return,
+        Phase::Here => {
+            // (a remote's music coming back here, not applied yet: the receiver's music plays instead)
+            if !c.commands.is_empty() {
+                c.commands.clear();
+                publish(&c);
+            }
+            return;
+        }
         Phase::Asking => send_later(&device, Bye::from(Side::Controller)),
         Phase::Remote => send_later(&device, Message::TakeBack),
         // (asked already)

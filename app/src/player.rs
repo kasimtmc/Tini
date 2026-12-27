@@ -793,6 +793,15 @@ impl Player {
         self.inner.borrow().lent
     }
 
+    /// The player back from another device's Tını, what it has now kept as its own (this device hands it on to
+    /// another one): saved from now on, as a queue of its own.
+    pub fn keep_lent(&self) {
+        if !std::mem::replace(&mut self.inner.borrow_mut().lent, false) {
+            return;
+        }
+        self.save();
+    }
+
     /// The player back from another device's Tını: its own saved queue again, paused at its position (none saved:
     /// an empty queue, stopped).
     pub fn end_lending(&self) {

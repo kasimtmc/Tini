@@ -15,7 +15,8 @@
 //! taken for gone (closed without its `bye`) and the session ends ([`tick`]). Meanwhile the player is lent ([`Player::lend`]): this
 //! device's own queue stays saved, and it comes back, paused, as the session ends, with this device's own volume
 //! (also when another controller takes over: it starts from that volume). What the user does here meanwhile
-//! (another song) is not kept: the session's end brings back the queue from before it.
+//! (another song) is not kept: the session's end brings back the queue from before it. Unless the user hands it on
+//! to another device ([`hand_on`]): the session ends then, its controller told `bye`, and what plays is kept.
 //!
 //! The messages come on the relay's thread ([`receive`], given to [`relay::on_message`]): what they need of the
 //! library and the answers are done there, and what they ask of the player is queued for the UI thread, where the
@@ -262,11 +263,35 @@ pub(crate) fn dismiss(device: &str) {
         let device = device.to_string();
         let spawned = std::thread::Builder::new()
             .name("tini-answer".into())
-            .spawn(move || drop(relay::send(&device, &Bye::from(Side::Receiver), false)));
+            .spawn(move || {
+                let _ = relay::send(&device, &Bye::from(Side::Receiver), false);
+            });
         if spawned.is_err() {
             bridge().log("remote: no thread for a bye");
         }
     }
+}
+
+/// This Tını hands what it plays now on to another device ([`super::controller::choose`]): a session it plays for a
+/// controller ends here, what the player has now kept as this device's own (not the queue from before the session:
+/// it may be what is being handed on), with this device's own volume. The controller it played for, if any, to be
+/// told `bye` (before the handoff's `play`: it may be that device). On the UI thread, the player's.
+pub(crate) fn hand_on(p: &Player) -> Option<String> {
+    let (device, session) = {
+        let mut r = receiver();
+        let device = r.controller.clone();
+        if device.is_some() {
+            set_controller(&mut r, None);
+        }
+        // (its commands not applied yet are the session's: it is over)
+        r.commands.clear();
+        (device, r.session.take())
+    };
+    if let Some(s) = session {
+        p.set_volume(s.volume);
+        p.keep_lent();
+    }
+    device
 }
 
 fn answer(device: &str, ack: Ack) {
@@ -496,10 +521,12 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
                 }
             }
             Command::End => {
+                // (this Tını steering another device now: what it handed on stays, not its old queue)
+                let away = super::controller::away();
                 let session = receiver().session.take();
                 if let Some(s) = session {
                     p.set_volume(s.volume);
-                    p.end_lending();
+                    if away { p.keep_lent() } else { p.end_lending() }
                 }
             }
         }
