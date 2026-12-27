@@ -1,7 +1,7 @@
 //! Tını's own progress bar (Settings' "Show the Tını progress bar"): one line that fans out into the sound's strings
 //! around a spinning record, the thumb. The strings are frequency bands (KompozR's spectrum of what is heard), bass
 //! bending up and treble down; they open from two record diameters behind the record's centre, are widest (one
-//! diameter) at its centre, closed again at its front edge, and vibrate only where open. Coloured by the theme.
+//! diameter) at its centre, closed again at its front edge, and vibrate only where open. Coloured by the cover, else the theme.
 
 #![allow(non_snake_case)]
 
@@ -9,6 +9,9 @@ use crate::player::player;
 use crate::remote::controller;
 use crate::ui::seek_bar::Bar;
 use kompoz::audio_spectrum::{AudioSpectrumState, remember_audio_spectrum};
+use kompoz::graphics::material_color::palettes::DynamicTonalPalette;
+use kompoz::graphics::{ImageRequestSize, decode_image};
+use kompoz::material3::{dynamic_dark_color_scheme_of, dynamic_light_color_scheme_of};
 use kompoz::prelude::*;
 use kompoz::ui::draw::DrawScope;
 use std::rc::Rc;
@@ -28,6 +31,32 @@ const RECORD: u32 = 0xFF1A_1A1A;
 fn string_color(band: usize, primary: Color, secondary: Color, tertiary: Color) -> Color {
     let t = band as f32 / (BANDS - 1) as f32;
     if t < 0.5 { lerp_color(primary, secondary, t * 2.0) } else { lerp_color(secondary, tertiary, (t - 0.5) * 2.0) }
+}
+
+/// The strings' colours (bass, middle, treble): the cover's palette's, as the theme would take them from it as a
+/// wallpaper (dark or light as the theme is), else the theme's own `(primary, secondary, tertiary)`.
+fn bar_colors(theme: (Color, Color, Color), cover: Option<&DynamicTonalPalette>, dark: bool) -> (Color, Color, Color) {
+    match cover {
+        None => theme,
+        Some(p) => {
+            let s = if dark { dynamic_dark_color_scheme_of(p) } else { dynamic_light_color_scheme_of(p) };
+            (s.primary, s.secondary, s.tertiary)
+        }
+    }
+}
+
+/// The palette of the picture at `path` (a cover, decoded small); none if it can't be read.
+fn palette_of(path: &std::path::Path) -> Option<DynamicTonalPalette> {
+    let bytes = std::fs::read(path).ok().filter(|b| !b.is_empty())?;
+    let image = decode_image(&bytes, ImageRequestSize::new(128, 128, true))?;
+    let argb: Vec<u32> = image
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+        .collect();
+    Some(DynamicTonalPalette::from_image(&argb, image.width() as usize, image.height() as usize))
 }
 
 /// Tını's own seek bar: the line, the strings around the record, the record (dragged to seek), and the times.
@@ -57,7 +86,18 @@ pub fn SpectrumBar(modifier: Modifier) {
         }
     });
     let cover = controller::current().map(|t| (t.album_id, t.uri.clone()));
-    Bar(modifier, "spectrum_bar", record(clock.clone(), cover), strings(clock, spectrum));
+    // (the cover's palette, worked out off the UI thread; none while it is, and for a song without a cover)
+    let path = cover.as_ref().and_then(|(album, uri)| crate::library::cover_path(*album, uri, 128));
+    let palette = remember(|| mutable_state_of(None::<DynamicTonalPalette>));
+    let setting = palette.clone();
+    LaunchedEffect(path.clone(), async move {
+        let found = match path {
+            Some(p) => with_context_background(Dispatchers::IO, move || async move { palette_of(&p) }).await,
+            None => None,
+        };
+        setting.set(found);
+    });
+    Bar(modifier, "spectrum_bar", record(clock.clone(), cover), strings(clock, spectrum, palette.get()));
 }
 
 /// The record: dark, grooved, a mark turning with `clock`, the cover as its label.
@@ -104,10 +144,17 @@ fn record(clock: MutableState<f32>, cover: Option<(i64, String)>) -> Rc<dyn Fn(S
 /// The line and the strings: played green up to the fan, the strings in it (each its band's energy, brighter on a
 /// beat), teal ahead.
 #[kompozable]
-fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc<dyn Fn(SliderState)> {
+fn strings(
+    clock: MutableState<f32>,
+    spectrum: Option<AudioSpectrumState>,
+    cover: Option<DynamicTonalPalette>,
+) -> Rc<dyn Fn(SliderState)> {
     Rc::new(move |st: SliderState| {
         let f = st.coerced_value_as_fraction();
-        let colors = MaterialTheme::color_scheme();
+        let theme = MaterialTheme::color_scheme();
+        let dark = theme.background.luminance() < 0.5;
+        let (primary, secondary, tertiary) =
+            bar_colors((theme.primary, theme.secondary, theme.tertiary), cover.as_ref(), dark);
         let (clock, spectrum) = (clock.clone(), spectrum.clone());
         Canvas(Modifier.fill_max_width().height(HEIGHT_DP.dp()), on_draw = move |s: &mut DrawScope| {
             let (w, h) = (s.size().width, s.size().height);
@@ -117,8 +164,8 @@ fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc
             let y = h / 2.0;
             let line = 2.5 * px;
             let (back, front) = ((centre - 2.0 * d).max(0.0), (centre + d / 2.0).min(w));
-            named_args!(s.draw_line(colors.primary, start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
-            named_args!(s.draw_line(colors.primary.copy(alpha = 0.35), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
+            named_args!(s.draw_line(primary, start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
+            named_args!(s.draw_line(primary.copy(alpha = 0.35), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
             let (bands, beat) = match &spectrum {
                 Some(sp) => (sp.bands(), sp.beat()),
                 None => (vec![0.0; BANDS], 0.0),
@@ -127,7 +174,7 @@ fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc
             let step = 2.0 * px;
             for band in 0..BANDS {
                 let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.5)).min(1.0);
-                let color = string_color(band, colors.primary, colors.secondary, colors.tertiary);
+                let color = string_color(band, primary, secondary, tertiary);
                 let alpha = (0.8 + beat * 0.2).min(1.0);
                 let at = |x: f32| Offset::new(x, y + string_offset(band, BANDS, energy, x, centre, d, phase + band as f32 * 0.9));
                 let mut x = back;
@@ -235,6 +282,17 @@ mod tests {
         assert_eq!(string_color(BANDS - 1, p, s2, t), t, "treble: tertiary");
         let mid = string_color(BANDS / 2, p, s2, t);
         assert!(mid != p && mid != t, "{mid:?}");
+    }
+
+    #[test]
+    fn a_cover_gives_its_colours_else_the_theme() {
+        let theme = (Color::from_argb(0xFF00_0000), Color::from_argb(0xFF80_8080), Color::from_argb(0xFFFF_FFFF));
+        assert_eq!(bar_colors(theme, None, true), theme);
+        let cover = DynamicTonalPalette::from_seed(Color::from_argb(0xFFD0_3020));
+        let dark = dynamic_dark_color_scheme_of(&cover);
+        assert_eq!(bar_colors(theme, Some(&cover), true), (dark.primary, dark.secondary, dark.tertiary));
+        let light = dynamic_light_color_scheme_of(&cover);
+        assert_eq!(bar_colors(theme, Some(&cover), false), (light.primary, light.secondary, light.tertiary));
     }
 
     #[test]
