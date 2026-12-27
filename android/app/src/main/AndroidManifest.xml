@@ -18,9 +18,15 @@
         android:maxSdkVersion="32" />
 
     <!-- Konrul's streams of another device's music, which it serves on this phone's 127.0.0.1 (the network security
-         config allows plain HTTP to that address only), and its API (the permission is declared by Konrul, whose key
-         Tını shares). -->
+         config allows plain HTTP to that address only), and its API. The API's permission is declared here too, as
+         Konrul and Sergi do, so it exists whichever plyGround app is installed first (else any app could declare it
+         and send Tını Konrul's messages): signature-level, so only apps signed with the release key Tını shares hold
+         it. A debug build doesn't declare it (src/debug): two apps signed with different keys can't declare the same
+         permission. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <permission
+        android:name="com.plyg.permission.AIRLINK_API"
+        android:protectionLevel="signature" />
     <uses-permission android:name="com.plyg.permission.AIRLINK_API" />
     <!-- The notification that asks whether another device may control Tını while it is away (asked on Android 13+
          as Tını next comes to the front after a question needed it). -->
