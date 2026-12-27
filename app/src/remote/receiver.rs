@@ -3,6 +3,7 @@
 //! found in this library ([`resolve`]), the ones not there left out, and answered with an `ack` (`missing` only when
 //! none is there). A device not allowed yet is asked about first ([`trust`]): its `play` is answered `pending` and held,
 //! and handled again once the user answers in time. A receiver serves one controller: a `play` from another one takes over, the old one told `bye`.
+//! A `play` taken also ends this Tını's own steering of another device ([`super::controller::stand_down`]).
 //! While a controller is attached, this Tını's `state` goes to it on every change of the player, and every 5 s while
 //! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
 //!
@@ -29,7 +30,7 @@ use kompoz::prelude::*;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
-use tini_konrul::{Ack, Action, Control, Message, Play, State};
+use tini_konrul::{Ack, Action, Bye, Control, Message, Play, Side, State};
 use tini_library::{Library, Repeat};
 
 /// A message older than this (by when it was read from Konrul) is dropped: one held up here, behind others.
@@ -160,7 +161,7 @@ pub fn handle(device: &str, message: Message) {
                 push(&mut r, Command::End);
             }
         }
-        Message::Bye => {
+        Message::Bye(_) => {
             receiver().waiting.remove(device);
             leave(device)
         }
@@ -220,6 +221,8 @@ fn play(device: &str, p: Play) {
         "one" => Repeat::One,
         _ => Repeat::Off,
     };
+    // (this Tını's own music goes: a remote it steers is let go first)
+    super::controller::stand_down();
     let old = {
         let mut r = receiver();
         let old = r.controller.clone();
@@ -231,7 +234,7 @@ fn play(device: &str, p: Play) {
         old
     };
     if let Some(old) = old.filter(|old| old != device) {
-        let _ = relay::send(&old, &Message::Bye, false);
+        let _ = relay::send(&old, &Bye::from(Side::Receiver), false);
     }
     answer(device, Ack { ok: true, pending: false, error: None });
 }

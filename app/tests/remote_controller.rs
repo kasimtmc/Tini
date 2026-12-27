@@ -20,7 +20,7 @@ use tini::remote::controller::{self, Notice, Output};
 use tini::remote::relay::{self, Incoming};
 use tini::remote::{dispatch, receiver, trust};
 use tini::ui::shell::{Message as Shown, waiting_message};
-use tini_konrul::{Ack, Action, Control, Device, Message, Play, RemoteTrack, State, decode, remote_id};
+use tini_konrul::{Ack, Action, Bye, Control, Device, Message, Play, RemoteTrack, Side, State, decode, remote_id};
 use tini_library::{Library, Track};
 
 const LENGTH: u64 = 200_000;
@@ -318,7 +318,7 @@ fn no_ack_in_10s_stays_here() {
     assert!(player().is_playing(), "playback stays here");
     assert_eq!(player().current_index(), Some(3));
     // (a late start there is called off)
-    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Message::Bye)));
+    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Bye::from(Side::Controller))));
     // (an ack after giving up changes nothing)
     from("b", ack_ok());
     assert_eq!(controller::output(), Output::Here);
@@ -355,7 +355,7 @@ fn pending_then_no_answer_in_60s() {
     assert_eq!(controller::output(), Output::Here);
     assert_eq!(waiting_message(), Some(Shown::Remote(Notice::NoAnswer)));
     // (the question there let go: a late "Allow" won't start it)
-    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Message::Bye)));
+    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Bye::from(Side::Controller))));
     controller::apply(player());
     assert!(player().is_playing());
 }
@@ -487,7 +487,7 @@ fn local_play_ends_remote() {
     assert_eq!(controller::output(), Output::Here);
     assert_eq!(
         sent(fake)[n..],
-        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Message::Bye)]
+        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Bye::from(Side::Controller))]
     );
     controller::apply(player());
     let p = player();
@@ -513,10 +513,72 @@ fn local_player_starting_while_remote_ends_it() {
     assert_eq!(controller::output(), Output::Here);
     assert_eq!(
         sent(fake)[n..],
-        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Message::Bye)]
+        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Bye::from(Side::Controller))]
     );
     controller::apply(player());
     assert!(player().is_playing(), "the local music plays on");
+}
+
+#[test]
+fn accepting_a_play_ends_this_controllers_session() {
+    let _one = one();
+    let (fake, _) = setup("accepting");
+    trust::remember("c", true);
+    let n = remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    // (c sends this Tını music: b is asked for its music back and let go; nothing of b's resumes here)
+    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    assert_eq!(receiver::controller(), Some("c".into()));
+    assert_eq!(controller::output(), Output::Here);
+    let s = sent(fake);
+    assert_eq!(s[n], ("b".to_string(), Message::TakeBack));
+    assert!(s[n..].iter().any(|m| *m == ("c".to_string(), ack_ok())));
+    controller::apply(player());
+    assert!(!player().is_playing(), "the receiver's music plays, not the queue sent to b");
+    // (b's last state, coming late, changes nothing)
+    from("b", state(Z, 11_000, false));
+    assert_eq!(controller::output(), Output::Here);
+}
+
+#[test]
+fn two_devices_controlling_each_other_keep_their_byes_apart() {
+    let _one = one();
+    let (fake, _) = setup("mutual");
+    trust::remember("b", true);
+    // (b controls this Tını)
+    from("b", Message::Play(Play { paths: vec!["/music/2.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    assert_eq!(receiver::controller(), Some("b".into()));
+    // (and this Tını sends b its tracks: b's receiver will let its own controller go with a take_back)
+    remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    assert!(remote_output(false, false)(&controller::output()));
+    assert_eq!(receiver::controller(), Some("b".into()));
+    // (b no longer plays for this one: only the controller's session ends)
+    from("b", Bye::from(Side::Receiver));
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(receiver::controller(), Some("b".into()));
+    // (again remote; b no longer steers this one: only the receiver's session ends)
+    remote_session(fake);
+    from("b", Bye::from(Side::Controller));
+    assert_eq!(receiver::controller(), None);
+    assert!(remote_output(false, false)(&controller::output()));
+    // (b's take_back of this Tını's music is the receiver's too, not the controller's)
+    from("b", Message::Play(Play { paths: vec!["/music/2.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    assert_eq!(controller::output(), Output::Here, "accepting b's play let b's remote go");
+    from("b", Message::TakeBack);
+    assert_eq!(receiver::controller(), None);
+}
+
+#[test]
+fn a_bye_without_its_side_ends_both() {
+    let _one = one();
+    let (fake, _) = setup("old-bye");
+    trust::remember("b", true);
+    from("b", Message::Play(Play { paths: vec!["/music/2.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    remote_session(fake);
+    from("b", Message::Bye(Bye::default()));
+    assert_eq!(receiver::controller(), None);
+    assert_eq!(controller::output(), Output::Here);
 }
 
 #[test]
@@ -526,9 +588,9 @@ fn bye_returns_to_this_device_paused() {
     remote_session(fake);
     from("b", state(X, 5_000, false));
     // (another device's bye is not this remote's)
-    from("c", Message::Bye);
+    from("c", Bye::from(Side::Receiver));
     assert!(remote_output(false, false)(&controller::output()));
-    from("b", Message::Bye);
+    from("b", Bye::from(Side::Receiver));
     assert_eq!(controller::output(), Output::Here);
     controller::apply(player());
     let p = player();
@@ -598,7 +660,7 @@ fn receivers_messages_still_reach_the_receiver() {
     // (a state from a device this one doesn't control: ignored)
     from("c", state(Z, 1, true));
     assert_eq!(controller::output(), Output::Here);
-    from("c", Message::Bye);
+    from("c", Bye::from(Side::Controller));
     assert_eq!(receiver::controller(), None);
     let _ = sent(fake);
 }

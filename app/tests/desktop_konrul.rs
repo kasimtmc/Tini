@@ -332,7 +332,7 @@ fn relay_messages_come_through_the_socket() {
         // Konrul as on Linux: a message for Tını comes as a line of its own on the connection, kept for `events`.
         let _konrul = fake(|r| match r["method"].as_str() {
             Some("status") => {
-                let body = tini_konrul::encode(&tini_konrul::Message::Bye);
+                let body = tini_konrul::encode(&tini_konrul::Message::Bye(tini_konrul::Bye::default()));
                 let message = json!({ "event": "apps.message", "device": "p1", "app": "tini", "body": body });
                 vec![result(r, json!({ "api_version": 6, "ready": true, "features": ["apps.relay"] })), message.to_string()]
             }
@@ -347,7 +347,7 @@ fn relay_messages_come_through_the_socket() {
         // (handled on the relay's own thread)
         wait("the message", || !got.lock().unwrap().is_empty());
         assert!(start.elapsed() < Duration::from_secs(5));
-        assert_eq!(*got.lock().unwrap(), vec![("p1".to_string(), tini_konrul::Message::Bye)]);
+        assert_eq!(*got.lock().unwrap(), vec![("p1".to_string(), tini_konrul::Message::Bye(tini_konrul::Bye::default()))]);
         tini::remote::relay::forget();
     });
 }

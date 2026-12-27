@@ -1,5 +1,6 @@
 //! What two Tını instances say to each other through Konrul's app-message relay: the sender hands over tracks (`play`),
-//! steers (`control`), the receiver reports (`state`, `ack`), and either side leaves (`take_back`, `bye`).
+//! steers (`control`), the receiver reports (`state`, `ack`), and either side leaves (`take_back`, `bye`). A `bye`
+//! says which side leaves (`from`), as two devices may each control the other; one without it is from either.
 //! Bodies are JSON objects `{"tini": 1, "type": ...}`; any other version, or anything else, is ignored.
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,41 @@ pub enum Message {
     State(State),
     Ack(Ack),
     TakeBack,
-    Bye,
+    Bye(Bye),
+}
+
+/// The side a device speaks as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    /// The device steering another's Tını.
+    Controller,
+    /// The device whose Tını plays what it was sent.
+    Receiver,
+}
+
+/// One side leaves: `from` the controller (it no longer steers) or the receiver (it no longer plays for it); none
+/// said (or a side this version doesn't know): either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bye {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "side")]
+    pub from: Option<Side>,
+}
+
+impl Bye {
+    /// A `bye` from `side`.
+    pub fn from(side: Side) -> Message {
+        Message::Bye(Bye { from: Some(side) })
+    }
+}
+
+/// A side, read leniently: anything but a known one is none.
+fn side<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Side>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)?.as_ref().and_then(Value::as_str) {
+        Some("controller") => Some(Side::Controller),
+        Some("receiver") => Some(Side::Receiver),
+        _ => None,
+    })
 }
 
 /// Start these tracks (the receiving device's own paths) at `index`.
@@ -182,7 +217,9 @@ mod tests {
         round(Message::Ack(Ack { ok: true, pending: false, error: None }));
         round(Message::Ack(Ack { ok: false, pending: false, error: Some("missing".into()) }));
         round(Message::TakeBack);
-        round(Message::Bye);
+        round(Message::Bye(Bye::default()));
+        round(Bye::from(Side::Controller));
+        round(Bye::from(Side::Receiver));
     }
 
     #[test]
@@ -210,7 +247,9 @@ mod tests {
         let ack = encode(&Message::Ack(Ack { ok: false, pending: true, error: Some("scanning".into()) }));
         assert_eq!(ack, json!({"tini": 1, "type": "ack", "ok": false, "pending": true, "error": "scanning"}));
         assert_eq!(encode(&Message::TakeBack), json!({"tini": 1, "type": "take_back"}));
-        assert_eq!(encode(&Message::Bye), json!({"tini": 1, "type": "bye"}));
+        assert_eq!(encode(&Message::Bye(Bye::default())), json!({"tini": 1, "type": "bye"}));
+        assert_eq!(encode(&Bye::from(Side::Controller)), json!({"tini": 1, "type": "bye", "from": "controller"}));
+        assert_eq!(encode(&Bye::from(Side::Receiver)), json!({"tini": 1, "type": "bye", "from": "receiver"}));
     }
 
     #[test]
@@ -237,6 +276,14 @@ mod tests {
         assert_eq!(decode(&json!("bye")), None);
         assert_eq!(decode(&json!([1, 2])), None);
         assert_eq!(decode(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_bye_without_a_known_side_is_from_either() {
+        for body in [json!({"tini": 1, "type": "bye"}), json!({"tini": 1, "type": "bye", "from": "dancer"}), json!({"tini": 1, "type": "bye", "from": 7})] {
+            assert_eq!(decode(&body), Some(Message::Bye(Bye { from: None })), "{body}");
+        }
+        assert_eq!(decode(&json!({"tini": 1, "type": "bye", "from": "receiver"})), Some(Bye::from(Side::Receiver)));
     }
 
     #[test]

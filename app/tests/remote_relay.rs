@@ -77,10 +77,10 @@ fn send_reaches_the_other_device() {
         assert_eq!(got[0].1, "tini-relay");
     }
     // (and b answers a)
-    assert_eq!(relay::send("a", &Message::Bye, false), Ok(()));
+    assert_eq!(relay::send("a", &Message::Bye(tini_konrul::Bye::default()), false), Ok(()));
     fake.as_device("a");
     assert!(relay::listen_once());
-    assert_eq!(handled(&got, 2)[1], ("b".to_string(), Message::Bye));
+    assert_eq!(handled(&got, 2)[1], ("b".to_string(), Message::Bye(tini_konrul::Bye::default())));
 }
 
 #[test]
@@ -100,13 +100,13 @@ fn error_codes_map() {
     ];
     for (code, want) in rows {
         fake.world().send_error = Some(code.to_string());
-        assert_eq!(relay::send("b", &Message::Bye, false), Err(want), "{code}");
+        assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), false), Err(want), "{code}");
     }
     // (the same, from the fake's own reasons)
     fake.world().send_error = None;
-    assert_eq!(relay::send("nobody", &Message::Bye, false), Err(RelayError::NotPaired));
+    assert_eq!(relay::send("nobody", &Message::Bye(tini_konrul::Bye::default()), false), Err(RelayError::NotPaired));
     fake.world().devices.get_mut("b").unwrap().online = false;
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Offline));
+    assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), false), Err(RelayError::Offline));
     assert!(!relay::has_tini("b"));
     {
         let mut w = fake.world();
@@ -114,7 +114,7 @@ fn error_codes_map() {
         b.online = true;
         b.tini = false;
     }
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::AppMissing));
+    assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), false), Err(RelayError::AppMissing));
     assert!(!relay::has_tini("b"));
     // (Tını there and not running: refused without `open`, delivered with it)
     {
@@ -124,8 +124,8 @@ fn error_codes_map() {
         b.running = false;
     }
     assert!(relay::has_tini("b"));
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::NotRunning));
-    assert_eq!(relay::send("b", &Message::Bye, true), Ok(()));
+    assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), false), Err(RelayError::NotRunning));
+    assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), true), Ok(()));
     // (Konrul's refusals leave the relay on)
     assert!(relay::available());
 }
@@ -135,9 +135,9 @@ fn konrul_without_the_feature_is_unavailable() {
     let _one = one();
     let (fake, got) = setup();
     fake.world().relay = false;
-    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye(tini_konrul::Bye::default())) }));
     assert!(!relay::available());
-    assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Konrul));
+    assert_eq!(relay::send("b", &Message::Bye(tini_konrul::Bye::default()), false), Err(RelayError::Konrul));
     assert!(!relay::has_tini("b"));
     assert!(!relay::listen_once());
     assert!(fake.calls("apps.send").is_empty());
@@ -196,13 +196,13 @@ fn bad_messages_are_dropped() {
         fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": body }));
     }
     // (another app's message, one with no device, one with no app)
-    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "sergi", "body": encode(&Message::Bye) }));
-    fake.queue("a", json!({ "event": "apps.message", "app": "tini", "body": encode(&Message::Bye) }));
-    fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "sergi", "body": encode(&Message::Bye(tini_konrul::Bye::default())) }));
+    fake.queue("a", json!({ "event": "apps.message", "app": "tini", "body": encode(&Message::Bye(tini_konrul::Bye::default())) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye(tini_konrul::Bye::default())) }));
     fake.queue("a", json!({ "event": "apps.message", "device": "c", "app": "tini", "body": encode(&Message::TakeBack) }));
     assert!(relay::listen_once());
     // (a body given as a JSON string is read like an object; the last one handled after it, in order)
-    let want = vec![("b".to_string(), Message::Bye), ("c".to_string(), Message::TakeBack)];
+    let want = vec![("b".to_string(), Message::Bye(tini_konrul::Bye::default())), ("c".to_string(), Message::TakeBack)];
     assert_eq!(handled(&got, 2), want);
 }
 
@@ -215,7 +215,7 @@ fn slow_handler_does_not_hold_up_a_transfer() {
         std::thread::sleep(Duration::from_secs(5));
         slow.lock().unwrap().push((incoming, String::new()));
     }));
-    let message = json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye) });
+    let message = json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye(tini_konrul::Bye::default())) });
     // (the transfer's own ask: the message goes to the relay's thread, the files.got comes back at once)
     fake.queue("a", message.clone());
     fake.queue("a", json!({ "event": "files.got", "transfer_id": "t1", "paths": ["/music/a.flac"] }));

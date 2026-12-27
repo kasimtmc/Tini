@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use tini_konrul::{Action, Control, MAX_PATHS, Message, Play, RemoteTrack, State, remote_id};
+use tini_konrul::{Action, Bye, Control, MAX_PATHS, Message, Play, RemoteTrack, Side, State, remote_id};
 use tini_library::{Repeat, Track};
 
 /// How long the `play`'s `ack` is waited for, from its delivery.
@@ -258,7 +258,7 @@ fn fail(c: &mut Controller, notice: Notice, bye: bool) {
     push(c, Command::Resume { play });
     crate::ui::shell::notify(crate::ui::shell::Message::Remote(notice));
     if bye {
-        send_later(&device, Message::Bye);
+        send_later(&device, Bye::from(Side::Controller));
     }
 }
 
@@ -349,7 +349,7 @@ pub fn choose(device: Option<String>) {
                 end(&mut c);
                 let play = c.was_playing;
                 push(&mut c, Command::Resume { play });
-                send_later(&device, Message::Bye);
+                send_later(&device, Bye::from(Side::Controller));
             }
             Phase::Remote if c.lost => {
                 let device = c.device.clone();
@@ -388,7 +388,7 @@ pub fn choose(device: Option<String>) {
         if matches!(c.phase, Phase::Remote | Phase::TakingBack) {
             send_later(&old, Message::Control(Control { action: Action::Pause, position_ms: None, volume: None }));
         }
-        send_later(&old, Message::Bye);
+        send_later(&old, Bye::from(Side::Controller));
     }
     end(&mut c);
     c.was_playing = playing;
@@ -427,11 +427,30 @@ pub fn play_here() {
     let device = c.device.clone();
     match c.phase {
         Phase::Here => return,
-        Phase::Asking => send_later(&device, Message::Bye),
+        Phase::Asking => send_later(&device, Bye::from(Side::Controller)),
         Phase::Remote | Phase::TakingBack => {
             send_later(&device, Message::Control(Control { action: Action::Pause, position_ms: None, volume: None }));
-            send_later(&device, Message::Bye);
+            send_later(&device, Bye::from(Side::Controller));
         }
+    }
+    end(&mut c);
+    c.commands.clear();
+    publish(&c);
+}
+
+/// This Tını's receiver takes a `play` from another device: its own music goes, so a remote this Tını steers is
+/// asked for its music back (`take_back`: it stops there and its own queue comes back) and let go, a handoff still
+/// waiting called off; nothing resumes here (the receiver's music plays). One device is a controller or a receiver,
+/// never both at once. Any thread (the relay's).
+pub fn stand_down() {
+    let mut c = controller();
+    let device = c.device.clone();
+    match c.phase {
+        Phase::Here => return,
+        Phase::Asking => send_later(&device, Bye::from(Side::Controller)),
+        Phase::Remote => send_later(&device, Message::TakeBack),
+        // (asked already)
+        Phase::TakingBack => {}
     }
     end(&mut c);
     c.commands.clear();
@@ -465,7 +484,7 @@ pub fn handle(device: &str, message: Message) {
     if c.phase == Phase::Here || c.device != device {
         return;
     }
-    if !matches!(message, Message::Ack(_) | Message::State(_) | Message::Bye) {
+    if !matches!(message, Message::Ack(_) | Message::State(_) | Message::Bye(_)) {
         return;
     }
     c.heard = Some(now);
@@ -506,7 +525,7 @@ pub fn handle(device: &str, message: Message) {
                 c.state = Some((s, now));
             }
         },
-        Message::Bye => match c.phase {
+        Message::Bye(_) => match c.phase {
             Phase::Asking => {
                 end(&mut c);
             }

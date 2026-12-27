@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tini::player::{Backend, BackendState, Player};
 use tini::remote::receiver;
 use tini::remote::relay::{self, Incoming};
-use tini_konrul::{Ack, Action, Control, Message, Play, decode};
+use tini_konrul::{Ack, Action, Bye, Control, Message, Play, Side, decode};
 use tini_library::{Library, Repeat, Track};
 
 const LENGTH: u64 = 180_000;
@@ -307,7 +307,7 @@ fn second_controller_replaces_first() {
     receiver::handle("c", play(&["Music/B/3.flac"], 0, 0));
     assert_eq!(
         sent(fake),
-        vec![("a".to_string(), ok()), ("a".to_string(), Message::Bye), ("c".to_string(), ok())]
+        vec![("a".to_string(), ok()), ("a".to_string(), Bye::from(Side::Receiver)), ("c".to_string(), ok())]
     );
     assert_eq!(receiver::controller().as_deref(), Some("c"));
     apply(&p);
@@ -345,9 +345,9 @@ fn bye_from_the_controller_lets_it_go() {
     let (_fake, p, _) = setup("bye");
     receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
     apply(&p);
-    receiver::handle("c", Message::Bye);
+    receiver::handle("c", Bye::from(Side::Controller));
     assert_eq!(receiver::controller().as_deref(), Some("a"));
-    receiver::handle("a", Message::Bye);
+    receiver::handle("a", Bye::from(Side::Controller));
     assert_eq!(receiver::controller(), None);
     apply(&p);
     // (this device's own queue back, paused: it had none)
@@ -390,7 +390,7 @@ fn volume_is_restored_when_the_controller_leaves() {
     assert_eq!(p.volume(), 0.8);
     receiver::handle("c", control(Action::Volume, None, Some(0.3)));
     apply(&p);
-    receiver::handle("c", Message::Bye);
+    receiver::handle("c", Bye::from(Side::Controller));
     apply(&p);
     assert_eq!(p.volume(), 0.8);
     assert_eq!(backend.0.borrow().volume, 0.8);
@@ -429,7 +429,7 @@ fn own_queue_comes_back_paused() {
     // (bye too; and saving works again afterwards)
     receiver::handle("c", play(&["Music/B/3.flac"], 0, 0));
     apply(&p);
-    receiver::handle("c", Message::Bye);
+    receiver::handle("c", Bye::from(Side::Controller));
     apply(&p);
     assert_eq!(p.queue_ids(), vec![2, 3]);
     assert!(!p.is_playing());
@@ -444,7 +444,7 @@ fn nothing_of_its_own_ends_with_nothing() {
     let (_fake, p, _) = setup("nothing");
     receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
     apply(&p);
-    receiver::handle("a", Message::Bye);
+    receiver::handle("a", Bye::from(Side::Controller));
     apply(&p);
     assert!(p.queue_ids().is_empty());
     assert!(!p.is_playing());

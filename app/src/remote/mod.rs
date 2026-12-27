@@ -20,16 +20,18 @@ use kompoz::prelude::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tini_konrul::{Message, Page, Reason, RemoteTrack, page, reason};
+use tini_konrul::{Bye, Message, Page, Reason, RemoteTrack, Side, page, reason};
 use tini_library::Library;
 
 /// A message from another device's Tını, given to the side it is for (on the relay's thread): what a remote this
-/// Tını plays on answers (`state`, `ack`) to the controller; what a controller sends (`play`, `control`, `take_back`)
-/// to the receiver; `bye` to both (each takes it only from its own peer).
+/// Tını plays on answers (`state`, `ack`) and a `bye` from a receiver to the controller; what a controller sends
+/// (`play`, `control`, `take_back`, its `bye`) to the receiver; a `bye` that doesn't say its side to both (each takes
+/// it only from its own peer).
 pub fn dispatch(incoming: relay::Incoming) {
     match incoming.message {
-        Message::State(_) | Message::Ack(_) => controller::receive(incoming),
-        Message::Bye => {
+        Message::State(_) | Message::Ack(_) | Message::Bye(Bye { from: Some(Side::Receiver) }) => controller::receive(incoming),
+        Message::Bye(Bye { from: Some(Side::Controller) }) => receiver::receive(incoming),
+        Message::Bye(Bye { from: None }) => {
             controller::receive(incoming.clone());
             receiver::receive(incoming);
         }
