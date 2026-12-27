@@ -619,6 +619,98 @@ fn jump_in_the_queue_goes_to_the_remote() {
     assert_eq!(player().current().map(|t| t.id), Some(1));
 }
 
+/// The `play`s sent since `n`.
+fn plays_since(fake: &fake_relay::FakeRelay, n: usize) -> Vec<Play> {
+    sent(fake)[n..]
+        .iter()
+        .map(|(d, m)| match m {
+            Message::Play(p) if d == "b" => p.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn queue_edits_while_remote_go_as_a_new_play() {
+    let _one = one();
+    let (fake, _) = setup("queue-edits");
+    let mut n = remote_session(fake);
+    from("b", state(Z, 20_000, true));
+    // (nothing changed: nothing sent)
+    controller::queue_changed(player());
+    assert!(plays_since(fake, n).is_empty());
+    // (x removed here: b plays on at z, where it is)
+    player().remove(1);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!(plays.len(), 1);
+    let p = &plays[0];
+    assert_eq!((p.paths.clone(), p.index, p.playing), (vec![Z.to_string()], 0, true));
+    assert!((20_000..20_500).contains(&p.position_ms), "{}", p.position_ms);
+    n += 1;
+    // (one of b's added at the end)
+    let w = "/storage/emulated/0/Music/w.flac";
+    player().know(vec![remote("b", w)]);
+    player().add(&[remote_id("b", w)]);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![Z.to_string(), w.to_string()], 0));
+    n += 1;
+    // (moved before z)
+    let at = player().queue_ids().iter().position(|id| *id == remote_id("b", w)).unwrap();
+    let z = player().queue_ids().iter().position(|id| *id == remote_id("b", Z)).unwrap();
+    player().move_item(at, z);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![w.to_string(), Z.to_string()], 1));
+    n += 1;
+    // (z itself removed: b goes on from b's next song here, from its start)
+    let z = player().queue_ids().iter().position(|id| *id == remote_id("b", Z)).unwrap();
+    player().remove(z);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!((plays[0].paths.clone(), plays[0].index, plays[0].position_ms), (vec![w.to_string()], 0, 0));
+    assert!(remote_output(false, false)(&controller::output()));
+}
+
+#[test]
+fn shuffle_and_repeat_while_remote_go_too() {
+    let _one = one();
+    let (fake, _) = setup("shuffle-repeat");
+    let mut n = remote_session(fake);
+    from("b", state(Z, 5_000, false));
+    player().set_repeat(tini_library::Repeat::All);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!((plays[0].repeat.as_str(), plays[0].shuffle, plays[0].position_ms, plays[0].playing), ("all", false, 5_000, false));
+    assert_eq!(plays[0].paths[plays[0].index], Z);
+    n += 1;
+    player().set_shuffle(true);
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert!(plays[0].shuffle);
+    assert_eq!(plays[0].paths[plays[0].index], Z);
+    assert_eq!(plays[0].paths.len(), 2);
+}
+
+#[test]
+fn take_back_resumes_a_song_this_queue_lacks() {
+    let _one = one();
+    let (fake, _) = setup("take-back-other");
+    remote_session(fake);
+    from("b", state(Z, 1_000, true));
+    controller::choose(None);
+    // (the song was changed there to one this queue never had)
+    let w = "/storage/emulated/0/Other/w.flac";
+    from("b", state(w, 33_000, true));
+    controller::apply(player());
+    let p = player();
+    assert_eq!(p.current().map(|t| t.id), Some(remote_id("b", w)));
+    assert_eq!(p.position_ms(), 33_000);
+    assert!(p.is_playing());
+    assert_eq!(p.queue_ids().len(), 6);
+}
+
 #[test]
 fn choices_only_for_that_devices_track() {
     let _one = one();

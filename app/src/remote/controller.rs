@@ -7,7 +7,8 @@
 //! (or why), and the music plays on here. `pending` (the user there is being asked) waits up to 60 s for the answer.
 //! While remote, the remote's `state` is what Now Playing shows ([`current`], [`is_playing`], [`position_ms`]: the
 //! position moving on between states), and the controls ([`toggle`], [`next`], [`previous`], [`seek`],
-//! [`set_volume`], [`jump`]) go there. No state for 20 s → "Connection lost" ([`Output::Remote`]'s `lost`), and the
+//! [`set_volume`], [`jump`]) go there, and so do the queue's edits, shuffle and repeat, as a new `play` from where it
+//! is ([`queue_changed`]). No state for 20 s → "Connection lost" ([`Output::Remote`]'s `lost`), and the
 //! session stays: a send that fails tears nothing down (a locked phone, Konrul away a moment). It ends on the
 //! remote's `bye` (back here, paused), on [`choose`] (`take_back`: its last state, or after 5 s the last one known,
 //! resumed here; a lost remote isn't waited for), and when something is played here ([`play_here`]: the remote is
@@ -45,6 +46,8 @@ const STALE: Duration = Duration::from_secs(30);
 const CHOICES_FOR: Duration = Duration::from_secs(30);
 /// The most a `play` body may take: Konrul carries 64 KiB, the other fields and the JSON around the paths take some.
 const PLAY_BUDGET: usize = 60 * 1024;
+/// How long after the last change of the local queue it is sent again while remote.
+const RESEND_MS: u64 = 600;
 /// How often [`RemoteController`] looks at the waits.
 const TICK_MS: u64 = 1_000;
 
@@ -88,9 +91,16 @@ enum Phase {
 enum Command {
     /// The music stays here (the handoff failed): playing again if it played.
     Resume { play: bool },
-    /// The music back from `device`: at its track (`path`, that device's own; none: the local current one) and
-    /// position, playing or not.
-    Return { device: String, path: Option<String>, position_ms: u64, play: bool },
+    /// The music back from `device`: at the track of its last state (`state`; none: the local current one) and
+    /// `position_ms`, playing or not.
+    Return { device: String, state: Option<State>, position_ms: u64, play: bool },
+}
+
+/// A queue as it was sent: its entries, shuffle, repeat.
+type Sent = (Vec<i64>, bool, Repeat);
+
+fn sent_of(p: &Player) -> Sent {
+    (p.queue_ids(), p.shuffle(), p.repeat())
 }
 
 #[derive(Default)]
@@ -113,6 +123,8 @@ struct Controller {
     taking_back: Option<Instant>,
     /// Whether the music played here when it was handed over.
     was_playing: bool,
+    /// The local queue as the remote was last sent it: a change goes as a new `play` ([`queue_changed`]).
+    sent: Option<Sent>,
     commands: VecDeque<Command>,
     /// Whether a device has Tını, and when that was asked ([`choices`]); the devices being asked now.
     has: HashMap<String, (bool, Instant)>,
@@ -248,6 +260,7 @@ fn end(c: &mut Controller) {
     c.heard = None;
     c.lost = false;
     c.taking_back = None;
+    c.sent = None;
 }
 
 /// The handoff failed: the music stays here, the user told why; `bye` tells the device not to start it after all.
@@ -275,12 +288,12 @@ fn moved_on(s: &State, at: Instant, now: Instant) -> u64 {
 /// paused whatever it did).
 fn come_back(c: &mut Controller, now: Instant, paused: bool) {
     let device = c.device.clone();
-    let (path, position_ms, playing) = match &c.state {
-        Some((s, at)) => (Some(s.path.clone()), moved_on(s, *at, now), s.playing),
+    let (state, position_ms, playing) = match &c.state {
+        Some((s, at)) => (Some(s.clone()), moved_on(s, *at, now), s.playing),
         None => (None, 0, c.was_playing),
     };
     end(c);
-    push(c, Command::Return { device, path, position_ms, play: playing && !paused });
+    push(c, Command::Return { device, state, position_ms, play: playing && !paused });
 }
 
 /// The `play` for `device` from `p`'s queue: that device's entries only, in order, the one at `index` (the current
@@ -394,6 +407,7 @@ pub fn choose(device: Option<String>) {
     c.was_playing = playing;
     c.phase = Phase::Asking;
     c.device = device.clone();
+    c.sent = Some(sent_of(p));
     let play = Play { playing, ..play };
     let epoch = c.epoch;
     publish(&c);
@@ -579,15 +593,20 @@ pub fn apply(p: &Player) {
                     p.toggle();
                 }
             }
-            Command::Return { device, path, position_ms, play } => {
+            Command::Return { device, state, position_ms, play } => {
                 let ids = p.queue_ids();
-                let found = path.and_then(|path| {
-                    let id = remote_id(&device, &path);
-                    ids.iter().position(|i| *i == id)
+                let id = state.as_ref().map(|s| remote_id(&device, &s.path));
+                let found = id.and_then(|id| ids.iter().position(|i| *i == id));
+                // (a song there that this queue doesn't have: put in after the local current one)
+                let found = found.or_else(|| {
+                    let (s, id) = (state.as_ref()?, id?);
+                    p.know(vec![remote_track_of(&device, s)]);
+                    p.play_next(&[id]);
+                    p.queue_ids().iter().position(|i| *i == id)
                 });
                 match (found, p.current_index()) {
                     (Some(index), _) => p.resume_at(index, position_ms, play),
-                    // (a song there that this queue doesn't have: the local one where it was)
+                    // (not even that: the local one where it was)
                     (None, Some(index)) => p.resume_at(index, p.position_ms(), play),
                     (None, None) => {}
                 }
@@ -617,21 +636,7 @@ fn shows_remote() -> bool {
 /// names and duration the state's.
 fn track_of(p: &Player, device: &str, s: &State) -> Track {
     let known = p.track(remote_id(device, &s.path));
-    let mut t = known.unwrap_or_else(|| {
-        RemoteTrack {
-            device: device.to_string(),
-            item: serde_json::Value::Null,
-            path: s.path.clone(),
-            name: s.path.rsplit('/').next().unwrap_or_default().to_string(),
-            size: 0,
-            title: s.title.clone(),
-            artist: s.artist.clone(),
-            album: s.album.clone(),
-            track: 0,
-            duration_ms: s.duration_ms,
-        }
-        .to_track()
-    });
+    let mut t = known.unwrap_or_else(|| remote_track_of(device, s).to_track());
     if !s.title.is_empty() {
         t.title = s.title.clone();
     }
@@ -641,6 +646,22 @@ fn track_of(p: &Player, device: &str, s: &State) -> Track {
         t.duration_ms = s.duration_ms;
     }
     t
+}
+
+/// The track `s` names on `device`, as far as the state tells it (Konrul's stream takes it by its path).
+fn remote_track_of(device: &str, s: &State) -> RemoteTrack {
+    RemoteTrack {
+        device: device.to_string(),
+        item: serde_json::Value::Null,
+        path: s.path.clone(),
+        name: s.path.rsplit('/').next().unwrap_or_default().to_string(),
+        size: 0,
+        title: s.title.clone(),
+        artist: s.artist.clone(),
+        album: s.album.clone(),
+        track: 0,
+        duration_ms: s.duration_ms,
+    }
 }
 
 /// The track Now Playing shows: the remote's (from its state), else the player's current one.
@@ -777,11 +798,46 @@ pub fn jump(index: usize) {
     if let Some(device) = device
         && let Some(play) = handoff(p, &device, Some(index), 0)
     {
+        controller().sent = Some(sent_of(p));
         send_later(&device, Message::Play(play));
         return;
     }
     play_here();
     p.jump(index);
+}
+
+/// The local queue changed while remote (an entry removed, moved or added, shuffle or repeat turned): the device's
+/// entries go to it again as a new `play`, from the song it plays now (found in the queue) at its position, playing
+/// as it does; that song no longer here: the device's next entry from the local current one, from its start. None
+/// of the device's entries left: the remote is paused and let go. Nothing while the queue is as last sent. On the
+/// UI thread, a moment after the last change ([`RemoteController`]).
+pub fn queue_changed(p: &Player) {
+    let now = Instant::now();
+    let mut c = controller();
+    if c.phase != Phase::Remote {
+        return;
+    }
+    let sent = sent_of(p);
+    if c.sent.as_ref() == Some(&sent) {
+        return;
+    }
+    let device = c.device.clone();
+    let ids = &sent.0;
+    let theirs = |i: &usize| p.remote_track(ids[*i]).is_some_and(|r| r.device == device);
+    let playing = c.state.as_ref().is_none_or(|(s, _)| s.playing);
+    let here = c.state.as_ref().and_then(|(s, at)| {
+        let id = remote_id(&device, &s.path);
+        ids.iter().position(|i| *i == id).map(|i| (i, moved_on(s, *at, now)))
+    });
+    let from = p.current_index().unwrap_or(0);
+    let at = here.or_else(|| (from..ids.len()).find(theirs).or_else(|| (0..ids.len()).find(theirs)).map(|i| (i, 0)));
+    let Some(play) = at.and_then(|(i, position)| handoff(p, &device, Some(i), position)) else {
+        drop(c);
+        return play_here();
+    };
+    c.sent = Some(sent);
+    drop(c);
+    send_later(&device, Message::Play(Play { playing, ..play }));
 }
 
 // ---- the picker's choices ----
@@ -830,6 +886,15 @@ pub fn RemoteController() {
     LaunchedEffect(asked, async move { apply(player()) });
     let playing = player().is_playing();
     LaunchedEffect(playing, async move { local_started(player()) });
+    // (the queue edited while remote: sent again a moment after the last change)
+    let edited = (player().revision(), output_state().get() != Output::Here);
+    LaunchedEffect(edited, async move {
+        if !edited.1 {
+            return;
+        }
+        delay_ms(RESEND_MS).await;
+        queue_changed(player());
+    });
     let away = output() != Output::Here;
     LaunchedEffect(away, async move {
         if !away {
