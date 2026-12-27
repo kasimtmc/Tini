@@ -22,11 +22,16 @@ struct Fake {
     settings_opened: AtomicUsize,
     covers: AtomicUsize,
     scanning: AtomicBool,
+    /// Whether a read of added folders starts their scan (as the desktop's scanner does).
+    scans_on_read: AtomicBool,
     dir: PathBuf,
 }
 
 impl Bridge for Fake {
     fn query_audio(&self) -> Vec<Track> {
+        if self.scans_on_read.load(Ordering::SeqCst) && !tini::settings::get().folders.is_empty() {
+            self.scanning.store(true, Ordering::SeqCst);
+        }
         self.tracks.lock().unwrap().clone()
     }
     fn permission(&self) -> Permission {
@@ -66,6 +71,7 @@ fn fake(permission: Permission, tracks: usize) -> &'static Fake {
             settings_opened: AtomicUsize::new(0),
             covers: AtomicUsize::new(0),
             scanning: AtomicBool::new(false),
+            scans_on_read: AtomicBool::new(false),
             dir,
         }));
         install_bridge(f);
@@ -192,6 +198,60 @@ fn first_scan_shows_progress_not_empty() {
         f.scanning.store(false, Ordering::SeqCst);
         wait_for_text(&rule, &text(Res::string::folders_empty()));
         rule.on_node_with_tag("scan_progress").assert_does_not_exist();
+        tini::settings::change(|s| s.folders.clear());
+    });
+}
+
+#[test]
+fn a_folder_added_from_the_gate_shows_the_ring_then_its_songs() {
+    on_the_ui_thread(|| {
+        let f = fake(Permission::Granted, 0);
+        f.scans_on_read.store(true, Ordering::SeqCst);
+        tini::settings::change(|s| s.folders.clear());
+        let picked = std::env::temp_dir().join(format!("tini-permission-gate-{}", std::process::id()));
+        let p = picked.clone();
+        tini::ui::folders::set_picker(move || Some(p.display().to_string()));
+        let rule = KompozTestRule::new(tini::App);
+        let add = text(Res::string::add_sounds());
+        wait_for_text(&rule, &add);
+        rule.on_node_with_text(&add).perform_click();
+        // From the tap on, the ring; never "no playable songs" while the new folder is read.
+        let empty = text(Res::string::folders_empty());
+        let said_empty = std::cell::Cell::new(false);
+        named_args!(rule.wait_until(
+            condition_description = Some("the scan's ring"),
+            timeout_millis = 5_000,
+            condition = || {
+                said_empty.set(said_empty.get() || !rule.on_all_nodes_with_text(&empty).is_empty());
+                !rule.on_all_nodes_with_tag("scan_progress").is_empty()
+            }
+        ));
+        for _ in 0..10 {
+            rule.advance_time_by(250);
+            rule.wait_for_idle();
+            said_empty.set(said_empty.get() || !rule.on_all_nodes_with_text(&empty).is_empty());
+        }
+        assert!(!said_empty.get(), "the gate said the folder was empty while it was read");
+        rule.on_node_with_tag("scan_progress").assert_exists();
+        // The scan done with a song: told, the library's screens show it.
+        *f.tracks.lock().unwrap() = vec![Track {
+            id: 1,
+            uri: "content://media/external/audio/media/1".into(),
+            name: "1.flac".into(),
+            title: "Song 1".into(),
+            ..Track::default()
+        }];
+        f.scans_on_read.store(false, Ordering::SeqCst);
+        f.scanning.store(false, Ordering::SeqCst);
+        tini::platform::library_changed();
+        named_args!(rule.wait_until(
+            condition_description = Some("the song read"),
+            timeout_millis = 5_000,
+            condition = || tini::library::library().tracks.len() == 1
+        ));
+        rule.wait_for_idle();
+        rule.on_node_with_tag("scan_progress").assert_does_not_exist();
+        rule.on_node_with_text(&empty).assert_does_not_exist();
         tini::settings::change(|s| s.folders.clear());
     });
 }

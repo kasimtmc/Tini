@@ -355,6 +355,37 @@ fn folders_tab_starts_at_added_folders() {
 }
 
 #[test]
+fn a_folder_of_folders_plays_everything_under_it() {
+    on_the_ui_thread(|| {
+        let fake = setup();
+        let root = dir().join("roots2/Kök");
+        std::fs::create_dir_all(root.join("Alt/Derin")).unwrap();
+        let lib = |p: &Path| std::fs::canonicalize(p).unwrap().to_str().unwrap().trim_start_matches('/').to_string();
+        *GIVEN.lock().unwrap() = Some(vec![
+            desktop_track(32, &lib(&root.join("Alt/Derin")), "Deeper"),
+            desktop_track(31, &lib(&root.join("Alt")), "Deep"),
+        ]);
+        tini::settings::change(|s| s.folders = vec![root.clone()]);
+        tini::library::reload();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Deniz");
+        open_tab(&rule, Res::string::tab_folders());
+        wait_for_text(&rule, "Kök");
+        // The row and the page agree: two tracks under it.
+        rule.on_node_with_text("Kök").assert_text_contains("2 tracks");
+        rule.on_node_with_text("Kök").perform_click();
+        wait_for_text(&rule, "Alt");
+        let page = format!("/{} · 2 tracks", lib(&root));
+        rule.on_node_with_text(&page).assert_exists();
+        // Play: everything under it, in the folders' order.
+        rule.on_node_with_text(&text(Res::string::play())).perform_click();
+        rule.wait_for_idle();
+        assert_eq!(fake.0.borrow().opens, vec![uri(31)]);
+        assert_eq!(tini::player::player().queue_ids(), vec![31, 32]);
+    });
+}
+
+#[test]
 fn snackbar_shows_once() {
     on_the_ui_thread(|| {
         setup();

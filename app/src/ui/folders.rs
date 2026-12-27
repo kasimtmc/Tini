@@ -231,16 +231,19 @@ pub fn count_under(all: &[Folder], root: &str) -> usize {
 }
 
 /// What a folder holds: its sub-folders with songs somewhere in them (each its library path and how many), in the
-/// folders' order; its own tracks.
+/// folders' order; its own tracks; every track at it and under it (its own first, then its sub-folders', in the
+/// folders' order: what its page plays).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Browse {
     pub folders: Vec<(String, usize)>,
     pub tracks: Vec<i64>,
+    pub all: Vec<i64>,
 }
 
 /// What the folder at library path `path` holds, from `all` (the library's folders, each with its own tracks).
 pub fn browse(all: &[Folder], path: &str) -> Browse {
     let mut out = Browse::default();
+    let mut below = Vec::new();
     for f in all {
         if f.path == path {
             out.tracks = f.track_ids.clone();
@@ -249,6 +252,7 @@ pub fn browse(all: &[Folder], path: &str) -> Browse {
         if !under(&f.path, path) {
             continue;
         }
+        below.extend_from_slice(&f.track_ids);
         let rest = if path.is_empty() { f.path.as_str() } else { &f.path[path.len() + 1..] };
         let child = rest.split('/').next().unwrap_or(rest);
         let child = if path.is_empty() { child.to_string() } else { format!("{path}/{child}") };
@@ -257,6 +261,8 @@ pub fn browse(all: &[Folder], path: &str) -> Browse {
             None => out.folders.push((child, f.track_ids.len())),
         }
     }
+    out.all = out.tracks.clone();
+    out.all.extend(below);
     out
 }
 
@@ -293,9 +299,12 @@ mod tests {
         assert_eq!(b.tracks, vec![1]);
         assert_eq!(b.folders, vec![("tmp/x/Müzik/Caz".to_string(), 3), ("tmp/x/Müzik/Rock".to_string(), 1)]);
         assert_eq!(count_under(&all, "tmp/x/Müzik"), 5);
+        // (played: its own first, then its sub-folders' in the folders' order)
+        assert_eq!(b.all, vec![1, 2, 3, 4, 5]);
         // (a folder without songs of its own still leads down)
         let top = browse(&all, "tmp/x");
         assert!(top.tracks.is_empty());
+        assert_eq!(top.all, vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(top.folders, vec![("tmp/x/Müzik".to_string(), 5), ("tmp/x/Müzikler".to_string(), 1)]);
         // (the disk's root: every folder under it)
         assert_eq!(browse(&all, "").folders, vec![("tmp".to_string(), 6)]);

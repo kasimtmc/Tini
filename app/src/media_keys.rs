@@ -11,6 +11,9 @@ use tini_library::Track;
 /// The app's id, of which its MPRIS name is made.
 const APP_ID: &str = "com.plyg.tini";
 
+/// How long after the app is first composed the media center is registered, ms.
+const ATTACH_AFTER_MS: u64 = 100;
+
 /// The name the panel shows.
 const DISPLAY_NAME: &str = "Tını";
 
@@ -82,15 +85,17 @@ pub fn metadata_of(t: &Track, cover: Option<&std::path::Path>) -> MediaMetadata 
 /// changes recompose only it.
 #[kompozable]
 pub fn MediaControls() {
-    DisposableEffect((), || {
+    // (registered once the window has shown: a bus slow to give the name (10 s at most) never holds its first frame)
+    LaunchedEffect((), async {
+        delay_ms(ATTACH_AFTER_MS).await;
         MediaControlService::configure(bus_name(), DISPLAY_NAME.to_string());
         MediaControlService::attach(|event| {
             if let Some(c) = media_event(&event) {
                 apply(c);
             }
         });
-        on_dispose(MediaControlService::detach)
     });
+    DisposableEffect((), || on_dispose(MediaControlService::detach));
     let p = player();
     let current = p.current();
     // (the cover cached for Now playing: looked at again when it lands)

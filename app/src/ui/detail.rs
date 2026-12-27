@@ -46,6 +46,8 @@ struct Page {
     cover: Option<(i64, String)>,
     /// A desktop folder's sub-folders (each its library path and how many tracks it holds), over its tracks.
     folders: Vec<(String, usize)>,
+    /// What "Play" and "Shuffle" (and adding, sending) take: `ids`, but a desktop folder's every track under it.
+    plays: Rc<Vec<i64>>,
 }
 
 /// The page of `screen` (an artist, an album or a folder; a device's artist or album), from `cat`. One gone from the
@@ -69,6 +71,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             ids: Rc::new(a.track_ids.clone()),
             cover: a.track_ids.first().and_then(|t| cat.lib.get(*t).map(|t| (a.id, t.uri.clone()))),
             folders: Vec::new(),
+            plays: Rc::new(a.track_ids.clone()),
         }),
         Screen::Artist(name) | Screen::DeviceArtist(_, name) => v.artists.iter().find(|a| a.name == *name).map(|a| Page {
             title: match &a.name {
@@ -79,6 +82,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             ids: Rc::new(a.track_ids.clone()),
             cover: None,
             folders: Vec::new(),
+            plays: Rc::new(a.track_ids.clone()),
         }),
         // (the desktop's: browsed down from an added folder, its sub-folders over its own tracks)
         Screen::Folder(path) if crate::ui::folders::browses_added() => {
@@ -86,10 +90,12 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             let shown = format!("/{path}");
             Some(Page {
                 title: folder_name(path),
-                subtitle: string_resource_formatted(Res::string::subtitle_pair(), &[&shown, &track_count(b.tracks.len())]),
+                // (every track under it, as the row that opened it counts)
+                subtitle: string_resource_formatted(Res::string::subtitle_pair(), &[&shown, &track_count(b.all.len())]),
                 ids: Rc::new(b.tracks),
                 cover: None,
                 folders: b.folders,
+                plays: Rc::new(b.all),
             })
         }
         Screen::Folder(path) => v.folders.iter().find(|f| f.path == *path).map(|f| Page {
@@ -98,6 +104,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             ids: Rc::new(f.track_ids.clone()),
             cover: None,
             folders: Vec::new(),
+            plays: Rc::new(f.track_ids.clone()),
         }),
         _ => None,
     };
@@ -108,7 +115,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         // (a local page's tracks can be sent; another device's are not on this phone)
         let send: Option<Rc<dyn Fn()>> = match (&device, &page) {
             (None, Some(p)) => {
-                let ids = p.ids.clone();
+                let ids = p.plays.clone();
                 // (an album whose every track's tags Tını writes can be edited)
                 let editable = matches!(screen, Screen::Album(_))
                     && !ids.is_empty()
@@ -126,7 +133,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         BackBar(String::new(), actions = send);
         let Some(page) = page.as_ref() else { return };
         let ids = page.ids.clone();
-        let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());
+        let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), page.plays.clone());
         let d = device.clone();
         let folders = Rc::new(page.folders.clone());
         let header: Rc<dyn Fn()> = Rc::new(move || {

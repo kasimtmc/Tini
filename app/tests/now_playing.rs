@@ -536,13 +536,57 @@ fn now_playing_says_where_from() {
 /// the key down, its typed character (a KEY_TYPED event), the key up.
 fn press(rule: &KompozTestRule, key: kompoz::ui::input::Key) {
     use kompoz::ui::input::{KeyEvent, KeyEventType, KeyModifiers};
-    rule.host().set_window_key_handlers(Some((Rc::new(|_: &KeyEvent| false), Rc::new(tini::ui::shell::window_key))));
+    handlers(rule);
     let none = KeyModifiers::None;
     let down = KeyEvent::new(key, KeyEventType::KeyDown, none);
     rule.host().send_key_event(down);
     rule.host().send_key_event(KeyEvent::with_code_point(key, KeyEventType::Unknown, down.utf16_code_point, none));
     rule.host().send_key_event(KeyEvent::new(key, KeyEventType::KeyUp, none));
     rule.wait_for_idle();
+}
+
+/// The desktop window's key handlers, as main.rs gives them.
+fn handlers(rule: &KompozTestRule) {
+    rule.host().set_window_key_handlers(Some((
+        Rc::new(tini::ui::shell::window_key_preview),
+        Rc::new(tini::ui::shell::window_key),
+    )));
+}
+
+/// Space held: its key going down `downs` times (the keyboard's repeats), each with its typed character, then up.
+fn hold_space(rule: &KompozTestRule, downs: usize) {
+    use kompoz::ui::input::{Key, KeyEvent, KeyEventType, KeyModifiers};
+    handlers(rule);
+    let none = KeyModifiers::None;
+    for _ in 0..downs {
+        rule.host().send_key_event(KeyEvent::new(Key::Spacebar, KeyEventType::KeyDown, none));
+        rule.host().send_key_event(KeyEvent::with_code_point(Key::Spacebar, KeyEventType::Unknown, ' ' as i32, none));
+        rule.wait_for_idle();
+    }
+    rule.host().send_key_event(KeyEvent::new(Key::Spacebar, KeyEventType::KeyUp, none));
+    rule.wait_for_idle();
+}
+
+#[test]
+fn space_held_toggles_once() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        assert!(player().is_playing());
+        hold_space(&rule, 3);
+        assert!(!player().is_playing(), "held: paused once");
+        hold_space(&rule, 4);
+        assert!(player().is_playing(), "held again: played once");
+        // A focused button takes the press (its click on the key going up); the repeats reach neither it nor the
+        // player.
+        assert!(rule.host().move_focus(kompoz::ui::focus::FocusDirection::Next));
+        assert!(rule.host().focused_node().is_some());
+        let before = top();
+        hold_space(&rule, 3);
+        assert!(player().is_playing(), "the button's Space, not the player's");
+        assert_ne!(top(), before, "the button clicked once");
+    });
 }
 
 #[test]
@@ -620,7 +664,8 @@ fn media_control_hears_toggle() {
         let fake = setup(true);
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, "Ayla");
-        // Tını's name on the bus and in the panel.
+        // Tını's name on the bus and in the panel (once the window has shown).
+        wait_for(&rule, "registered", || center.sink.lock().unwrap().is_some());
         assert_eq!(
             center.configured.lock().unwrap().clone(),
             Some(("org.mpris.MediaPlayer2.com.plyg.tini".to_string(), "Tını".to_string()))

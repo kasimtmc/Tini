@@ -359,16 +359,15 @@ pub fn FolderList(state: LazyListState, bottom: Dp) {
     let subtitle = track_count(v.tracks.len());
     if crate::ui::folders::browses_added() {
         let folders = crate::settings::get().folders;
-        let names = crate::ui::folders::root_names(&folders);
+        // (resolved on the disk once per change of the list, not on each read of the library)
+        let named = remember_keyed(folders.clone(), || {
+            let names = crate::ui::folders::root_names(&folders);
+            Rc::new(folders.iter().map(|f| crate::ui::folders::library_path(f)).zip(names).collect::<Vec<_>>())
+        });
         let roots: Rc<Vec<(String, String, usize)>> = Rc::new(
-            folders
+            named
                 .iter()
-                .zip(names)
-                .map(|(f, name)| {
-                    let path = crate::ui::folders::library_path(f);
-                    let count = crate::ui::folders::count_under(&v.folders, &path);
-                    (name, path, count)
-                })
+                .map(|(path, name)| (name.clone(), path.clone(), crate::ui::folders::count_under(&v.folders, path)))
                 .collect(),
         );
         LazyColumn(

@@ -10,7 +10,6 @@
 
 use kompoz::platform::app::single_window_content;
 use kompoz::prelude::*;
-use kompoz::ui::input::KeyEvent;
 use kompoz::ui::window::{SingleWindowApplicationScope, WindowBackdrop, WindowFrameStyle, WindowPlacement, WindowPosition, WindowState};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -37,8 +36,9 @@ fn main() -> ExitCode {
         false,
         WindowBackdrop::Blur,
         WindowFrameStyle::None,
-        Rc::new(|_: &KeyEvent| false),
-        // (after the focused path: Space plays or pauses, unless a text field took it)
+        // (before the focused path: Space held is one press; after it: Space plays or pauses, unless a text field
+        // has the focus)
+        Rc::new(tini::ui::shell::window_key_preview),
         Rc::new(tini::ui::shell::window_key),
         Rc::new(|_: &SingleWindowApplicationScope| kompoz::kompozable_block!({ tini::App() })),
     ))

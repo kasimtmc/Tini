@@ -97,6 +97,17 @@ fn requests() -> &'static MutableState<u64> {
     STATE.get_or_init(|| mutable_state_of(0))
 }
 
+/// The asked read the last finished read answered.
+fn answered() -> &'static MutableState<u64> {
+    static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(0))
+}
+
+/// Whether a read was asked and hasn't finished yet (a state: a folder just added is not read yet).
+pub fn reading() -> bool {
+    requests().get() != answered().get()
+}
+
 /// Asks for the library to be read again (any thread, cheap: the reading is the loader's, on a worker).
 pub fn reload() {
     let r = requests();
@@ -144,6 +155,7 @@ pub fn LibraryLoader() {
             }
             None => read(permission, None),
         }
+        answered().set(request);
     });
 }
 

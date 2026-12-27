@@ -60,10 +60,14 @@ const SCAN_POLL_MS: u64 = 250;
 #[kompozable]
 fn EmptyLibrary() {
     let folders = crate::settings::get().folders;
-    // (a scan running: its songs may be coming, the ring shows until it ends)
+    // (a folder just added not read yet, or a scan running: its songs may be coming, the ring shows until both end;
+    // looked at again after each read, as a read starts the scan)
+    let reading = crate::library::reading();
+    let revision = crate::library::status().revision;
     let scanning = remember(|| mutable_state_of(bridge().scanning()));
     let s = scanning.clone();
-    LaunchedEffect(scanning.get(), async move {
+    LaunchedEffect((reading, revision, folders.len()), async move {
+        s.set(bridge().scanning());
         while s.peek() {
             delay_ms(SCAN_POLL_MS).await;
             s.set(bridge().scanning());
@@ -71,7 +75,7 @@ fn EmptyLibrary() {
     });
     if folders.is_empty() {
         crate::ui::folders::AddSoundsButton();
-    } else if scanning.get() {
+    } else if reading || scanning.get() {
         IndeterminateCircularProgressIndicator(modifier = Modifier.test_tag("scan_progress"));
     } else {
         Text(string_resource(Res::string::folders_empty()), text_align = TextAlign::Center);

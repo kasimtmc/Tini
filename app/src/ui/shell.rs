@@ -286,12 +286,41 @@ fn typing() -> bool {
     TEXT_INPUT.with(|t| t.borrow().as_ref().is_some_and(|s| s.has_session()))
 }
 
+thread_local! {
+    /// Whether Space is held down (its first key down seen, not its key up yet).
+    static SPACE_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `event` is Space without a modifier.
+fn is_space(event: &kompoz::ui::input::KeyEvent) -> bool {
+    use kompoz::ui::input::{Key, KeyModifiers};
+    event.key == Key::Spacebar && event.modifiers == KeyModifiers::None
+}
+
+/// The window's key handler before the focused path sees a key (main.rs's `on_preview_key_event`): on the desktop,
+/// Space held is one press. The keyboard's repeats (more key downs before its key up) reach neither a focused button
+/// nor the player; a text field keeps them (held, it types spaces).
+pub fn window_key_preview(event: &kompoz::ui::input::KeyEvent) -> bool {
+    use kompoz::ui::input::KeyEventType;
+    if cfg!(target_os = "android") || !is_space(event) {
+        return false;
+    }
+    match event.r#type {
+        KeyEventType::KeyDown => SPACE_HELD.with(|h| h.replace(true)) && !typing(),
+        KeyEventType::KeyUp => {
+            SPACE_HELD.with(|h| h.set(false));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The window's key handler after the focused path left a key (main.rs's `on_key_event`): on the desktop, Space
-/// plays or pauses, unless a text field has the focus (a field types its space from the key's typed event; the key
-/// going down comes here even then).
+/// plays or pauses, once a press ([`window_key_preview`] keeps its repeats out), unless a text field has the focus
+/// (a field types its space from the key's typed event; the key going down comes here even then).
 pub fn window_key(event: &kompoz::ui::input::KeyEvent) -> bool {
-    use kompoz::ui::input::{Key, KeyEventType, KeyModifiers};
-    if cfg!(target_os = "android") || event.key != Key::Spacebar || event.modifiers != KeyModifiers::None || typing() {
+    use kompoz::ui::input::KeyEventType;
+    if cfg!(target_os = "android") || !is_space(event) || typing() {
         return false;
     }
     let p = player();
