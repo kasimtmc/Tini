@@ -82,21 +82,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Another plyGround app's word (Raf's) to play songs that live on another Konrul device: shows nothing,
-             hands them to Tını and brings it to the front. Only apps holding AIRLINK_API may start it. -->
-        <activity
-            android:name=".PlayRemoteActivity"
-            android:exported="true"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:permission="com.plyg.permission.AIRLINK_API"
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="com.plyg.tini.action.PLAY_REMOTE" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
         <!-- What Konrul's fling asks of Tını (the playing local track), only Konrul may (its permission, which it
              declares). -->
         <provider

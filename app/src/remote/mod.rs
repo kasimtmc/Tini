@@ -54,6 +54,7 @@ pub fn dispatch(incoming: relay::Incoming) {
             receiver::receive(incoming);
         }
         Message::Play(_) | Message::Control(_) | Message::TakeBack => receiver::receive(incoming),
+        Message::PlayRemote(r) => crate::open_remote::received(&incoming.device, r),
     }
 }
 

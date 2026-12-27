@@ -76,7 +76,9 @@ pub fn step(p: &Player, now: Instant) -> Vec<(String, Message)> {
     if p.has_queue() {
         p.tick();
     }
+    crate::open_remote::apply(p);
     resolve_stream(p);
+    crate::open_remote::follow(p);
     let mut out = receiver::apply(p);
     out.extend(receiver::tick(p, now));
     out
@@ -117,10 +119,11 @@ fn resolve_stream(p: &Player) {
 /// The library being read for the work with no screen (Android's).
 static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the work with no screen has anything to do now or soon: the receiver busy ([`receiver::busy`]) or the
+/// Whether the work with no screen has anything to do now or soon: the receiver busy ([`receiver::busy`]), Raf's songs
+/// to play ([`crate::open_remote::busy`]) or the
 /// library being read for it.
 pub fn pump_wanted() -> bool {
-    receiver::busy() || READING.load(Ordering::Relaxed)
+    receiver::busy() || crate::open_remote::busy() || READING.load(Ordering::Relaxed)
 }
 
 #[cfg(target_os = "android")]

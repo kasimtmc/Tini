@@ -10,6 +10,6 @@ mod transfer;
 
 pub use devices::{Device, SendTarget, devices, send_target};
 pub use protocol::{API_VERSION, Reason, answer, base64, reason, request_line};
-pub use remote_play::{Ack, Action, Bye, CONTROLLER, Control, Item, MAX_PATHS, Message, Play, RECEIVER, Side, State, decode, encode};
+pub use remote_play::{Ack, Action, Bye, CONTROLLER, Control, Item, MAX_PATHS, Message, Play, PlayRemote, RECEIVER, Side, State, decode, encode};
 pub use remote::{Page, RemoteTrack, is_remote_uri, mime_for, next_offset, page, parse_remote_uri, remote_album_id, remote_id, remote_uri};
 pub use transfer::{Transfer, TransferState, find_transfer, got_paths, transfer};

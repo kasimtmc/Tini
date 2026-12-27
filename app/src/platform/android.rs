@@ -389,29 +389,6 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeMessage(
     crate::remote::incoming_broadcast(&device, &app, &body);
 }
 
-/// Another app's songs of another Konrul device to play (`PlayRemoteActivity`): the device's id, its paths (UTF-8,
-/// NUL between them) and the one to start with. On the main thread.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativePlayRemote(
-    env: *mut JNIEnv,
-    _: jclass,
-    device: JObject,
-    paths: JObject,
-    index: i32,
-) {
-    // SAFETY: the env of this native call.
-    let env = unsafe { Env::from_raw(env) };
-    let (Some(device), Some(paths)) = (env.utf8(device), env.utf8(paths)) else {
-        log("open: a request unreadable");
-        return;
-    };
-    let paths = paths.split('\0').map(str::to_string).collect();
-    match crate::open_remote::RemoteOpen::new(&device, paths, usize::try_from(index).unwrap_or(0)) {
-        Some(open) => crate::open_remote::request(open),
-        None => log("open: a request without a device or a path"),
-    }
-}
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeLibraryChanged(_: *mut JNIEnv, _: jclass) {
     super::library_changed();

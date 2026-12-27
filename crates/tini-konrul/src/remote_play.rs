@@ -20,6 +20,8 @@ pub enum Message {
     Ack(Ack),
     TakeBack,
     Bye(Bye),
+    /// Another app's word (Raf's, on this device): play songs of another Konrul device.
+    PlayRemote(PlayRemote),
 }
 
 /// The side a device speaks as.
@@ -76,6 +78,15 @@ pub struct Play {
     pub repeat: String,
     /// One for each path, or none (left out of the body then).
     pub tracks: Vec<Item>,
+}
+
+/// Play `paths` of `device` (its Konrul id, its own paths) from `index` in place of the queue: Raf's word to the
+/// Tını on its own device, streamed as any remote track.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayRemote {
+    pub device: String,
+    pub paths: Vec<String>,
+    pub index: usize,
 }
 
 /// Who has a file, as a `play` or a `state` says it: none (or `receiver`) the receiving device, `controller` the
@@ -270,6 +281,12 @@ pub fn encode(message: &Message) -> JsonElement {
             Message::TakeBack => {
                 o.put("type", "take_back");
             }
+            Message::PlayRemote(r) => {
+                o.put("type", "play_remote");
+                o.put("device", r.device.as_str());
+                o.put("paths", r.paths.iter().map(String::as_str).collect::<JsonArray>());
+                o.put("index", r.index);
+            }
             Message::Bye(b) => {
                 o.put("type", "bye");
                 if let Some(side) = b.from {
@@ -392,6 +409,11 @@ fn read(o: &JsonObject) -> Option<Message> {
             error: optional(o, "error", text)?,
         }),
         "take_back" => Message::TakeBack,
+        "play_remote" => Message::PlayRemote(PlayRemote {
+            device: required(o, "device", text)?,
+            paths: required(o, "paths", texts)?,
+            index: or_default(o, "index", size)?,
+        }),
         "bye" => Message::Bye(Bye { from: side(o.get_ref("from")) }),
         _ => return None,
     })
@@ -449,6 +471,17 @@ fn sanitize(message: Message) -> Option<Message> {
             s.position_ms = s.position_ms.min(MAX_MS);
             s.at_ms = s.at_ms.min(u64::MAX / 2);
             Message::State(s)
+        }
+        Message::PlayRemote(r) => {
+            if r.device.is_empty()
+                || r.paths.is_empty()
+                || r.paths.len() > MAX_PATHS
+                || r.paths.iter().any(|p| p.is_empty() || p.len() > MAX_PATH_BYTES)
+                || r.index >= r.paths.len()
+            {
+                return None;
+            }
+            Message::PlayRemote(r)
         }
         other => other,
     })
@@ -719,5 +752,35 @@ mod tests {
         let mut b = encode(&Message::State(state()));
         b = with(&b, "path", "y".repeat(MAX_PATH_BYTES + 1));
         assert_eq!(decode(&b), None);
+    }
+
+    #[test]
+    fn play_remote_is_read_and_written() {
+        let m = decode(&json(r#"{"tini":1,"type":"play_remote","device":"p9","paths":["/m/a.mp3","/m/b.flac"],"index":1}"#));
+        let want = PlayRemote { device: "p9".into(), paths: vec!["/m/a.mp3".into(), "/m/b.flac".into()], index: 1 };
+        assert_eq!(m, Some(Message::PlayRemote(want.clone())));
+        assert_eq!(decode(&encode(&Message::PlayRemote(want))), m);
+        // (no index: the first)
+        let m = decode(&json(r#"{"tini":1,"type":"play_remote","device":"p9","paths":["/m/a.mp3"]}"#));
+        assert!(matches!(m, Some(Message::PlayRemote(PlayRemote { index: 0, .. }))));
+    }
+
+    #[test]
+    fn play_remote_is_checked() {
+        let ok = encode(&Message::PlayRemote(PlayRemote { device: "p9".into(), paths: vec!["/a".into(), "/b".into()], index: 0 }));
+        assert!(decode(&ok).is_some());
+        for bad in [
+            with(&ok, "device", ""),
+            with(&ok, "device", 3),
+            with(&ok, "paths", JsonArray::default()),
+            with(&ok, "paths", ["/a", ""].into_iter().collect::<JsonArray>()),
+            with(&ok, "paths", ["y".repeat(MAX_PATH_BYTES + 1)].iter().map(String::as_str).collect::<JsonArray>()),
+            with(&ok, "index", 2),
+            with(&ok, "index", "0"),
+        ] {
+            assert_eq!(decode(&bad), None);
+        }
+        let many: JsonArray = std::iter::repeat_n("/a", MAX_PATHS + 1).collect();
+        assert_eq!(decode(&with(&ok, "paths", many)), None);
     }
 }

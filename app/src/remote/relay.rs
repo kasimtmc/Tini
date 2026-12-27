@@ -29,6 +29,8 @@ pub const EVENTS: &str = "events";
 pub const MESSAGE_EVENT: &str = "apps.message";
 /// The app's name in the relay, here and there.
 pub const APP: &str = "tini";
+/// Raf's name in the relay: from it only a `play_remote`, and only from this device ([`own_device`]).
+pub const RAF: &str = "raf";
 
 /// Konrul's answers to [`SEND`] besides ok.
 pub const NOT_PAIRED: &str = "not_paired";
@@ -106,12 +108,31 @@ pub fn available() -> bool {
     };
     let on = array(status.get("features")).is_some_and(|features| features.iter().any(|f| string(Some(f)) == Some(FEATURE)));
     *known() = Some((on, Instant::now(), true));
+    *own() = string(status.get("device_id")).filter(|d| !d.is_empty()).map(str::to_string);
     on
+}
+
+/// This device's Konrul id as its `status` said it last.
+fn own() -> MutexGuard<'static, Option<String>> {
+    static OWN: Mutex<Option<String>> = Mutex::new(None);
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// This device's Konrul id (its `status`'s `device_id`), asked when not known yet; none when Konrul can't tell.
+/// Blocking.
+pub fn own_device() -> Option<String> {
+    if let Some(id) = own().clone() {
+        return Some(id);
+    }
+    forget();
+    available();
+    own().clone()
 }
 
 /// Forgets what Konrul said of the relay: the next [`available`] asks again (Konrul went, or another came).
 pub fn forget() {
     *known() = None;
+    *own() = None;
 }
 
 /// Sends `message` to Tını on `device` (a Konrul device id); `open` asks Konrul to start Tını there first. Nothing
@@ -211,9 +232,10 @@ fn queue() -> Option<&'static Sender<Incoming>> {
 
 /// An `apps.message` event, its body read and checked ([`decode`]), stamped with now, and queued for the relay's
 /// thread (never handled on the caller's). Another app's (or one naming no app), one without its device, and a body that isn't a message
-/// of this protocol are dropped.
+/// of this protocol are dropped; from Raf only a `play_remote` is taken, and a `play_remote` only from Raf.
 pub(crate) fn deliver(event: &JsonElement) {
-    if string(event.get("app")) != Some(APP) {
+    let app = string(event.get("app"));
+    if app != Some(APP) && app != Some(RAF) {
         return;
     }
     let Some(device) = string(event.get("device")).filter(|d| !d.is_empty()) else {
@@ -229,6 +251,10 @@ pub(crate) fn deliver(event: &JsonElement) {
         bridge().log("relay: a message dropped");
         return;
     };
+    if matches!(message, Message::PlayRemote(_)) != (app == Some(RAF)) {
+        bridge().log("relay: a message from the wrong app dropped");
+        return;
+    }
     let incoming = Incoming { device: device.to_string(), message, received: Instant::now() };
     if queue().is_none_or(|q| q.send(incoming).is_err()) {
         bridge().log("relay: no thread for messages");

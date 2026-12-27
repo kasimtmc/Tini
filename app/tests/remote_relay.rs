@@ -300,3 +300,41 @@ fn konrul_gone_is_asked_anew() {
     assert!(relay::available());
     assert_eq!(fake.calls("status").len(), 2);
 }
+
+fn play_remote() -> Message {
+    Message::PlayRemote(tini_konrul::PlayRemote { device: "p9".into(), paths: vec!["/m/a.mp3".into()], index: 0 })
+}
+
+#[test]
+fn only_raf_sends_play_remote_and_raf_sends_only_that() {
+    let _one = one();
+    let (fake, got) = setup();
+    fake.queue("a", json!({ "event": "apps.message", "device": "a", "app": "tini", "body": encode(&play_remote()) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "a", "app": "raf", "body": encode(&pause()) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "a", "app": "raf", "body": encode(&play_remote()) }));
+    assert!(relay::listen_once());
+    assert_eq!(handled(&got, 1), vec![("a".to_string(), play_remote())]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(got.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn own_device_is_konrul_s_id_for_this_device() {
+    let _one = one();
+    let (_fake, _got) = setup();
+    assert_eq!(relay::own_device().as_deref(), Some("a"));
+}
+
+#[test]
+fn play_remote_is_asked_only_from_this_device() {
+    let _one = one();
+    let (_fake, _got) = setup();
+    let r = tini_konrul::PlayRemote { device: "p9".into(), paths: vec!["/m/a.mp3".into(), "/m/b.mp3".into()], index: 1 };
+    tini::open_remote::received("b", r.clone());
+    assert_eq!(tini::open_remote::pending_open(), None);
+    tini::open_remote::received("a", r);
+    assert_eq!(
+        tini::open_remote::pending_open(),
+        tini::open_remote::RemoteOpen::new("p9", vec!["/m/a.mp3".into(), "/m/b.mp3".into()], 1)
+    );
+}

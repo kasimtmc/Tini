@@ -226,7 +226,7 @@ fn handle_read(device: &str, message: Message, received: Instant) {
             }
             leave(device)
         }
-        Message::State(_) | Message::Ack(_) => {}
+        Message::State(_) | Message::Ack(_) | Message::PlayRemote(_) => {}
     }
 }
 
