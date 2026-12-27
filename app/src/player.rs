@@ -946,6 +946,9 @@ impl Player {
                 if self.ask_again(None) {
                     return;
                 }
+                // (not the engine's message: it may name the address)
+                let remote = self.current().is_some_and(|t| is_remote_uri(&t.uri));
+                bridge().log(&format!("player: a track failed to play (remote={remote})"));
                 self.inner.borrow_mut().handled = true;
                 self.skip_failed();
             }
@@ -1112,6 +1115,12 @@ pub fn StreamResolver() {
                 with_context_background(Dispatchers::IO, move || async move { crate::remote::stream_url(&device, &path) })
                     .await;
             left -= 1;
+            if let Err(code) = &result
+                && left == 0
+            {
+                // (the error's code only: never the device, the path or the address)
+                bridge().log(&format!("remote: stream not had ({code})"));
+            }
             if result.is_ok() || left == 0 {
                 player().stream_ready(generation, result);
                 return;
