@@ -1,6 +1,7 @@
 //! The app's root: the library read (again on every change), the permission asked for, the app's name until the
 //! first read, then the library's screens ([`Shell`]); it drives the player while there is a queue (and gets its
-//! remote tracks' stream URLs), and keeps its queue as the app leaves the front.
+//! remote tracks' stream URLs), plays what another device's Tını sends it, and keeps its queue as the app leaves the
+//! front.
 
 use crate::Res;
 use crate::ui::permission::{LibraryGate, explains};
@@ -13,6 +14,7 @@ pub fn Root() {
     crate::konrul::KonrulLoader();
     crate::player::PlayerTicker();
     crate::player::StreamResolver();
+    crate::remote::receiver::RemoteReceiver();
     crate::ui::send::ShownPublisher();
     SystemControls();
     LifecycleEventEffect(LifecycleEvent::OnPause, on_event = crate::library::save_queue);

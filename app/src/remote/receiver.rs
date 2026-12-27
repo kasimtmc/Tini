@@ -1,0 +1,357 @@
+//! The receiver: this Tını playing what another device's Tını (its *controller*) sends it, and telling it how it
+//! goes. A `play` names tracks by this device's paths, as Konrul's `media.list` gave them to the controller; they are
+//! found in this library ([`resolve`]), the ones not there left out, and answered with an `ack` (`missing` only when
+//! none is there). A receiver serves one controller: a `play` from another one takes over, the old one told `bye`.
+//! While a controller is attached, this Tını's `state` goes to it on every change of the player, and every 5 s while
+//! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
+//!
+//! The messages come on the relay's thread ([`receive`], given to [`relay::on_message`]): what they need of the
+//! library and the answers are done there, and what they ask of the player is queued for the UI thread, where the
+//! player lives ([`apply`], run by [`RemoteReceiver`]). A message that waited more than 30 s (queued by Konrul while
+//! nobody listened) is dropped. The logs never say a device, a path or a body.
+
+#![allow(non_snake_case)]
+
+use super::relay::{self, Incoming};
+use super::trust::{self, Decision};
+use crate::platform::bridge;
+use crate::player::{Player, player};
+use kompoz::prelude::*;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock};
+use std::time::{Duration, Instant};
+use tini_konrul::{Ack, Action, Control, Message, Play, State};
+use tini_library::{Library, Repeat};
+
+/// A message older than this (by when it came) is dropped: a `play` queued before anyone listened isn't started.
+const STALE: Duration = Duration::from_secs(30);
+/// How often the state is sent while it plays, and while it is paused (it is sent at once on a change).
+const EVERY_PLAYING: Duration = Duration::from_secs(5);
+const EVERY_PAUSED: Duration = Duration::from_secs(15);
+/// How often [`RemoteReceiver`] looks whether a state is due, while a controller is attached.
+const TICK_MS: u64 = 1_000;
+
+/// What a message asks of the player, done on the UI thread.
+enum Command {
+    Play { ids: Vec<i64>, index: usize, position_ms: u64, playing: bool, shuffle: bool, repeat: Repeat },
+    Control(Control),
+    /// The controller (this device id) takes the music back: its last state, and stop.
+    TakeBack(String),
+}
+
+#[derive(Default)]
+struct Receiver {
+    controller: Option<String>,
+    commands: VecDeque<Command>,
+    /// The paths the controller sent, by this library's track ids: its states name the tracks by them.
+    sent_paths: HashMap<i64, String>,
+    /// When the last state was sent, and the player's revision then.
+    last: Option<(Instant, u64)>,
+}
+
+fn receiver() -> MutexGuard<'static, Receiver> {
+    static RECEIVER: OnceLock<Mutex<Receiver>> = OnceLock::new();
+    RECEIVER.get_or_init(|| Mutex::new(Receiver::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The controller attached (a state: what shows it follows it).
+fn attached() -> &'static MutableState<Option<String>> {
+    static STATE: OnceLock<MutableState<Option<String>>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(None))
+}
+
+/// One more each time a command is queued for the UI thread.
+fn queued() -> &'static MutableState<u64> {
+    static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(0))
+}
+
+/// The device controlling this Tını now (its Konrul id), if any. Read in a composition, that composition runs again
+/// when it changes.
+pub fn controller() -> Option<String> {
+    attached().get()
+}
+
+/// Makes `device` the controller (none: no controller), with the receiver locked.
+fn set_controller(r: &mut Receiver, device: Option<String>) {
+    r.controller = device.clone();
+    r.last = None;
+    attached().set(device);
+}
+
+fn push(r: &mut Receiver, c: Command) {
+    r.commands.push_back(c);
+    let q = queued();
+    q.set(q.peek().wrapping_add(1));
+}
+
+/// Forgets every controller and command (a test's fresh start).
+#[doc(hidden)]
+pub fn reset() {
+    let mut r = receiver();
+    *r = Receiver::default();
+    attached().set(None);
+}
+
+/// A message from the relay: dropped when it waited more than 30 s, else [handled](handle). On the relay's thread.
+pub fn receive(incoming: Incoming) {
+    if incoming.received.elapsed() > STALE {
+        bridge().log("remote: a stale message dropped");
+        return;
+    }
+    handle(&incoming.device, incoming.message);
+}
+
+/// What `device`'s Tını sent this one. Answers are sent from here (blocking); what the player has to do is queued
+/// for the UI thread ([`apply`]). `state` and `ack` are a controller's to read, not the receiver's.
+pub fn handle(device: &str, message: Message) {
+    match message {
+        Message::Play(p) => play(device, p),
+        Message::Control(c) => {
+            let mut r = receiver();
+            if r.controller.as_deref() == Some(device) {
+                push(&mut r, Command::Control(c));
+            }
+        }
+        Message::TakeBack => {
+            let mut r = receiver();
+            if r.controller.as_deref() == Some(device) {
+                set_controller(&mut r, None);
+                push(&mut r, Command::TakeBack(device.to_string()));
+            }
+        }
+        Message::Bye => {
+            let mut r = receiver();
+            if r.controller.as_deref() == Some(device) {
+                set_controller(&mut r, None);
+            }
+        }
+        Message::State(_) | Message::Ack(_) => {}
+    }
+}
+
+fn answer(device: &str, ack: Ack) {
+    let _ = relay::send(device, &Message::Ack(ack), false);
+}
+
+fn refused(code: &str) -> Ack {
+    Ack { ok: false, pending: false, error: Some(code.to_string()) }
+}
+
+/// A `play` from `device`: its paths found here, the playable ones queued from the asked one (or the next one
+/// there, from its start), `device` the controller.
+fn play(device: &str, p: Play) {
+    match trust::decide(device) {
+        Decision::Allowed => {}
+        Decision::Refused => return answer(device, refused("refused")),
+        Decision::Pending => return answer(device, Ack { ok: false, pending: true, error: None }),
+    }
+    let lib = crate::library::library();
+    let found = resolve(&lib, &p.paths);
+    if found.iter().all(Option::is_none) {
+        // (nothing read yet: the library may still be coming)
+        let scanning = lib.tracks.is_empty() && !crate::library::status().loaded;
+        return answer(device, refused(if scanning { "scanning" } else { "missing" }));
+    }
+    let playable: Vec<Option<i64>> =
+        found.iter().map(|id| id.filter(|id| lib.get(*id).is_some_and(|t| t.playable()))).collect();
+    let ids: Vec<i64> = playable.iter().flatten().copied().collect();
+    if ids.is_empty() {
+        return answer(device, refused("unplayable"));
+    }
+    let index = playable[..p.index].iter().flatten().count().min(ids.len() - 1);
+    let position_ms = if playable[p.index].is_some() { p.position_ms } else { 0 };
+    let repeat = match p.repeat.as_str() {
+        "all" => Repeat::All,
+        "one" => Repeat::One,
+        _ => Repeat::Off,
+    };
+    let old = {
+        let mut r = receiver();
+        let old = r.controller.clone();
+        set_controller(&mut r, Some(device.to_string()));
+        r.sent_paths = found.iter().zip(&p.paths).filter_map(|(id, path)| Some(((*id)?, path.clone()))).collect();
+        push(&mut r, Command::Play { ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
+        old
+    };
+    if let Some(old) = old.filter(|old| old != device) {
+        let _ = relay::send(&old, &Message::Bye, false);
+    }
+    answer(device, Ack { ok: true, pending: false, error: None });
+}
+
+/// The tracks of `lib` at `paths` (as Konrul's `media.list` gives this device's paths), in their order; `None` for a
+/// path not in it. Konrul's paths are absolute: on Android, `/storage/emulated/0/Music/A/1.flac`, where this
+/// library's is `Music/A/1.flac`; on the desktop, the file's path, where this library's is the canonical path without
+/// its leading `/`.
+pub fn resolve(lib: &Library, paths: &[String]) -> Vec<Option<i64>> {
+    let by_path: HashMap<&str, i64> = lib.tracks.iter().map(|t| (t.path.as_str(), t.id)).collect();
+    paths.iter().map(|path| keys(path).iter().find_map(|k| by_path.get(k.as_str()).copied())).collect()
+}
+
+/// The forms `path` may have in this library.
+fn keys(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    #[cfg(not(target_os = "android"))]
+    if let Some(c) = std::fs::canonicalize(path).ok().and_then(|c| c.to_str().map(str::to_string)) {
+        out.push(c.trim_start_matches('/').to_string());
+    }
+    out.push(path.trim_start_matches('/').to_string());
+    if let Some(relative) = storage_relative(path) {
+        out.push(relative.to_string());
+    }
+    out
+}
+
+/// An Android path past its storage volume (`/storage/emulated/0/`, `/storage/self/primary/`, `/storage/<volume>/`,
+/// `/sdcard/`): MediaStore's relative path and name.
+fn storage_relative(path: &str) -> Option<&str> {
+    let rest = if let Some(rest) = path.strip_prefix("/sdcard/") {
+        rest
+    } else {
+        let rest = path.strip_prefix("/storage/")?;
+        let (volume, rest) = rest.split_once('/')?;
+        if volume == "emulated" || volume == "self" { rest.split_once('/')?.1 } else { rest }
+    };
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// This library's `path` as Konrul's `media.list` gives it (a track the controller didn't send: changed here).
+fn konrul_path(path: &str) -> String {
+    if cfg!(target_os = "android") { format!("/storage/emulated/0/{path}") } else { format!("/{path}") }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The player's state as the controller is told it; none without a current track.
+fn state_of(p: &Player, sent: &HashMap<i64, String>) -> Option<State> {
+    let t = p.current()?;
+    Some(State {
+        path: sent.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&t.path)),
+        title: t.title.clone(),
+        artist: t.artist.clone().unwrap_or_default(),
+        album: t.album.clone().unwrap_or_default(),
+        duration_ms: p.duration_ms(),
+        position_ms: p.position_ms(),
+        playing: p.is_playing(),
+        volume: p.volume(),
+        at_ms: now_ms(),
+    })
+}
+
+/// Does what the messages asked of `p` (on the UI thread, the player's); the answers to send.
+pub fn apply(p: &Player) -> Vec<(String, Message)> {
+    let commands: Vec<Command> = receiver().commands.drain(..).collect();
+    let mut out = Vec::new();
+    for c in commands {
+        match c {
+            Command::Play { ids, index, position_ms, playing, shuffle, repeat } => {
+                p.set_repeat(repeat);
+                if p.shuffle() != shuffle {
+                    p.set_shuffle(shuffle);
+                }
+                p.play_list(ids, index);
+                if position_ms > 0 {
+                    p.seek(position_ms);
+                }
+                if !playing && p.is_playing() {
+                    p.toggle();
+                }
+            }
+            Command::Control(c) => match c.action {
+                Action::Pause if p.is_playing() => p.toggle(),
+                Action::Play if !p.is_playing() => p.toggle(),
+                Action::Pause | Action::Play => {}
+                Action::Next => p.next(),
+                Action::Previous => p.previous(),
+                Action::Seek => p.seek(c.position_ms.unwrap_or(0)),
+                Action::Volume => p.set_volume(c.volume.unwrap_or(1.0)),
+            },
+            Command::TakeBack(device) => {
+                let sent = receiver().sent_paths.clone();
+                if let Some(s) = state_of(p, &sent) {
+                    out.push((device, Message::State(s)));
+                }
+                if p.is_playing() {
+                    p.toggle();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The state to send the controller at `now`, if one is due: none without a controller; at once when the player
+/// changed since the last one, else 5 s after it while it plays, 15 s paused. On the UI thread.
+pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
+    let mut r = receiver();
+    let device = r.controller.clone()?;
+    let revision = p.revision();
+    let every = if p.is_playing() { EVERY_PLAYING } else { EVERY_PAUSED };
+    let due = r.last.is_none_or(|(at, seen)| seen != revision || now.saturating_duration_since(at) >= every);
+    if !due {
+        return None;
+    }
+    let state = state_of(p, &r.sent_paths)?;
+    r.last = Some((now, revision));
+    Some((device, Message::State(state)))
+}
+
+/// Sends `out` (blocking: on a worker); a failure is the relay's to log.
+pub fn send_all(out: Vec<(String, Message)>) {
+    for (device, message) in out {
+        let _ = relay::send(&device, &message, false);
+    }
+}
+
+/// Gives the relay's messages to the receiver (once).
+pub fn start() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| relay::on_message(Box::new(receive)));
+}
+
+/// The receiver's side on the UI thread: the relay's messages given to it, what they ask of the player done, and
+/// the state sent while a controller is attached (looked at each second; at once on the player's changes). In the
+/// root, always composed.
+#[kompozable]
+pub fn RemoteReceiver() {
+    LaunchedEffect((), async { start() });
+    let asked = queued().get();
+    LaunchedEffect(asked, async move {
+        let out = apply(player());
+        crate::ui::shell::drain_notices();
+        if !out.is_empty() {
+            with_context_background(Dispatchers::IO, move || async move { send_all(out) }).await;
+        }
+    });
+    let to = controller();
+    let revision = player().revision();
+    LaunchedEffect((to.clone(), revision), async move {
+        if to.is_none() {
+            return;
+        }
+        loop {
+            if let Some(state) = tick(player(), Instant::now()) {
+                with_context_background(Dispatchers::IO, move || async move { send_all(vec![state]) }).await;
+            }
+            delay_ms(TICK_MS).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_paths_lose_their_volume() {
+        assert_eq!(storage_relative("/storage/emulated/0/Music/A/1.flac"), Some("Music/A/1.flac"));
+        assert_eq!(storage_relative("/storage/self/primary/Music/1.flac"), Some("Music/1.flac"));
+        assert_eq!(storage_relative("/storage/1A2B-3C4D/Music/1.flac"), Some("Music/1.flac"));
+        assert_eq!(storage_relative("/sdcard/Music/1.flac"), Some("Music/1.flac"));
+        assert_eq!(storage_relative("/home/u/Music/1.flac"), None);
+        assert_eq!(storage_relative("/storage/emulated/0/"), None);
+    }
+}

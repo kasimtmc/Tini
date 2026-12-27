@@ -5,9 +5,12 @@
 //! The pages are asked on KompozR's workers (`with_context_background`), never on the UI thread: a call waits up to
 //! 25 s. A device is read once per app run; the page's refresh reads it again from offset 0 (Konrul's "look again").
 //!
-//! [`relay`]: what this Tını says to another device's Tını through Konrul's app-message relay.
+//! [`relay`]: what this Tını says to another device's Tını through Konrul's app-message relay; [`receiver`]: this
+//! Tını playing what another one sends it; [`trust`]: which devices may.
 
+pub mod receiver;
 pub mod relay;
+pub mod trust;
 
 use crate::konrul::call;
 use crate::library::{Catalog, Views};

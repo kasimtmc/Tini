@@ -1,0 +1,364 @@
+//! The receiver: what another device's Tını sends this one, against a fake Konrul (`support/fake_relay.rs`). This
+//! process is device `b`; the controllers are `a` (and `c`). Messages are handed to the receiver directly (as the relay's
+//! thread would); what it does to the player is applied to a player of the test's own with a fake backend, and what it
+//! answers is read from the fake's `apps.send` calls. The tests share the process's receiver: one at a time.
+
+#[path = "support/fake_relay.rs"]
+#[allow(dead_code)]
+mod fake_relay;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tini::player::{Backend, BackendState, Player};
+use tini::remote::receiver;
+use tini::remote::relay::{self, Incoming};
+use tini_konrul::{Ack, Action, Control, Message, Play, decode};
+use tini_library::{Library, Repeat, Track};
+
+const LENGTH: u64 = 180_000;
+
+fn one() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct FakeState {
+    opens: Vec<String>,
+    state: BackendState,
+    position: u64,
+    volume: f32,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>);
+
+impl Fake {
+    fn opens(&self) -> Vec<String> {
+        self.0.borrow().opens.clone()
+    }
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+}
+
+impl Backend for Fake {
+    fn open(&self, uri: &str) {
+        let mut s = self.0.borrow_mut();
+        s.opens.push(uri.to_string());
+        s.position = 0;
+        s.state = BackendState::Playing;
+    }
+    fn play(&self) {
+        let mut s = self.0.borrow_mut();
+        if matches!(s.state, BackendState::Paused) {
+            s.state = BackendState::Playing;
+        }
+    }
+    fn pause(&self) {
+        let mut s = self.0.borrow_mut();
+        if matches!(s.state, BackendState::Playing | BackendState::Buffering) {
+            s.state = BackendState::Paused;
+        }
+    }
+    fn seek(&self, ms: u64) {
+        self.0.borrow_mut().position = ms;
+    }
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+    fn position_ms(&self) -> u64 {
+        self.0.borrow().position
+    }
+    fn duration_ms(&self) -> u64 {
+        LENGTH
+    }
+    fn set_volume(&self, volume: f32) {
+        self.0.borrow_mut().volume = volume;
+    }
+}
+
+/// This device's track `id`, at `path` in its library (the platform's form: Android's library-relative one).
+fn track(id: i64, path: &str) -> Track {
+    Track {
+        id,
+        uri: format!("content://media/external/audio/media/{id}"),
+        path: path.into(),
+        name: path.rsplit('/').next().unwrap().into(),
+        mime: "audio/flac".into(),
+        title: format!("Track {id}"),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        duration_ms: LENGTH,
+        ..Track::default()
+    }
+}
+
+fn tracks() -> Vec<Track> {
+    vec![track(1, "Music/A/1.flac"), track(2, "Music/A/2.flac"), track(3, "Music/B/3.flac")]
+}
+
+/// The fake as device `b`, the receiver fresh, this library both the app's and the test's player's.
+fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Player, Fake) {
+    let fake = fake_relay::install();
+    fake.as_device("b");
+    fake.world().devices.insert("c".into(), fake_relay::Device { paired: true, online: true, tini: true, ..Default::default() });
+    relay::forget();
+    receiver::reset();
+    tini::library::install_library(Library::new(tracks()));
+    let root = std::env::temp_dir().join(format!("tini-receiver-test-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (data, cache): (PathBuf, PathBuf) = (root.join("data"), root.join("cache"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    let backend = Fake::default();
+    let p = Player::with_backend(Box::new(backend.clone()), data, cache);
+    p.library_reloaded(Arc::new(Library::new(tracks())));
+    (fake, p, backend)
+}
+
+/// What this device sent so far, to whom.
+fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
+    fake.calls("apps.send")
+        .iter()
+        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .collect()
+}
+
+fn ok() -> Message {
+    Message::Ack(Ack { ok: true, pending: false, error: None })
+}
+
+fn error(code: &str) -> Message {
+    Message::Ack(Ack { ok: false, pending: false, error: Some(code.into()) })
+}
+
+/// A `play` of `paths`, as Konrul's `media.list` gives them on an Android device (absolute).
+fn play(paths: &[&str], index: usize, position_ms: u64) -> Message {
+    Message::Play(Play {
+        paths: paths.iter().map(|p| format!("/storage/emulated/0/{p}")).collect(),
+        index,
+        position_ms,
+        playing: true,
+        shuffle: false,
+        repeat: "all".into(),
+    })
+}
+
+fn control(action: Action, position_ms: Option<u64>, volume: Option<f32>) -> Message {
+    Message::Control(Control { action, position_ms, volume })
+}
+
+/// Applies what the receiver asked of the player, sending what that answers.
+fn apply(p: &Player) {
+    receiver::send_all(receiver::apply(p));
+}
+
+#[test]
+fn play_resolves_paths_and_plays() {
+    let _one = one();
+    let (fake, p, backend) = setup("plays");
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/B/3.flac"], 1, 42_000));
+    assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![1, 3]);
+    assert_eq!(p.current_index(), Some(1));
+    assert_eq!(p.position_ms(), 42_000);
+    assert!(p.is_playing());
+    assert_eq!(p.repeat(), Repeat::All);
+    assert_eq!(backend.opens().len(), 1);
+}
+
+#[test]
+fn desktop_paths_resolve_too() {
+    let _one = one();
+    let (fake, p, _) = setup("desktop");
+    // (a desktop library: canonical paths without their leading "/", and Konrul's absolute ones)
+    let lib = vec![track(7, "home/u/Music/x.flac"), track(8, "home/u/Music/y.flac")];
+    tini::library::install_library(Library::new(lib.clone()));
+    p.library_reloaded(Arc::new(Library::new(lib)));
+    let m = Message::Play(Play {
+        paths: vec!["/home/u/Music/x.flac".into(), "/home/u/Music/y.flac".into()],
+        index: 0,
+        position_ms: 0,
+        playing: true,
+        shuffle: false,
+        repeat: "off".into(),
+    });
+    receiver::handle("a", m);
+    assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![7, 8]);
+}
+
+#[test]
+fn partly_missing_queue_plays_the_rest() {
+    let _one = one();
+    let (fake, p, _) = setup("partly");
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/gone.flac", "Music/A/2.flac", "Music/B/3.flac"], 2, 5_000));
+    assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![1, 2, 3]);
+    // (the start track is there: it starts it, where asked)
+    assert_eq!(p.current().map(|t| t.id), Some(2));
+    assert_eq!(p.position_ms(), 5_000);
+
+    // (the start track itself missing: the next one there, from its start)
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/gone.flac", "Music/B/3.flac"], 1, 5_000));
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![1, 3]);
+    assert_eq!(p.current().map(|t| t.id), Some(3));
+    assert_eq!(p.position_ms(), 0);
+}
+
+#[test]
+fn all_missing_acks_missing() {
+    let _one = one();
+    let (fake, p, backend) = setup("missing");
+    receiver::handle("a", play(&["Music/gone.flac", "Music/none.flac"], 0, 0));
+    assert_eq!(sent(fake), vec![("a".to_string(), error("missing"))]);
+    assert_eq!(receiver::controller(), None);
+    apply(&p);
+    assert!(p.queue_ids().is_empty());
+    assert!(backend.opens().is_empty());
+}
+
+#[test]
+fn controls_drive_the_player() {
+    let _one = one();
+    let (_fake, p, backend) = setup("controls");
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/A/2.flac", "Music/B/3.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Pause, None, None));
+    apply(&p);
+    assert!(!p.is_playing());
+    assert_eq!(backend.state(), BackendState::Paused);
+    receiver::handle("a", control(Action::Play, None, None));
+    apply(&p);
+    assert!(p.is_playing());
+    receiver::handle("a", control(Action::Next, None, None));
+    apply(&p);
+    assert_eq!(p.current().map(|t| t.id), Some(2));
+    receiver::handle("a", control(Action::Previous, None, None));
+    apply(&p);
+    assert_eq!(p.current().map(|t| t.id), Some(1));
+    receiver::handle("a", control(Action::Seek, Some(61_000), None));
+    apply(&p);
+    assert_eq!(p.position_ms(), 61_000);
+    receiver::handle("a", control(Action::Volume, None, Some(0.25)));
+    apply(&p);
+    assert_eq!(p.volume(), 0.25);
+    assert_eq!(backend.0.borrow().volume, 0.25);
+
+    // (another device's controls, not its controller's: ignored)
+    receiver::handle("c", control(Action::Pause, None, None));
+    apply(&p);
+    assert!(p.is_playing());
+}
+
+#[test]
+fn state_is_sent_on_change_and_every_5s() {
+    let _one = one();
+    let (fake, p, _) = setup("state");
+    let t0 = Instant::now();
+    // (no controller: nothing is sent)
+    assert_eq!(receiver::tick(&p, t0), None);
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/A/2.flac"], 0, 0));
+    apply(&p);
+    let states = |fake: &fake_relay::FakeRelay| sent(fake).into_iter().filter(|(_, m)| matches!(m, Message::State(_))).count();
+    let first = receiver::tick(&p, t0).expect("a first state");
+    assert_eq!(first.0, "a");
+    let Message::State(s) = &first.1 else { panic!("a state") };
+    assert_eq!(s.path, "/storage/emulated/0/Music/A/1.flac");
+    assert_eq!((s.title.as_str(), s.artist.as_str(), s.album.as_str()), ("Track 1", "Artist", "Album"));
+    assert_eq!((s.duration_ms, s.playing, s.volume), (LENGTH, true, 1.0));
+    receiver::send_all(vec![first]);
+    assert_eq!(states(fake), 1);
+    // (nothing changed, under 5 s: nothing)
+    assert_eq!(receiver::tick(&p, t0 + Duration::from_secs(4)), None);
+    // (5 s on, playing: again)
+    assert!(receiver::tick(&p, t0 + Duration::from_secs(5)).is_some());
+    // (a change: at once)
+    p.next();
+    let Some((_, Message::State(s))) = receiver::tick(&p, t0 + Duration::from_millis(5_100)) else { panic!("a state") };
+    assert_eq!(s.path, "/storage/emulated/0/Music/A/2.flac");
+    // (paused: every 15 s)
+    p.toggle();
+    let Some((_, Message::State(s))) = receiver::tick(&p, t0 + Duration::from_millis(5_200)) else { panic!("a state") };
+    assert!(!s.playing);
+    assert_eq!(receiver::tick(&p, t0 + Duration::from_secs(15)), None);
+    assert!(receiver::tick(&p, t0 + Duration::from_millis(20_200)).is_some());
+}
+
+#[test]
+fn second_controller_replaces_first() {
+    let _one = one();
+    let (fake, p, _) = setup("second");
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("c", play(&["Music/B/3.flac"], 0, 0));
+    assert_eq!(
+        sent(fake),
+        vec![("a".to_string(), ok()), ("a".to_string(), Message::Bye), ("c".to_string(), ok())]
+    );
+    assert_eq!(receiver::controller().as_deref(), Some("c"));
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![3]);
+    // (the first one's controls no longer count)
+    receiver::handle("a", control(Action::Pause, None, None));
+    apply(&p);
+    assert!(p.is_playing());
+    let Some((to, _)) = receiver::tick(&p, Instant::now()) else { panic!("a state") };
+    assert_eq!(to, "c");
+}
+
+#[test]
+fn take_back_sends_final_state_and_stops() {
+    let _one = one();
+    let (fake, p, backend) = setup("take-back");
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/A/2.flac"], 1, 30_000));
+    apply(&p);
+    receiver::handle("a", Message::TakeBack);
+    assert_eq!(receiver::controller(), None);
+    apply(&p);
+    let last = sent(fake).pop().expect("a final state");
+    assert_eq!(last.0, "a");
+    let Message::State(s) = last.1 else { panic!("a state, not {:?}", last.1) };
+    assert_eq!((s.path.as_str(), s.position_ms, s.playing), ("/storage/emulated/0/Music/A/2.flac", 30_000, true));
+    assert!(!p.is_playing());
+    assert_eq!(backend.state(), BackendState::Paused);
+    // (no controller: no more states)
+    assert_eq!(receiver::tick(&p, Instant::now() + Duration::from_secs(60)), None);
+}
+
+#[test]
+fn bye_from_the_controller_lets_it_go() {
+    let _one = one();
+    let (_fake, p, _) = setup("bye");
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("c", Message::Bye);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    receiver::handle("a", Message::Bye);
+    assert_eq!(receiver::controller(), None);
+    apply(&p);
+    // (the music goes on)
+    assert!(p.is_playing());
+}
+
+#[test]
+fn stale_messages_are_dropped() {
+    let _one = one();
+    let (fake, p, _) = setup("stale");
+    let old = Instant::now().checked_sub(Duration::from_secs(31)).expect("a clock 31 s old");
+    receiver::receive(Incoming { device: "a".into(), message: play(&["Music/A/1.flac"], 0, 0), received: old });
+    assert!(sent(fake).is_empty());
+    apply(&p);
+    assert!(p.queue_ids().is_empty());
+    receiver::receive(Incoming { device: "a".into(), message: play(&["Music/A/1.flac"], 0, 0), received: Instant::now() });
+    assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+}

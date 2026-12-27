@@ -75,6 +75,8 @@ pub trait Backend {
     fn position_ms(&self) -> u64;
     /// 0 while unknown.
     fn duration_ms(&self) -> u64;
+    /// The output gain, `0..=1` (not the system's volume). A backend without one ignores it.
+    fn set_volume(&self, _volume: f32) {}
 }
 
 /// What the UI tells the user (as its own strings): data only.
@@ -143,6 +145,8 @@ struct Inner {
     retried: bool,
     /// The open track's position last seen while it played (a failed stream's backend may say 0 after it failed).
     last_position: u64,
+    /// The output gain, `0..=1` ([`Player::set_volume`]); `None`: never set, full.
+    volume: Option<f32>,
 }
 
 impl Inner {
@@ -681,6 +685,21 @@ impl Player {
         }
     }
 
+    /// Sets the output gain (clamped to `0..=1`; not the system's volume): another device's Tını controlling this
+    /// one turns it. Not kept across runs.
+    pub fn set_volume(&self, volume: f32) {
+        let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+        self.backend.set_volume(v);
+        self.inner.borrow_mut().volume = Some(v);
+        self.bump();
+    }
+
+    /// The output gain, `0..=1` (1 until it is set).
+    pub fn volume(&self) -> f32 {
+        self.revision.get();
+        self.inner.borrow().volume.unwrap_or(1.0)
+    }
+
     /// The next thing to tell the user, once.
     pub fn take_notice(&self) -> Option<Notice> {
         self.inner.borrow_mut().notices.pop_front()
@@ -1016,15 +1035,23 @@ pub fn StreamResolver() {
 /// launched job), possibly after the next track opened, so it isn't used.
 pub struct KompozBackend {
     player: OnceCell<AudioPlayer>,
+    /// The gain set before the engine was made, given to it as it is made.
+    volume: Cell<Option<f32>>,
 }
 
 impl KompozBackend {
     pub fn new() -> KompozBackend {
-        KompozBackend { player: OnceCell::new() }
+        KompozBackend { player: OnceCell::new(), volume: Cell::new(None) }
     }
 
     fn player(&self) -> &AudioPlayer {
-        self.player.get_or_init(|| AudioPlayer::new(AudioMode::default(), CacheConfig::default()))
+        self.player.get_or_init(|| {
+            let p = AudioPlayer::new(AudioMode::default(), CacheConfig::default());
+            if let Some(v) = self.volume.get() {
+                p.set_volume(v);
+            }
+            p
+        })
     }
 }
 
@@ -1070,5 +1097,13 @@ impl Backend for KompozBackend {
 
     fn duration_ms(&self) -> u64 {
         self.player.get().map_or(0, |p| p.duration_ms().max(0) as u64)
+    }
+
+    fn set_volume(&self, volume: f32) {
+        // (no engine made for it: kept for the one the first track makes)
+        self.volume.set(Some(volume));
+        if let Some(p) = self.player.get() {
+            p.set_volume(volume);
+        }
     }
 }
