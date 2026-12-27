@@ -37,7 +37,7 @@ struct Script {
 /// Records the thread the bridge is called on.
 fn called_here() {
     let name = std::thread::current().name().unwrap_or("unnamed").to_string();
-    script().lock().unwrap().threads.push(name);
+    script().lock().unwrap_or_else(|e| e.into_inner()).threads.push(name);
 }
 
 fn script() -> &'static Mutex<Script> {
@@ -74,13 +74,13 @@ impl Bridge for FakeBridge {
         Some(PathBuf::from(MUSIC))
     }
     fn scan_files(&self, paths: &[String]) {
-        script().lock().unwrap().scanned.extend(paths.iter().cloned());
+        script().lock().unwrap_or_else(|e| e.into_inner()).scanned.extend(paths.iter().cloned());
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
         let v: Value = serde_json::from_str(line).ok()?;
         let id = v["id"].as_u64()?;
         called_here();
-        let mut s = script().lock().unwrap();
+        let mut s = script().lock().unwrap_or_else(|e| e.into_inner());
         s.calls.push(v.clone());
         let result = match v["method"].as_str()? {
             "files.get" => json!({ "transfer_id": "t1" }),
@@ -115,7 +115,7 @@ fn row(state: &str, error: &str) -> Value {
 }
 
 fn set_script(rows: Vec<Value>, events: Value) {
-    *script().lock().unwrap() = Script { rows, events, ..Script::default() };
+    *script().lock().unwrap_or_else(|e| e.into_inner()) = Script { rows, events, ..Script::default() };
 }
 
 fn track(path: &str, title: &str) -> RemoteTrack {
@@ -164,7 +164,7 @@ fn on_device_page() {
 }
 
 fn calls(method: &str) -> Vec<Value> {
-    script().lock().unwrap().calls.iter().filter(|c| c["method"] == method).cloned().collect()
+    script().lock().unwrap_or_else(|e| e.into_inner()).calls.iter().filter(|c| c["method"] == method).cloned().collect()
 }
 
 fn wait_idle(rule: &KompozTestRule) {
@@ -179,7 +179,9 @@ fn download_asks_files_get_into_music_dir() {
         while pop() {}
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
-        wait_idle(&rule);
+        // (its end is waited for, not only the bar's: the scan and the message come after the bar goes, and would
+        // land in the next test)
+        wait_for_text(&rule, &text(Res::string::downloaded()));
         let get = calls("files.get");
         assert_eq!(get.len(), 1);
         assert_eq!(get[0]["params"], json!({ "device": "p1", "paths": ["/m/a.flac"], "dest": MUSIC }));
@@ -202,7 +204,7 @@ fn finished_download_scans_and_says_where() {
         wait_for_text(&rule, &text(Res::string::cancel()));
         assert_eq!(transfers::running().map(|r| r.kind), Some(Kind::Download));
         wait_for_text(&rule, &text(Res::string::downloaded()));
-        assert_eq!(script().lock().unwrap().scanned, vec![got]);
+        assert_eq!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned, vec![got]);
         // (the bar is gone before the message shows)
         assert!(transfers::running().is_none());
     });
@@ -214,12 +216,12 @@ fn a_late_files_got_is_waited_for() {
         install();
         let got = format!("{MUSIC}/a.flac");
         set_script(vec![row("done", "")], json!([{ "event": "files.got", "transfer_id": "t1", "device_id": "p1", "paths": [got] }]));
-        script().lock().unwrap().events_late = 2;
+        script().lock().unwrap_or_else(|e| e.into_inner()).events_late = 2;
         while pop() {}
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
         wait_for_text(&rule, &text(Res::string::downloaded()));
-        assert_eq!(script().lock().unwrap().scanned, vec![got]);
+        assert_eq!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned, vec![got]);
         // (asked again, waiting a while each time)
         let events = calls("events");
         assert_eq!(events.len(), 3);
@@ -237,7 +239,7 @@ fn no_files_got_scans_the_transfers_name_in_music() {
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
         wait_for_text(&rule, &text(Res::string::downloaded()));
-        assert_eq!(script().lock().unwrap().scanned, vec![format!("{MUSIC}/a.flac")]);
+        assert_eq!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned, vec![format!("{MUSIC}/a.flac")]);
         assert!(rule.on_all_nodes_with_text(&text(Res::string::saved_in_konrul())).is_empty());
     });
 }
@@ -260,7 +262,7 @@ fn download_bar_names_the_file_konrul_leaves_unnamed() {
         wait_for_text(&rule, &text(Res::string::downloading()).replace("%1$s", "Sinfonia #20.flac"));
         transfers::cancel();
         named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
-        script().lock().unwrap().rows = vec![unnamed("cancelled")];
+        script().lock().unwrap_or_else(|e| e.into_inner()).rows = vec![unnamed("cancelled")];
         // (ended before the next test starts one)
         named_args!(rule.wait_until(timeout_millis = 8_000, condition = || transfers::running().is_none()));
     });
@@ -275,7 +277,7 @@ fn no_files_got_scans_the_asked_files_name_when_unnamed() {
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/Sinfonia #20.flac".into()]);
         wait_for_text(&rule, &text(Res::string::downloaded()));
-        assert_eq!(script().lock().unwrap().scanned, vec![format!("{MUSIC}/Sinfonia #20.flac")]);
+        assert_eq!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned, vec![format!("{MUSIC}/Sinfonia #20.flac")]);
     });
 }
 
@@ -290,11 +292,11 @@ fn konrul_is_asked_on_kompoz_workers() {
         wait_for_text(&rule, &text(Res::string::cancel()));
         transfers::cancel();
         named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
-        script().lock().unwrap().rows = vec![row("cancelled", "")];
+        script().lock().unwrap_or_else(|e| e.into_inner()).rows = vec![row("cancelled", "")];
         wait_idle(&rule);
         // (KompozR's workers live as long as the app, attached to the JVM once; a short-lived thread would end
         // attached, and ART aborts)
-        let threads = script().lock().unwrap().threads.clone();
+        let threads = script().lock().unwrap_or_else(|e| e.into_inner()).threads.clone();
         assert!(threads.len() >= 3, "{threads:?}");
         assert!(threads.iter().all(|t| t.starts_with("kompoz-background")), "{threads:?}");
     });
@@ -312,7 +314,7 @@ fn download_outside_music_dir_says_konrul_folder() {
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
         wait_for_text(&rule, &text(Res::string::saved_in_konrul()));
-        assert_eq!(script().lock().unwrap().scanned, vec!["/data/konrul/Downloads/a.flac".to_string()]);
+        assert_eq!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned, vec!["/data/konrul/Downloads/a.flac".to_string()]);
     });
 }
 
@@ -325,7 +327,7 @@ fn failed_transfer_says_why() {
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
         wait_for_text(&rule, "Couldn't finish: disk full");
-        assert!(script().lock().unwrap().scanned.is_empty());
+        assert!(script().lock().unwrap_or_else(|e| e.into_inner()).scanned.is_empty());
     });
 }
 
@@ -348,7 +350,7 @@ fn cancel_clears_the_bar_when_konrul_cannot_be_asked() {
     on_the_ui_thread(|| {
         install();
         set_script(vec![row("running", "")], json!([]));
-        script().lock().unwrap().fail_cancel = true;
+        script().lock().unwrap_or_else(|e| e.into_inner()).fail_cancel = true;
         while pop() {}
         let rule = KompozTestRule::new(tini::App);
         transfers::download("p1", vec!["/m/a.flac".into()]);
@@ -374,7 +376,7 @@ fn only_one_transfer_at_a_time() {
         named_args!(rule.wait_until(timeout_millis = 8_000, condition = || !calls("cancel").is_empty()));
         assert_eq!(calls("cancel")[0]["params"], json!({ "transfer_id": "t1" }));
         // (a cancelled one says nothing and ends)
-        script().lock().unwrap().rows = vec![row("cancelled", "")];
+        script().lock().unwrap_or_else(|e| e.into_inner()).rows = vec![row("cancelled", "")];
         wait_idle(&rule);
     });
 }
