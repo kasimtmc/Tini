@@ -53,8 +53,9 @@ fn side<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Side>, D::Error
     })
 }
 
-/// Start these tracks (the receiving device's own paths) at `index`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Start these tracks at `index`: `paths` are where each file is on the device that has it, which `tracks` says
+/// (with what to show for it) when they aren't all the receiving device's own; no `tracks`: all its own, as before.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Play {
     pub paths: Vec<String>,
     pub index: usize,
@@ -62,6 +63,39 @@ pub struct Play {
     pub playing: bool,
     pub shuffle: bool,
     pub repeat: String,
+    /// One for each path, or none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Item>,
+}
+
+/// Who has a file, as a `play` or a `state` says it: none (or `receiver`) the receiving device, `controller` the
+/// device steering it, else another device's Konrul id.
+pub const RECEIVER: &str = "receiver";
+pub const CONTROLLER: &str = "controller";
+
+/// A path of a `play`: the device that has its file ([`RECEIVER`] when empty, [`CONTROLLER`], or a Konrul id) and
+/// what to show for it before (or without) reading it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub size: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub duration_ms: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,9 +118,12 @@ pub struct Control {
     pub volume: Option<f32>,
 }
 
-/// The receiver's playback, as of `at_ms` on its own clock.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The receiver's playback, as of `at_ms` on its own clock: its song's file at `path` on `owner`'s device (as a
+/// [`Item`]'s: none, the receiver's own).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     pub path: String,
     pub title: String,
     pub artist: String,
@@ -119,6 +156,20 @@ pub fn encode(message: &Message) -> Value {
 pub const MAX_PATHS: usize = 5000;
 pub const MAX_PATH_BYTES: usize = 4096;
 pub const MAX_MS: u64 = 7 * 24 * 3600 * 1000;
+/// The longest owner (a Konrul device id), and the longest text shown for a track (longer: cut).
+pub const MAX_OWNER_BYTES: usize = 256;
+pub const MAX_TEXT_BYTES: usize = 1024;
+
+/// `text` cut to [`MAX_TEXT_BYTES`], at a character's start.
+fn cap(text: &mut String) {
+    if text.len() > MAX_TEXT_BYTES {
+        let mut at = MAX_TEXT_BYTES;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        text.truncate(at);
+    }
+}
 
 /// Reads a body. Besides the version, it checks what the receiver would otherwise have to: sizes, `index` inside
 /// `paths`, a finite volume (clamped to 0..=1), what `seek` and `volume` need, a known `repeat`, sane times.
@@ -144,6 +195,18 @@ fn sanitize(message: Message) -> Option<Message> {
             {
                 return None;
             }
+            if !p.tracks.is_empty() && p.tracks.len() != p.paths.len() {
+                return None;
+            }
+            for t in &mut p.tracks {
+                if t.owner.len() > MAX_OWNER_BYTES {
+                    return None;
+                }
+                for text in [&mut t.name, &mut t.title, &mut t.artist, &mut t.album] {
+                    cap(text);
+                }
+                t.duration_ms = t.duration_ms.min(MAX_MS);
+            }
             p.position_ms = p.position_ms.min(MAX_MS);
             Message::Play(p)
         }
@@ -161,7 +224,7 @@ fn sanitize(message: Message) -> Option<Message> {
             Message::Control(c)
         }
         Message::State(mut s) => {
-            if s.path.len() > MAX_PATH_BYTES {
+            if s.path.len() > MAX_PATH_BYTES || s.owner.len() > MAX_OWNER_BYTES {
                 return None;
             }
             s.volume = volume(s.volume)?;
@@ -194,7 +257,34 @@ mod tests {
             playing: true,
             volume: 0.5,
             at_ms: 99,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_play_says_who_has_each_file() {
+        let item = |owner: &str| Item { owner: owner.into(), title: "T".into(), duration_ms: 9, ..Default::default() };
+        let play = Play {
+            paths: vec!["/m/a.flac".into(), "/m/b.flac".into(), "/m/c.flac".into()],
+            repeat: "off".into(),
+            tracks: vec![item(""), item(CONTROLLER), item("third-device")],
+            ..Default::default()
+        };
+        round(Message::Play(play.clone()));
+        round(Message::State(State { owner: CONTROLLER.into(), ..state() }));
+        // (one for each path, or none)
+        let short = Play { tracks: vec![item("")], ..play.clone() };
+        assert_eq!(decode(&encode(&Message::Play(short))), None);
+        // (an owner too long to be a device's id: refused; a title too long: cut)
+        let long_owner = Play { tracks: vec![item(&"x".repeat(MAX_OWNER_BYTES + 1)), item(""), item("")], ..play.clone() };
+        assert_eq!(decode(&encode(&Message::Play(long_owner))), None);
+        let mut long_title = play.clone();
+        long_title.tracks[0].title = "ş".repeat(MAX_TEXT_BYTES);
+        let Some(Message::Play(read)) = decode(&encode(&Message::Play(long_title))) else { panic!("refused") };
+        assert!(read.tracks[0].title.len() <= MAX_TEXT_BYTES && read.tracks[0].title.starts_with('ş'));
+        // (a play of before: no tracks, all the receiver's own)
+        let old = json!({ "tini": 1, "type": "play", "paths": ["/m/a.flac"], "index": 0, "position_ms": 0, "playing": true, "shuffle": false, "repeat": "off" });
+        assert!(matches!(decode(&old), Some(Message::Play(p)) if p.tracks.is_empty()));
     }
 
     #[test]
@@ -206,6 +296,7 @@ mod tests {
             playing: true,
             shuffle: false,
             repeat: "all".into(),
+            ..Default::default()
         }));
         for action in [Action::Pause, Action::Play, Action::Next, Action::Previous, Action::Seek, Action::Volume] {
             round(Message::Control(Control { action, position_ms: Some(7), volume: Some(0.25) }));
@@ -231,6 +322,7 @@ mod tests {
             playing: false,
             shuffle: true,
             repeat: "off".into(),
+            ..Default::default()
         }));
         assert_eq!(
             play,

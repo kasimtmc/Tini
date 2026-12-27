@@ -320,6 +320,15 @@ impl Player {
     /// Plays `ids` from `start`. Tracks that can't be played are left out (the start shifting with them); if none
     /// can, the queue stays as it was and a [`Notice::NotSupportedYet`] says so.
     pub fn play_list(&self, ids: Vec<i64>, start: usize) {
+        self.list(ids, start, true);
+    }
+
+    /// [`Player::play_list`]'s queue, paused at its start (the music plays on another device, which is sent it).
+    pub fn queue_list(&self, ids: Vec<i64>, start: usize) {
+        self.list(ids, start, false);
+    }
+
+    fn list(&self, ids: Vec<i64>, start: usize, play: bool) {
         let ok = self.queueable();
         let kept: Vec<i64> = ids.iter().copied().filter(|id| ok(id)).collect();
         if kept.is_empty() {
@@ -345,7 +354,7 @@ impl Player {
             i.queue.current_id()
         };
         if let Some(id) = id {
-            self.load(id, true, None);
+            self.load(id, play, None);
         }
     }
 
@@ -1072,7 +1081,7 @@ pub fn PlayerTicker() {
 }
 
 /// How many times a patient stream request is asked, a second apart (Konrul reconnecting after a restart).
-const PATIENT_ASKS: u32 = 20;
+pub(crate) const PATIENT_ASKS: u32 = 20;
 
 /// Gets the stream URL the player asks for ([`Player::pending_stream`]): Konrul's `files.stream` on a worker (it
 /// blocks), the answer handed back on the UI thread ([`Player::stream_ready`]). Keyed on the request's generation: a

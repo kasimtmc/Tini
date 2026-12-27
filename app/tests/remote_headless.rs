@@ -130,6 +130,7 @@ fn play_body() -> String {
         playing: true,
         shuffle: false,
         repeat: "off".into(),
+        ..Default::default()
     }))
     .to_string()
 }

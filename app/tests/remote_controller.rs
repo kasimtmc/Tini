@@ -103,6 +103,9 @@ fn remote(device: &str, path: &str) -> RemoteTrack {
 }
 
 const X: &str = "/storage/emulated/0/Music/x.flac";
+/// This device's tracks 1 and 2, as another device's Konrul streams them.
+const L1: &str = "/music/1.flac";
+const L2: &str = "/music/2.flac";
 const Y: &str = "/home/c/Music/y.flac";
 const Z: &str = "/storage/emulated/0/Music/z.flac";
 
@@ -152,6 +155,16 @@ fn mixed_queue(start: usize, position: u64) {
     p.tick();
 }
 
+/// The mixed queue as `b` is sent it: every entry, `b`'s own by its path, the others' with who has them.
+fn all_five() -> Vec<String> {
+    vec![L1.into(), X.into(), Y.into(), Z.into(), L2.into()]
+}
+
+/// Who has each file of `p`, as `b` is told it.
+fn owners(p: &Play) -> Vec<String> {
+    p.tracks.iter().map(|t| t.owner.clone()).collect()
+}
+
 /// What this device sent so far, to whom.
 fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
     controller::settle();
@@ -185,6 +198,7 @@ fn state(path: &str, position_ms: u64, playing: bool) -> Message {
         playing,
         volume: 0.8,
         at_ms: 1,
+        ..Default::default()
     })
 }
 
@@ -205,22 +219,20 @@ fn remote_session(fake: &fake_relay::FakeRelay) -> usize {
 }
 
 #[test]
-fn handoff_sends_that_devices_tracks_only() {
+fn handoff_sends_the_whole_queue() {
     let _one = one();
     let (fake, _) = setup("handoff");
     mixed_queue(3, 42_000);
     assert!(player().is_playing());
     controller::choose(Some("b".into()));
     let s = sent(fake);
-    let play = Message::Play(Play {
-        paths: vec![X.into(), Z.into()],
-        index: 1,
-        position_ms: 42_000,
-        playing: true,
-        shuffle: false,
-        repeat: "off".into(),
-    });
-    assert_eq!(s, vec![("b".to_string(), play)]);
+    let [(d, Message::Play(play))] = s.as_slice() else { panic!("{s:?}") };
+    assert_eq!(d, "b");
+    assert_eq!((play.paths.clone(), play.index, play.position_ms, play.playing), (all_five(), 3, 42_000, true));
+    // (b's own by their paths; this device's and c's streamed by b from them)
+    assert_eq!(owners(play), vec!["controller", "", "c", "", "controller"]);
+    assert_eq!((play.tracks[0].title.as_str(), play.tracks[0].duration_ms), ("Local 1", LENGTH));
+    assert_eq!((play.tracks[2].title.as_str(), play.tracks[2].artist.as_str()), (format!("Remote {Y}").as_str(), "Artist"));
     // (Tını opened there if it isn't running)
     assert_eq!(fake.calls("apps.send")[0]["params"]["open"], true);
     // (the local queue as it was, silent)
@@ -478,29 +490,34 @@ fn take_back_without_an_answer_resumes_from_the_last_state() {
 }
 
 #[test]
-fn local_play_ends_remote() {
+fn local_play_goes_to_the_remote() {
     let _one = one();
     let (fake, _) = setup("local-play");
     let n = remote_session(fake);
     from("b", state(Z, 10_000, true));
-    controller::play_here();
-    player().play_list(vec![1, 2], 0);
-    assert_eq!(controller::output(), Output::Here);
-    assert_eq!(
-        sent(fake)[n..],
-        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Bye::from(Side::Controller))]
-    );
-    controller::apply(player());
+    // (a list played here while b is the output: b plays it, b stays the output)
+    assert!(controller::play_here());
+    player().queue_list(vec![1, 2], 0);
+    controller::play_there(player());
+    assert!(remote_output(false, false)(&controller::output()));
+    let plays = plays_since(fake, n);
+    assert_eq!(plays.len(), 1);
+    assert_eq!((plays[0].paths.clone(), plays[0].index, plays[0].position_ms, plays[0].playing), (vec![L1.to_string(), L2.to_string()], 0, 0, true));
+    assert_eq!(owners(&plays[0]), vec!["controller", "controller"]);
     let p = player();
     assert_eq!(p.current().map(|t| t.id), Some(1));
-    assert!(p.is_playing());
-    // (the controls are this device's again)
+    assert!(!p.is_playing(), "nothing sounds here");
+    // (the controls still go to b)
     controller::toggle();
     assert!(!p.is_playing());
+    assert_eq!(sent(fake).last(), Some(&("b".to_string(), control(Action::Pause, None, None))));
+    // (only choosing this device brings it back)
+    controller::choose(None);
+    assert!(stops_b(fake, n).contains(&Message::TakeBack));
 }
 
 #[test]
-fn local_player_starting_while_remote_ends_it() {
+fn local_player_starting_while_remote_goes_there() {
     let _one = one();
     let (fake, _) = setup("local-start");
     let n = remote_session(fake);
@@ -508,16 +525,13 @@ fn local_player_starting_while_remote_ends_it() {
     // (the local player paused: nothing to do)
     controller::local_started(player());
     assert!(remote_output(false, false)(&controller::output()));
-    // (something outside the controls starts it: a system control, the receiver)
+    // (something outside the controls starts it, a system control: paused here, its song played there)
     player().toggle();
     controller::local_started(player());
-    assert_eq!(controller::output(), Output::Here);
-    assert_eq!(
-        sent(fake)[n..],
-        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Bye::from(Side::Controller))]
-    );
-    controller::apply(player());
-    assert!(player().is_playing(), "the local music plays on");
+    assert!(remote_output(false, false)(&controller::output()));
+    assert!(!player().is_playing());
+    let plays = plays_since(fake, n);
+    assert_eq!((plays.len(), plays[0].paths[plays[0].index].as_str(), plays[0].position_ms), (1, Z, 0));
 }
 
 #[test]
@@ -528,7 +542,7 @@ fn accepting_a_play_ends_this_controllers_session() {
     let n = remote_session(fake);
     from("b", state(Z, 10_000, true));
     // (c sends this Tını music: b is asked for its music back and let go; nothing of b's resumes here)
-    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into(), ..Default::default() }));
     assert_eq!(receiver::controller(), Some("c".into()));
     assert_eq!(controller::output(), Output::Here);
     // (each peer gets its one message: b's take_back goes out on the controller's thread, c's ack on the relay's,
@@ -575,7 +589,7 @@ fn two_devices_controlling_each_other_keep_their_byes_apart() {
 
 /// A `play` of this device's local song `id`, as `b` sends it.
 fn local_play(id: i64) -> Message {
-    Message::Play(Play { paths: vec![format!("/music/{id}.flac")], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() })
+    Message::Play(Play { paths: vec![format!("/music/{id}.flac")], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into(), ..Default::default() })
 }
 
 /// Whether anything sent from `n` on tells `b` to stop or let go (a pause, a controller's bye, a take_back).
@@ -612,7 +626,7 @@ fn handing_the_controllers_song_back_to_it_lets_it_go_first() {
     assert!(!player().is_lent(), "the queue handed on is this device's own now");
     let s = sent(fake)[n..].to_vec();
     assert_eq!(s[0], ("b".to_string(), Bye::from(Side::Receiver)));
-    assert!(matches!(&s[1], (d, Message::Play(p)) if d == "b" && p.paths == vec![X.to_string(), Z.to_string()] && p.index == 1), "{s:?}");
+    assert!(matches!(&s[1], (d, Message::Play(p)) if d == "b" && p.paths == all_five() && p.index == 3), "{s:?}");
     from("b", ack_ok());
     from("b", state(Z, 42_500, true));
     // (b's take_back, had it crossed the bye, changes nothing here)
@@ -662,7 +676,7 @@ fn a_bye_without_its_side_ends_both() {
     let _one = one();
     let (fake, _) = setup("old-bye");
     trust::remember("b", true);
-    from("b", Message::Play(Play { paths: vec!["/music/2.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    from("b", Message::Play(Play { paths: vec!["/music/2.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into(), ..Default::default() }));
     remote_session(fake);
     from("b", Message::Bye(Bye::default()));
     assert_eq!(receiver::controller(), None);
@@ -696,15 +710,17 @@ fn jump_in_the_queue_goes_to_the_remote() {
     match &s[n..] {
         [(d, Message::Play(p))] => {
             assert_eq!(d, "b");
-            assert_eq!((p.paths.clone(), p.index, p.position_ms), (vec![X.to_string(), Z.to_string()], 0, 0));
+            assert_eq!((p.paths.clone(), p.index, p.position_ms), (all_five(), 1, 0));
         }
         other => panic!("{other:?}"),
     }
     assert!(remote_output(false, false)(&controller::output()));
-    // (a local entry: played here, the remote let go)
+    // (a local entry: played there too, b streaming it from here)
     controller::jump(0);
-    assert_eq!(controller::output(), Output::Here);
-    assert_eq!(player().current().map(|t| t.id), Some(1));
+    let p = plays_since(fake, n + 1);
+    assert_eq!((p[0].paths[p[0].index].as_str(), p[0].tracks[p[0].index].owner.as_str()), (L1, "controller"));
+    assert!(remote_output(false, false)(&controller::output()));
+    assert!(!player().is_playing());
 }
 
 /// The `play`s sent since `n`.
@@ -733,7 +749,7 @@ fn queue_edits_while_remote_go_as_a_new_play() {
     let plays = plays_since(fake, n);
     assert_eq!(plays.len(), 1);
     let p = &plays[0];
-    assert_eq!((p.paths.clone(), p.index, p.playing), (vec![Z.to_string()], 0, true));
+    assert_eq!((p.paths.clone(), p.index, p.playing), (vec![L1.to_string(), Y.to_string(), Z.to_string(), L2.to_string()], 2, true));
     assert!((20_000..20_500).contains(&p.position_ms), "{}", p.position_ms);
     n += 1;
     // (one of b's added at the end)
@@ -742,7 +758,7 @@ fn queue_edits_while_remote_go_as_a_new_play() {
     player().add(&[remote_id("b", w)]);
     controller::queue_changed(player());
     let plays = plays_since(fake, n);
-    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![Z.to_string(), w.to_string()], 0));
+    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![L1.to_string(), Y.to_string(), Z.to_string(), L2.to_string(), w.to_string()], 2));
     n += 1;
     // (moved before z)
     let at = player().queue_ids().iter().position(|id| *id == remote_id("b", w)).unwrap();
@@ -750,14 +766,14 @@ fn queue_edits_while_remote_go_as_a_new_play() {
     player().move_item(at, z);
     controller::queue_changed(player());
     let plays = plays_since(fake, n);
-    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![w.to_string(), Z.to_string()], 1));
+    assert_eq!((plays[0].paths.clone(), plays[0].index), (vec![L1.to_string(), Y.to_string(), w.to_string(), Z.to_string(), L2.to_string()], 3));
     n += 1;
-    // (z itself removed: b goes on from b's next song here, from its start)
+    // (z itself removed: b goes on from the next song here, from its start)
     let z = player().queue_ids().iter().position(|id| *id == remote_id("b", Z)).unwrap();
     player().remove(z);
     controller::queue_changed(player());
     let plays = plays_since(fake, n);
-    assert_eq!((plays[0].paths.clone(), plays[0].index, plays[0].position_ms), (vec![w.to_string()], 0, 0));
+    assert_eq!((plays[0].paths.clone(), plays[0].index, plays[0].position_ms), (vec![L1.to_string(), Y.to_string(), w.to_string(), L2.to_string()], 3, 0));
     assert!(remote_output(false, false)(&controller::output()));
 }
 
@@ -798,14 +814,14 @@ fn removing_the_remotes_song_sends_the_next_one() {
     assert_eq!(plays.len(), 1);
     let p = &plays[0];
     assert_eq!((p.paths[p.index].as_str(), p.position_ms, p.playing), (song(9).as_str(), 0, true));
-    assert_eq!(p.paths.len(), 9);
+    assert_eq!(p.paths.len(), 10);
     n += 1;
-    // (the last one removed while it plays: nothing follows, the first song, paused)
+    // (the last one removed while it plays: nothing follows, the first song (this device's), paused)
     from("b", state(&song(9), 1_000, true));
     player().remove(position_of(&song(9)));
     controller::queue_changed(player());
     let p = &plays_since(fake, n)[0];
-    assert_eq!((p.paths[p.index].as_str(), p.position_ms, p.playing), (song(0).as_str(), 0, false));
+    assert_eq!((p.paths[p.index].as_str(), p.position_ms, p.playing), (L1, 0, false));
 }
 
 #[test]
@@ -821,7 +837,7 @@ fn an_edit_keeps_a_song_the_remote_picked_itself() {
     assert_eq!((p.paths[p.index].as_str(), p.playing), (own, true));
     assert!((12_000..12_500).contains(&p.position_ms), "{}", p.position_ms);
     assert!(!p.paths.contains(&song(5)));
-    assert_eq!(p.paths.len(), 10);
+    assert_eq!(p.paths.len(), 11);
 }
 
 #[test]
@@ -893,7 +909,7 @@ fn an_edit_while_asking_goes_once_accepted() {
     assert!(controller::steering());
     controller::queue_changed(player());
     let p = &plays_since(fake, n)[0];
-    assert_eq!((p.paths.clone(), p.index), (vec![Z.to_string()], 0));
+    assert_eq!((p.paths.clone(), p.index), (vec![L1.to_string(), Y.to_string(), Z.to_string(), L2.to_string()], 2));
 }
 
 #[test]
@@ -913,7 +929,7 @@ fn shuffle_and_repeat_while_remote_go_too() {
     let plays = plays_since(fake, n);
     assert!(plays[0].shuffle);
     assert_eq!(plays[0].paths[plays[0].index], Z);
-    assert_eq!(plays[0].paths.len(), 2);
+    assert_eq!(plays[0].paths.len(), 5);
 }
 
 #[test]
@@ -935,31 +951,38 @@ fn take_back_resumes_a_song_this_queue_lacks() {
 }
 
 #[test]
-fn choices_only_for_that_devices_track() {
+fn this_devices_song_playing_there_shows_and_comes_back_as_its_own() {
     let _one = one();
-    let (fake, _) = setup("choices");
-    // (a local track: none)
+    let (fake, _) = setup("own-there");
+    remote_session(fake);
+    let own = |path: &str, position_ms: u64| match state(path, position_ms, true) {
+        Message::State(s) => Message::State(State { owner: "controller".into(), ..s }),
+        _ => unreachable!(),
+    };
+    from("b", own(L2, 7_000));
+    assert_eq!(controller::current().map(|t| t.id), Some(2));
+    controller::choose(None);
+    from("b", own(L2, 9_000));
+    controller::apply(player());
+    let p = player();
+    assert_eq!(p.current().map(|t| t.id), Some(2));
+    assert_eq!(p.position_ms(), 9_000);
+    assert_eq!(p.queue_ids().len(), 5);
+}
+
+#[test]
+fn choices_list_the_devices_with_tini() {
+    let _one = one();
+    let (_fake, _) = setup("choices");
+    let device = |id: &str, name: &str, online: bool| Device { id: id.into(), name: name.into(), platform: "android".into(), online, takes_fling: false };
+    // (whatever plays, a local track too: b and c have Tını, d hasn't)
     mixed_queue(0, 0);
     controller::choices();
     controller::settle();
-    assert!(controller::choices().is_empty());
-    // (b's track: b)
-    player().jump(3);
-    controller::choices();
-    controller::settle();
+    assert_eq!(controller::choices(), vec![("b".to_string(), "Phone".to_string()), ("c".to_string(), "Tablet".to_string())]);
+    // (c offline: not offered)
+    set_konrul_state(KonrulState::Ready(vec![device("b", "Phone", true), device("c", "Tablet", false), device("d", "Laptop", true)]));
     assert_eq!(controller::choices(), vec![("b".to_string(), "Phone".to_string())]);
-    // (c offline: none)
-    fake.world().devices.get_mut("c").unwrap().online = false;
-    player().jump(2);
-    controller::choices();
-    controller::settle();
-    assert!(controller::choices().is_empty());
-    // (d without Tını: none)
-    player().know(vec![remote("d", "/d/q.flac")]);
-    player().play_list(vec![remote_id("d", "/d/q.flac")], 0);
-    controller::choices();
-    controller::settle();
-    assert!(controller::choices().is_empty());
 }
 
 #[test]
@@ -969,7 +992,7 @@ fn receivers_messages_still_reach_the_receiver() {
     trust::remember("c", true);
     tini::library::install_library(Library::new(vec![local(1), local(2)]));
     // (a controller's play: the receiver's, whatever this Tını controls)
-    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into(), ..Default::default() }));
     assert_eq!(receiver::controller(), Some("c".into()));
     assert_eq!(controller::output(), Output::Here);
     // (a state from a device this one doesn't control: ignored)

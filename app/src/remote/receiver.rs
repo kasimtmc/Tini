@@ -36,7 +36,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
-use tini_konrul::{Ack, Action, Bye, Control, Message, Play, Side, State};
+use tini_konrul::{Ack, Action, Bye, CONTROLLER, Control, Message, Play, RECEIVER, RemoteTrack, Side, State, remote_id};
 use tini_library::{Library, Repeat};
 
 /// A message older than this (by when it was read from Konrul) is dropped: one held up here, behind others.
@@ -73,7 +73,8 @@ pub fn set_idle_end(d: Option<Duration>) {
 /// What a message asks of the player, done on the UI thread.
 enum Command {
     /// From `device`, the controller.
-    Play { device: String, ids: Vec<i64>, index: usize, position_ms: u64, playing: bool, shuffle: bool, repeat: Repeat },
+    /// From `device`, the controller; `know`: the tracks of other devices it has (streamed from them).
+    Play { device: String, know: Vec<RemoteTrack>, ids: Vec<i64>, index: usize, position_ms: u64, playing: bool, shuffle: bool, repeat: Repeat },
     Control(Control),
     /// The controller (this device id) takes the music back: its last state, and stop.
     TakeBack(String),
@@ -332,11 +333,20 @@ fn play(device: &str, p: Play, received: Instant) {
     }
     let lib = crate::library::library();
     let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
-    let found = resolve(&lib, &absolute, &p.paths);
+    // (this device's own files found in its library; the others become their device's tracks, streamed from it)
+    let streamed = streamed_tracks(device, &p);
+    let own = resolve(&lib, &absolute, &p.paths);
+    let found: Vec<Option<i64>> = (0..p.paths.len())
+        .map(|i| match &streamed[i] {
+            Some(r) => Some(remote_id(&r.device, &r.path)),
+            None => own[i],
+        })
+        .collect();
     bridge().log(&format!(
-        "remote: a play of {} tracks, {} found here (library {}, {} paths known)",
+        "remote: a play of {} tracks, {} found here, {} streamed (library {}, {} paths known)",
         p.paths.len(),
-        found.iter().flatten().count(),
+        own.iter().zip(&streamed).filter(|(id, r)| id.is_some() && r.is_none()).count(),
+        streamed.iter().flatten().count(),
         lib.tracks.len(),
         absolute.len()
     ));
@@ -345,8 +355,15 @@ fn play(device: &str, p: Play, received: Instant) {
         let scanning = lib.tracks.is_empty() && !crate::library::status().loaded;
         return answer(device, refused(if scanning { "scanning" } else { "missing" }));
     }
-    let playable: Vec<Option<i64>> =
-        found.iter().map(|id| id.filter(|id| lib.get(*id).is_some_and(|t| t.playable()))).collect();
+    let playable: Vec<Option<i64>> = found
+        .iter()
+        .zip(&streamed)
+        .map(|(id, r)| match r {
+            Some(r) => id.filter(|_| r.to_track().playable()),
+            None => id.filter(|id| lib.get(*id).is_some_and(|t| t.playable())),
+        })
+        .collect();
+    let know: Vec<RemoteTrack> = streamed.into_iter().flatten().collect();
     let ids: Vec<i64> = playable.iter().flatten().copied().collect();
     if ids.is_empty() {
         return answer(device, refused("unplayable"));
@@ -367,7 +384,7 @@ fn play(device: &str, p: Play, received: Instant) {
         r.absolute = absolute;
         r.sent_paths = found.iter().zip(&p.paths).filter_map(|(id, path)| Some(((*id)?, path.clone()))).collect();
         let device = device.to_string();
-        push(&mut r, Command::Play { device, ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
+        push(&mut r, Command::Play { device, know, ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
         old
     };
     if let Some(old) = old.filter(|old| old != device) {
@@ -398,6 +415,35 @@ pub(crate) fn answered(device: &str, in_time: bool) {
     if let Some(p) = held.filter(|_| in_time) {
         relay::redeliver(device, Message::Play(p));
     }
+}
+
+/// For each path of `p` from `controller`, the track of the device that has its file when it isn't this one's (the
+/// controller's own, or a third device's: streamed from it through Konrul); none for this device's own.
+pub fn streamed_tracks(controller: &str, p: &Play) -> Vec<Option<RemoteTrack>> {
+    (0..p.paths.len())
+        .map(|i| {
+            let item = p.tracks.get(i)?;
+            let device = match item.owner.as_str() {
+                "" | RECEIVER => return None,
+                CONTROLLER => controller,
+                other => other,
+            };
+            let path = p.paths[i].clone();
+            let name = if item.name.is_empty() { path.rsplit('/').next().unwrap_or_default().to_string() } else { item.name.clone() };
+            Some(RemoteTrack {
+                device: device.to_string(),
+                item: serde_json::Value::Null,
+                path,
+                name,
+                size: item.size,
+                title: item.title.clone(),
+                artist: item.artist.clone(),
+                album: item.album.clone(),
+                duration_ms: item.duration_ms,
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 /// The tracks of `lib` at `paths` (as Konrul's `media.list` gives this device's paths), in their order; `None` for a
@@ -447,7 +493,7 @@ fn storage_relative(path: &str) -> Option<&str> {
 /// Track `id` at this library's `path`, as Konrul's `media.list` gives it (a track the controller didn't send:
 /// changed here): its absolute path when the platform gave one, else the desktop's path with its leading `/` (or,
 /// on Android without one, the phone's own storage assumed).
-fn konrul_path(absolute: &HashMap<i64, String>, id: i64, path: &str) -> String {
+pub(crate) fn konrul_path(absolute: &HashMap<i64, String>, id: i64, path: &str) -> String {
     match absolute.get(&id) {
         Some(p) => p.clone(),
         None if cfg!(target_os = "android") => format!("/storage/emulated/0/{path}"),
@@ -462,8 +508,15 @@ fn now_ms() -> u64 {
 /// The player's state as the controller is told it; none without a current track.
 fn state_of(p: &Player, r: &Receiver) -> Option<State> {
     let t = p.current()?;
+    // (another device's file: who has it, the controller or a third device; else this one's)
+    let (owner, path) = match p.remote_track(t.id) {
+        Some(rt) if r.controller.as_deref() == Some(rt.device.as_str()) => (CONTROLLER.to_string(), rt.path),
+        Some(rt) => (rt.device, rt.path),
+        None => (String::new(), r.sent_paths.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&r.absolute, t.id, &t.path))),
+    };
     Some(State {
-        path: r.sent_paths.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&r.absolute, t.id, &t.path)),
+        owner,
+        path,
         title: t.title.clone(),
         artist: t.artist.clone().unwrap_or_default(),
         album: t.album.clone().unwrap_or_default(),
@@ -472,6 +525,7 @@ fn state_of(p: &Player, r: &Receiver) -> Option<State> {
         playing: p.is_playing(),
         volume: p.volume(),
         at_ms: now_ms(),
+        ..Default::default()
     })
 }
 
@@ -481,8 +535,9 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
     let mut out = Vec::new();
     for c in commands {
         match c {
-            Command::Play { device, ids, index, position_ms, playing, shuffle, repeat } => {
+            Command::Play { device, know, ids, index, position_ms, playing, shuffle, repeat } => {
                 bridge().log(&format!("remote: playing {} tracks for a controller", ids.len()));
+                p.know(know);
                 // (a session begins: this device's own queue kept, and its volume; another controller: that volume)
                 let own = receiver().session.as_ref().map(|s| (s.device == device, s.volume));
                 match own {

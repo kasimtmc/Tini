@@ -76,9 +76,42 @@ pub fn step(p: &Player, now: Instant) -> Vec<(String, Message)> {
     if p.has_queue() {
         p.tick();
     }
+    resolve_stream(p);
     let mut out = receiver::apply(p);
     out.extend(receiver::tick(p, now));
     out
+}
+
+/// The stream the player asks for, got from Konrul with no screen ([`crate::player::StreamResolver`]'s work): asked
+/// on a thread of its own once per request (a patient one again each second for a while), the answer handed to the
+/// player at a later round. Another device's track played for a controller while the screen is away needs it.
+fn resolve_stream(p: &Player) {
+    use std::sync::Mutex;
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static ANSWERS: Mutex<Vec<(u64, Result<String, String>)>> = Mutex::new(Vec::new());
+    let answers: Vec<_> = ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+    for (generation, result) in answers {
+        p.stream_ready(generation, result);
+    }
+    let Some(r) = p.pending_stream() else { return };
+    if ASKED.swap(r.generation, Ordering::Relaxed) == r.generation {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("tini-stream".into()).spawn(move || {
+        let mut left = if r.patient { crate::player::PATIENT_ASKS } else { 1 };
+        let result = loop {
+            let result = crate::remote::stream_url(&r.device, &r.path);
+            left -= 1;
+            if result.is_ok() || left == 0 {
+                break result;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).push((r.generation, result));
+    });
+    if spawned.is_err() {
+        crate::platform::bridge().log("headless: no thread for a stream");
+    }
 }
 
 /// The library being read for the work with no screen (Android's).

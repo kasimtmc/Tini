@@ -807,6 +807,7 @@ fn far_state(n: u32) -> tini_konrul::Message {
         playing: true,
         volume: 1.0,
         at_ms: 1,
+        ..Default::default()
     })
 }
 
@@ -836,16 +837,14 @@ fn play_on_laptop(rule: &KompozTestRule) {
 }
 
 #[test]
-fn output_button_only_for_device_tracks() {
+fn output_button_for_any_track() {
     on_the_ui_thread(|| {
-        // A local track: no button, the relay on or not.
+        // A local track, Laptop has Tını: the button (this device's music can play there too).
         setup(true);
         relay(true);
         let rule = app_at(Screen::NowPlaying);
         wait_for_text(&rule, "Song 1");
-        controller::settle();
-        rule.wait_for_idle();
-        assert!(rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+        wait_for(&rule, "the output button", || !rule.on_all_nodes_with_content_description(&output_name()).is_empty());
         // Laptop's track, Laptop has Tını: the button, its name in a tooltip.
         queue_far();
         wait_for_text(&rule, "Far 1");

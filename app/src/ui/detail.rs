@@ -21,7 +21,7 @@ pub fn play_all(device: Option<&str>, ids: &[i64], shuffle: bool) {
     if ids.is_empty() {
         return;
     }
-    crate::remote::controller::play_here();
+    let there = crate::remote::controller::play_here();
     let p = player();
     if let Some(d) = device {
         p.know(remote_tracks(d, ids));
@@ -35,7 +35,12 @@ pub fn play_all(device: Option<&str>, ids: &[i64], shuffle: bool) {
     } else {
         0
     };
-    p.play_list(ids.to_vec(), start);
+    if there {
+        p.queue_list(ids.to_vec(), start);
+        crate::remote::controller::play_there(p);
+    } else {
+        p.play_list(ids.to_vec(), start);
+    }
     drain_notices();
 }
 

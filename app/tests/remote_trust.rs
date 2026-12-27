@@ -149,6 +149,7 @@ fn play() -> Message {
         playing: true,
         shuffle: false,
         repeat: "off".into(),
+        ..Default::default()
     })
 }
 

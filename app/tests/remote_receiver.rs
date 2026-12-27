@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tini::player::{Backend, BackendState, Player};
 use tini::remote::receiver;
 use tini::remote::relay::{self, Incoming};
-use tini_konrul::{Ack, Action, Bye, Control, Message, Play, Side, decode};
+use tini_konrul::{Ack, Action, Bye, Control, Item, Message, Play, Side, decode, remote_id};
 use tini_library::{Library, Repeat, Track};
 
 const LENGTH: u64 = 180_000;
@@ -149,6 +149,7 @@ fn play(paths: &[&str], index: usize, position_ms: u64) -> Message {
         playing: true,
         shuffle: false,
         repeat: "all".into(),
+        ..Default::default()
     })
 }
 
@@ -178,6 +179,37 @@ fn play_resolves_paths_and_plays() {
 }
 
 #[test]
+fn files_of_other_devices_are_streamed_from_them() {
+    let _one = one();
+    let (fake, p, _) = setup("streamed");
+    let mine = "/storage/emulated/0/Music/A/1.flac";
+    let theirs = "/home/u/Music/far.flac";
+    let third = "/storage/emulated/0/Music/third.flac";
+    let item = |owner: &str, title: &str| Item { owner: owner.into(), title: title.into(), duration_ms: LENGTH, ..Default::default() };
+    // (its own song, the controller's, a third device's: the last two streamed through Konrul)
+    receiver::handle("a", Message::Play(Play {
+        paths: vec![mine.into(), theirs.into(), third.into()],
+        index: 1,
+        playing: true,
+        repeat: "off".into(),
+        tracks: vec![item("", ""), item("controller", "Far"), item("c", "Third")],
+        ..Default::default()
+    }));
+    assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![1, remote_id("a", theirs), remote_id("c", third)]);
+    assert_eq!(p.current().map(|t| t.title), Some("Far".to_string()));
+    let asked = p.pending_stream().expect("a stream asked for");
+    assert_eq!((asked.device.as_str(), asked.path.as_str()), ("a", theirs));
+    // (its state says whose file plays, the controller's by that name)
+    let Some((_, Message::State(s))) = receiver::tick(&p, Instant::now()) else { panic!("a state") };
+    assert_eq!((s.owner.as_str(), s.path.as_str(), s.title.as_str()), ("controller", theirs, "Far"));
+    p.next();
+    let Some((_, Message::State(s))) = receiver::tick(&p, Instant::now() + Duration::from_secs(1)) else { panic!("a state") };
+    assert_eq!((s.owner.as_str(), s.path.as_str()), ("c", third));
+}
+
+#[test]
 fn desktop_paths_resolve_too() {
     let _one = one();
     let (fake, p, _) = setup("desktop");
@@ -192,6 +224,7 @@ fn desktop_paths_resolve_too() {
         playing: true,
         shuffle: false,
         repeat: "off".into(),
+        ..Default::default()
     });
     receiver::handle("a", m);
     assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
@@ -555,6 +588,7 @@ fn absolute_paths_tell_volumes_apart() {
         playing: true,
         shuffle: false,
         repeat: "off".into(),
+        ..Default::default()
     });
     receiver::handle("a", m);
     apply(&p);

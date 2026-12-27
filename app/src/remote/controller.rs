@@ -1,7 +1,8 @@
-//! The controller: this Tını handing another device's tracks to that device's own Tını ([`choose`]), and from then
-//! on its remote control. Only the queue entries of that device go (its own paths, as Konrul's `media.list` gave them,
-//! re-indexed); the local queue stays as it is, silent, and the music comes back to it ([`choose`] with none) at the
-//! remote's last track and position.
+//! The controller: this Tını handing its queue to another device's Tını ([`choose`]), and from then on its remote
+//! control. Every entry goes: the device's own files by its paths, this device's and a third device's with who has
+//! them (the device streams those through Konrul); the local queue stays as it is, silent, and the music comes back
+//! to it ([`choose`] with none) at the remote's last track and position. The device stays the output until the user
+//! chooses again: what is played here meanwhile goes there ([`play_here`], [`play_there`], [`local_started`]).
 //!
 //! The `play` is answered with an `ack`: none within 10 s of its delivery, or a refusal → "Couldn't reach the device"
 //! (or why), and the music plays on here. `pending` (the user there is being asked) waits up to 60 s for the answer.
@@ -10,9 +11,8 @@
 //! [`set_volume`], [`jump`]) go there, and so do the queue's edits, shuffle and repeat, as a new `play` from where it
 //! is ([`queue_changed`]). No state for 20 s → "Connection lost" ([`Output::Remote`]'s `lost`), and the
 //! session stays: a send that fails tears nothing down (a locked phone, Konrul away a moment). It ends on the
-//! remote's `bye` (back here, paused), on [`choose`] (`take_back`: its last state, or after 5 s the last one known,
-//! resumed here; a lost remote isn't waited for), and when something is played here ([`play_here`]: the remote is
-//! paused and let go).
+//! remote's `bye` (back here, paused), and on [`choose`] (`take_back`: its last state, or after 5 s the last one
+//! known, resumed here; a lost remote isn't waited for).
 //!
 //! The remote's messages come on the relay's thread ([`receive`], through [`super::dispatch`]); the sends go out one
 //! after another on this module's own thread (`tini-remote-out`), never on the UI thread; what the player has to do
@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use tini_konrul::{Action, Bye, Control, MAX_PATHS, Message, Play, RemoteTrack, Side, State, remote_id};
+use tini_konrul::{Action, Bye, CONTROLLER, Control, Item, MAX_PATHS, Message, Play, RECEIVER, RemoteTrack, Side, State, remote_id};
 use tini_library::{Repeat, Track};
 
 /// How long the `play`'s `ack` is waited for, from its delivery.
@@ -95,17 +95,22 @@ enum Command {
     Resume { play: bool },
     /// The music back from `device`: at the track of its last state (`state`; none: the local current one) and
     /// `position_ms`, playing or not.
-    Return { device: String, state: Option<State>, position_ms: u64, play: bool },
+    Return { device: String, state: Option<State>, keys: HashMap<Key, i64>, position_ms: u64, play: bool },
 }
 
 /// A queue as it was sent: its entries, shuffle, repeat.
 type Sent = (Vec<i64>, bool, Repeat);
 
 /// Where a `play` sent the remote: its song, position and playing, and when it was sent.
-type SentTo = (String, u64, bool, Instant);
+type SentTo = (Key, u64, bool, Instant);
+
+/// Song `i` of `play` ([`Key`]).
+fn play_key(play: &Play, i: usize) -> Key {
+    (play.tracks.get(i).map(|t| t.owner.clone()).unwrap_or_default(), play.paths[i].clone())
+}
 
 fn sent_to(play: &Play, now: Instant) -> SentTo {
-    (play.paths[play.index].clone(), play.position_ms, play.playing, now)
+    (play_key(play, play.index), play.position_ms, play.playing, now)
 }
 
 fn sent_of(p: &Player) -> Sent {
@@ -134,8 +139,10 @@ struct Controller {
     was_playing: bool,
     /// The local queue as the remote was last sent it: a change goes as a new `play` ([`queue_changed`]).
     sent: Option<Sent>,
-    /// The song (the device's path) the remote was last sent to start at: its song until a state says.
-    start: Option<String>,
+    /// The song the remote was last sent to start at: its song until a state says.
+    start: Option<Key>,
+    /// The songs last sent, by key: the queue entries the remote's states name.
+    keys: HashMap<Key, i64>,
     /// Where the last `play` sent the remote (its song, position and playing, and when): where the remote is believed
     /// to be, over its last state, until a state naming that song comes (or one comes 5 s after it: the remote went
     /// elsewhere from there). A state that comes sooner naming another song was sent before the remote read the play.
@@ -297,6 +304,7 @@ fn end(c: &mut Controller) {
     c.taking_back = None;
     c.sent = None;
     c.start = None;
+    c.keys.clear();
     c.sent_to = None;
 }
 
@@ -329,28 +337,93 @@ fn come_back(c: &mut Controller, now: Instant, paused: bool) {
         Some((s, at)) => (Some(s.clone()), moved_on(s, *at, now), s.playing),
         None => (None, 0, c.was_playing),
     };
+    let keys = std::mem::take(&mut c.keys);
     end(c);
-    push(c, Command::Return { device, state, position_ms, play: playing && !paused });
+    push(c, Command::Return { device, state, keys, position_ms, play: playing && !paused });
 }
 
-/// The `play` for `device` from `p`'s queue: that device's entries only, in order, the one at `index` (the current
-/// one when none) first to play, at `position_ms`. None when that entry isn't the device's. A queue too long for
-/// one message keeps the entries around it.
-fn handoff(p: &Player, device: &str, index: Option<usize>, position_ms: u64) -> Option<Play> {
+/// A song as the remote is told it: who has its file (a `play`'s owner: empty, the remote's own; [`CONTROLLER`],
+/// this device's; else that device's Konrul id) and its path there.
+pub(crate) type Key = (String, String);
+
+/// This device's absolute paths by track id, as Konrul's streams name its files (Android's from the platform; empty on
+/// the desktop, whose library paths are absolute).
+fn own_paths() -> HashMap<i64, String> {
+    if cfg!(target_os = "android") { bridge().audio_paths().into_iter().collect() } else { HashMap::new() }
+}
+
+/// Queue entry `id` as `device` is told it ([`Key`]), and what it shows for it; none for a track this player doesn't
+/// know.
+fn entry_of(p: &Player, device: &str, own: &HashMap<i64, String>, id: i64) -> Option<(Key, Item)> {
+    let t = p.track(id)?;
+    let key = match p.remote_track(id) {
+        Some(r) if r.device == device => (String::new(), r.path),
+        Some(r) => (r.device, r.path),
+        None => (CONTROLLER.to_string(), super::receiver::konrul_path(own, id, &t.path)),
+    };
+    let item = Item {
+        owner: key.0.clone(),
+        name: t.name.clone(),
+        size: t.size,
+        title: t.title.clone(),
+        artist: t.artist.clone().unwrap_or_default(),
+        album: t.album.clone().unwrap_or_default(),
+        duration_ms: t.duration_ms,
+    };
+    Some((key, item))
+}
+
+/// The queue entry `key` names on `device`: one of the songs last sent (`sent`), else another device's track by
+/// its path (none for this device's own file not sent).
+fn id_of(sent: &HashMap<Key, i64>, device: &str, key: &Key) -> Option<i64> {
+    if let Some(id) = sent.get(key) {
+        return Some(*id);
+    }
+    match key.0.as_str() {
+        "" | RECEIVER => Some(remote_id(device, &key.1)),
+        CONTROLLER => None,
+        other => Some(remote_id(other, &key.1)),
+    }
+}
+
+/// `s`'s song ([`Key`]).
+fn key_of_state(s: &State) -> Key {
+    let owner = if s.owner == RECEIVER { String::new() } else { s.owner.clone() };
+    (owner, s.path.clone())
+}
+
+/// The `play` for `device` from `p`'s queue: its entries in order (this device's files, the device's own and a
+/// third device's alike: the device streams what isn't its own), the one at `index` (the current one when none)
+/// first to play, at `position_ms`; and the songs sent, by key. A queue too long for one message keeps the entries
+/// around it.
+fn handoff(p: &Player, device: &str, index: Option<usize>, position_ms: u64) -> Option<(Play, HashMap<Key, i64>)> {
     let ids = p.queue_ids();
     let at = index.or_else(|| p.current_index())?;
-    let mut paths = Vec::new();
+    let own = own_paths();
+    let mut entries = Vec::new();
     let mut start = None;
     for (i, id) in ids.iter().enumerate() {
-        if let Some(r) = p.remote_track(*id).filter(|r| r.device == device) {
+        if let Some(entry) = entry_of(p, device, &own, *id) {
             if i == at {
-                start = Some(paths.len());
+                start = Some(entries.len());
             }
-            paths.push(r.path);
+            entries.push((entry, *id));
         }
     }
-    let (paths, index) = fit(paths, start?);
-    Some(Play { paths, index, position_ms, playing: true, shuffle: p.shuffle(), repeat: repeat_name(p.repeat()).into() })
+    let (entries, index) = fit(entries, start?);
+    Some(play_of(entries, index, position_ms, p))
+}
+
+/// A `play` of `entries` (a song, what shows for it, its queue entry) from `index` at `position_ms`, playing, with
+/// `p`'s shuffle and repeat; and its songs by key.
+fn play_of(entries: Vec<((Key, Item), i64)>, index: usize, position_ms: u64, p: &Player) -> (Play, HashMap<Key, i64>) {
+    let sent: HashMap<Key, i64> = entries.iter().map(|((key, _), id)| (key.clone(), *id)).collect();
+    // (all the device's own: no tracks, as before)
+    let mixed = entries.iter().any(|((key, _), _)| !key.0.is_empty());
+    let (paths, tracks): (Vec<String>, Vec<Item>) = entries.into_iter().map(|((key, item), _)| (key.1, item)).unzip();
+    let tracks = if mixed { tracks } else { Vec::new() };
+    let play = Play { paths, index, position_ms, playing: true, shuffle: p.shuffle(), repeat: repeat_name(p.repeat()).into(), tracks };
+    (play, sent)
 }
 
 /// `r` as the protocol names it.
@@ -362,31 +435,38 @@ fn repeat_name(r: Repeat) -> &'static str {
     }
 }
 
-/// `paths` cut down around `index` to what one message carries (the ones after it first), and `index` in them.
-fn fit(paths: Vec<String>, index: usize) -> (Vec<String>, usize) {
-    let size = |p: &String| serde_json::to_string(p).map_or(p.len() + 2, |s| s.len()) + 1;
-    let total: usize = paths.iter().map(size).sum();
-    if total <= PLAY_BUDGET && paths.len() <= MAX_PATHS {
-        return (paths, index);
+/// The entries a `play` carries, cut down around `index` to what one message holds (the ones after it first), and
+/// `index` in them.
+fn fit<T>(entries: Vec<((Key, Item), T)>, index: usize) -> (Vec<((Key, Item), T)>, usize) {
+    let size = |e: &((Key, Item), T)| {
+        let ((key, item), _) = e;
+        serde_json::to_string(&key.1).map_or(key.1.len() + 2, |s| s.len()) + 1 + serde_json::to_string(item).map_or(0, |s| s.len() + 1)
+    };
+    let total: usize = entries.iter().map(size).sum();
+    if total <= PLAY_BUDGET && entries.len() <= MAX_PATHS {
+        return (entries, index);
     }
     let (mut from, mut to) = (index, index + 1);
-    let mut used = size(&paths[index]);
+    let mut used = size(&entries[index]);
     let fits = |used: usize, more: usize, n: usize| used + more <= PLAY_BUDGET && n < MAX_PATHS;
-    while to < paths.len() && fits(used, size(&paths[to]), to - from) {
-        used += size(&paths[to]);
+    while to < entries.len() && fits(used, size(&entries[to]), to - from) {
+        used += size(&entries[to]);
         to += 1;
     }
-    while from > 0 && fits(used, size(&paths[from - 1]), to - from) {
-        used += size(&paths[from - 1]);
+    while from > 0 && fits(used, size(&entries[from - 1]), to - from) {
+        used += size(&entries[from - 1]);
         from -= 1;
     }
-    (paths[from..to].to_vec(), index - from)
+    let mut entries = entries;
+    entries.truncate(to);
+    (entries.split_off(from), index - from)
 }
 
 /// Plays on `device`'s Tını from now on (`None`: on this device again). Called on the UI thread; nothing blocks.
 ///
-/// A device: the current track must be its own (else nothing happens; [`choices`] lists only that one). Its entries
-/// of the queue go to it, from the current one at its position; this device's player pauses. A remote played on
+/// A device: the queue goes to it (its own files, this device's and a third device's alike: it streams what isn't
+/// its own), from the current one at its position; this device's player pauses. It stays the output until the user
+/// chooses again: what is played here from then on goes to it ([`play_here`]). A remote played on
 /// another device is let go first, and so is a controller this Tını plays for ([`super::receiver::hand_on`]: what
 /// plays is this device's own from then on, and that controller is told `bye` before the `play` goes).
 ///
@@ -432,8 +512,8 @@ pub fn choose(device: Option<String>) {
     if c.phase != Phase::Here && c.device == device && c.phase != Phase::TakingBack {
         return;
     }
-    let Some(play) = handoff(p, &device, None, p.position_ms()) else {
-        bridge().log("remote: chosen, but the track isn't that device's");
+    let Some((play, keys)) = handoff(p, &device, None, p.position_ms()) else {
+        bridge().log("remote: chosen, but nothing to send");
         return;
     };
     bridge().log(&format!("remote: chosen: {} tracks sent", play.paths.len()));
@@ -458,7 +538,8 @@ pub fn choose(device: Option<String>) {
     c.phase = Phase::Asking;
     c.device = device.clone();
     c.sent = Some(sent_of(p));
-    c.start = Some(play.paths[play.index].clone());
+    c.start = Some(play_key(&play, play.index));
+    c.keys = keys;
     let play = Play { playing, ..play };
     let epoch = c.epoch;
     publish(&c);
@@ -488,9 +569,19 @@ pub fn choose(device: Option<String>) {
     });
 }
 
-/// Something starts playing here (a track tapped, a list played): a remote is paused and let go, a handoff called
-/// off. Called before the player is asked to play.
-pub fn play_here() {
+/// Something is about to be played (a track tapped, a list played): true while the music plays on another device,
+/// which stays the output (the caller queues it paused and calls [`play_there`]); a handoff still waiting, or
+/// music being taken back, is called off (false: it plays here).
+pub fn play_here() -> bool {
+    if controller().phase == Phase::Remote {
+        return true;
+    }
+    let_go();
+    false
+}
+
+/// The remote this Tını steers (or asks, or takes back from) paused and let go.
+fn let_go() {
     let mut c = controller();
     let device = c.device.clone();
     match c.phase {
@@ -537,9 +628,41 @@ pub fn stand_down() {
 /// two never play at once and the controls aren't left steering a device nobody listens to. On the UI thread, as
 /// the player starts ([`RemoteController`]).
 pub fn local_started(p: &Player) {
-    if p.is_playing() && controller().phase != Phase::Here {
-        play_here();
+    if !p.is_playing() {
+        return;
     }
+    let phase = controller().phase;
+    match phase {
+        Phase::Here => {}
+        // (the output is the remote: what started here goes there)
+        Phase::Remote => {
+            p.toggle();
+            play_there(p);
+        }
+        _ => let_go(),
+    }
+}
+
+/// The queue sent to the remote from its current entry, at its start, playing (something was just played while the
+/// music is there: [`play_here`]). On the UI thread.
+pub fn play_there(p: &Player) {
+    let Some(device) = target(&controller()) else { return };
+    send_play(p, &device, None);
+}
+
+/// The queue sent to `device` from entry `index` (the current one when none), at its start: false when there was
+/// nothing to send.
+fn send_play(p: &Player, device: &str, index: Option<usize>) -> bool {
+    let Some((play, keys)) = handoff(p, device, index, 0) else { return false };
+    {
+        let mut c = controller();
+        c.sent = Some(sent_of(p));
+        c.start = Some(play_key(&play, play.index));
+        c.keys = keys;
+        c.sent_to = Some(sent_to(&play, Instant::now()));
+    }
+    send_later(device, Message::Play(play));
+    true
 }
 
 /// A message from the relay: dropped when it waited more than 30 s, else [handled](handle). On the relay's thread.
@@ -601,7 +724,7 @@ pub fn handle(device: &str, message: Message) {
                 // (a state: the device took it, its ack still on the way)
                 c.phase = Phase::Remote;
                 c.pending = None;
-                if c.sent_to.as_ref().is_some_and(|(path, .., at)| *path == s.path || now.saturating_duration_since(*at) >= SETTLE) {
+                if c.sent_to.as_ref().is_some_and(|(key, .., at)| *key == key_of_state(&s) || now.saturating_duration_since(*at) >= SETTLE) {
                     c.sent_to = None;
                 }
                 c.state = Some((s, now));
@@ -661,14 +784,14 @@ pub fn apply(p: &Player) {
                     p.toggle();
                 }
             }
-            Command::Return { device, state, position_ms, play } => {
+            Command::Return { device, state, keys, position_ms, play } => {
                 let ids = p.queue_ids();
-                let id = state.as_ref().map(|s| remote_id(&device, &s.path));
+                let id = state.as_ref().and_then(|s| id_of(&keys, &device, &key_of_state(s)));
                 let found = id.and_then(|id| ids.iter().position(|i| *i == id));
                 // (a song there that this queue doesn't have: put in after the local current one)
                 let found = found.or_else(|| {
                     let (s, id) = (state.as_ref()?, id?);
-                    p.know(vec![remote_track_of(&device, s)]);
+                    p.know(vec![remote_track_of(&device, s)?]);
                     p.play_next(&[id]);
                     p.queue_ids().iter().position(|i| *i == id)
                 });
@@ -703,8 +826,10 @@ fn shows_remote() -> bool {
 /// The track `state` names on `device`: the one this player knows by that path, else made from the state; its
 /// names and duration the state's.
 fn track_of(p: &Player, device: &str, s: &State) -> Track {
-    let known = p.track(remote_id(device, &s.path));
-    let mut t = known.unwrap_or_else(|| remote_track_of(device, s).to_track());
+    let id = id_of(&controller().keys, device, &key_of_state(s));
+    let known = id.and_then(|id| p.track(id));
+    let made = || remote_track_of(device, s).unwrap_or_else(|| RemoteTrack { device: device.to_string(), path: s.path.clone(), ..Default::default() }).to_track();
+    let mut t = known.unwrap_or_else(made);
     if !s.title.is_empty() {
         t.title = s.title.clone();
     }
@@ -716,10 +841,16 @@ fn track_of(p: &Player, device: &str, s: &State) -> Track {
     t
 }
 
-/// The track `s` names on `device`, as far as the state tells it (Konrul's stream takes it by its path).
-fn remote_track_of(device: &str, s: &State) -> RemoteTrack {
-    RemoteTrack {
-        device: device.to_string(),
+/// The track `s` names (on `device`, or the device that has its file), as far as the state tells it (Konrul's
+/// stream takes it by its path); none for this device's own file.
+fn remote_track_of(device: &str, s: &State) -> Option<RemoteTrack> {
+    let owner = match s.owner.as_str() {
+        "" | RECEIVER => device,
+        CONTROLLER => return None,
+        other => other,
+    };
+    Some(RemoteTrack {
+        device: owner.to_string(),
         item: serde_json::Value::Null,
         path: s.path.clone(),
         name: s.path.rsplit('/').next().unwrap_or_default().to_string(),
@@ -730,7 +861,7 @@ fn remote_track_of(device: &str, s: &State) -> RemoteTrack {
         track: 0,
         duration_ms: s.duration_ms,
         ..Default::default()
-    }
+    })
 }
 
 /// The track Now Playing shows: the remote's (from its state), else the player's current one.
@@ -859,24 +990,15 @@ pub fn set_volume(volume: f32) {
     }
 }
 
-/// Queue entry `index` tapped: while remote, one of that device's entries plays there (its tracks sent again, from
-/// that one); any other entry plays here, the remote let go.
+/// Queue entry `index` tapped: while remote, it plays there (the queue sent again, from that one); else here.
 pub fn jump(index: usize) {
     let p = player();
     let device = target(&controller());
     if let Some(device) = device
-        && let Some(play) = handoff(p, &device, Some(index), 0)
+        && send_play(p, &device, Some(index))
     {
-        {
-            let mut c = controller();
-            c.sent = Some(sent_of(p));
-            c.start = Some(play.paths[play.index].clone());
-            c.sent_to = Some(sent_to(&play, Instant::now()));
-        }
-        send_later(&device, Message::Play(play));
         return;
     }
-    play_here();
     p.jump(index);
 }
 
@@ -903,44 +1025,59 @@ pub fn queue_changed(p: &Player) {
     let device = c.device.clone();
     let ids = &sent.0;
     let old: Vec<i64> = c.sent.as_ref().map(|s| s.0.clone()).unwrap_or_default();
-    let theirs = |id: &i64| p.remote_track(*id).is_some_and(|r| r.device == device);
+    let theirs = |id: &i64| p.track(*id).is_some();
     // (the remote's song, its position now, and whether it plays: where the last play sent it, until a state says)
     let (song, position, playing) = match (&c.sent_to, &c.state) {
         (Some((path, position, playing, at)), _) => {
             let moved = if *playing { position.saturating_add(now.saturating_duration_since(*at).as_millis() as u64) } else { *position };
-            let duration = p.track(remote_id(&device, path)).map_or(0, |t| t.duration_ms);
+            let duration = id_of(&c.keys, &device, path).and_then(|id| p.track(id)).map_or(0, |t| t.duration_ms);
             (Some(path.clone()), if duration > 0 { moved.min(duration) } else { moved }, *playing)
         }
-        (None, Some((s, at))) => (Some(s.path.clone()), moved_on(s, *at, now), s.playing),
+        (None, Some((s, at))) => (Some(key_of_state(s)), moved_on(s, *at, now), s.playing),
         (None, None) => (c.start.clone(), 0, true),
     };
-    let song_id = song.as_deref().map(|path| remote_id(&device, path));
+    let song_id = song.as_ref().and_then(|key| id_of(&c.keys, &device, key));
     let in_queue = song_id.and_then(|id| ids.iter().position(|i| *i == id));
     let was_at = song_id.and_then(|id| old.iter().position(|i| *i == id));
     let first = || ids.iter().position(theirs);
     let play = match (in_queue, was_at, song) {
-        (Some(i), _, _) => handoff(p, &device, Some(i), position).map(|play| Play { playing, ..play }),
+        (Some(i), _, _) => handoff(p, &device, Some(i), position).map(|(play, keys)| (Play { playing, ..play }, keys)),
         (None, Some(k), _) => {
             let next = old[k + 1..].iter().filter(|id| theirs(id)).find_map(|id| ids.iter().position(|i| i == id));
             match next {
-                Some(j) => handoff(p, &device, Some(j), 0).map(|play| Play { playing, ..play }),
-                None => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|play| Play { playing: false, ..play }),
+                Some(j) => handoff(p, &device, Some(j), 0).map(|(play, keys)| (Play { playing, ..play }, keys)),
+                None => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|(play, keys)| (Play { playing: false, ..play }, keys)),
             }
         }
         (None, None, Some(own)) => {
-            let mut paths = vec![own];
-            paths.extend(ids.iter().filter_map(|id| p.remote_track(*id).filter(|r| r.device == device)).map(|r| r.path));
-            let (paths, index) = fit(paths, 0);
-            Some(Play { paths, index, position_ms: position, playing, shuffle: p.shuffle(), repeat: repeat_name(p.repeat()).into() })
+            let shown = c.state.as_ref().map(|(s, _)| s.clone()).unwrap_or_default();
+            let item = Item {
+                owner: own.0.clone(),
+                title: shown.title,
+                artist: shown.artist,
+                album: shown.album,
+                duration_ms: shown.duration_ms,
+                ..Default::default()
+            };
+            let paths = own_paths();
+            let mut entries = vec![((own, item), 0)];
+            entries.extend(ids.iter().filter_map(|id| Some((entry_of(p, &device, &paths, *id)?, *id))));
+            let (entries, index) = fit(entries, 0);
+            let (play, keys) = play_of(entries, index, position, p);
+            Some((Play { playing, ..play }, keys))
         }
-        (None, None, None) => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|play| Play { playing: false, ..play }),
+        (None, None, None) => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|(play, keys)| (Play { playing: false, ..play }, keys)),
     };
-    let Some(play) = play else {
+    let Some((play, keys)) = play else {
+        // (the queue emptied: the remote paused, still the output)
+        c.sent = Some(sent);
         drop(c);
-        return play_here();
+        send_later(&device, Message::Control(plain(Action::Pause)));
+        return;
     };
     c.sent = Some(sent);
-    c.start = Some(play.paths[play.index].clone());
+    c.start = Some(play_key(&play, play.index));
+    c.keys = keys;
     c.sent_to = Some(sent_to(&play, now));
     drop(c);
     send_later(&device, Message::Play(play));
@@ -957,31 +1094,35 @@ pub fn device_name(id: &str) -> String {
     }
 }
 
-/// The devices the music can go to, as (Konrul device id, name): the current track's device, when it is another
-/// device's, is online and has Tını (asked of Konrul on the controller's thread, believed 30 s: the list fills as
-/// the answer comes). A local track: none. On the UI thread; read in a composition, that composition runs again
-/// when it changes.
+/// The devices the music can go to, as (Konrul device id, name): the paired devices online that have Tını (asked
+/// of Konrul on the controller's thread, believed 30 s: the list fills as the answers come), whatever plays. On the
+/// UI thread; read in a composition, that composition runs again when it changes.
 pub fn choices() -> Vec<(String, String)> {
+    use crate::konrul::{KonrulState, konrul_state};
     let _ = revision();
-    let Some(device) = player().current_device() else { return Vec::new() };
-    let has = {
-        let mut c = controller();
-        let known = c.has.get(&device).copied();
+    let KonrulState::Ready(devices) = konrul_state() else { return Vec::new() };
+    let mut c = controller();
+    let mut out = Vec::new();
+    for d in devices.into_iter().filter(|d| d.online) {
+        let known = c.has.get(&d.id).copied();
         let fresh = known.is_some_and(|(_, at)| at.elapsed() < CHOICES_FOR);
-        if !fresh && c.checking.insert(device.clone()) {
-            let d = device.clone();
+        if !fresh && c.checking.insert(d.id.clone()) {
+            let id = d.id.clone();
             later(move || {
-                let has = relay::has_tini(&d);
+                let has = relay::has_tini(&id);
                 let mut c = controller();
-                c.checking.remove(&d);
-                c.has.insert(d, (has, Instant::now()));
+                c.checking.remove(&id);
+                c.has.insert(id, (has, Instant::now()));
                 drop(c);
                 bump();
             });
         }
-        known.is_some_and(|(has, _)| has)
-    };
-    if has { vec![(device.clone(), device_name(&device))] } else { Vec::new() }
+        if known.is_some_and(|(has, _)| has) {
+            let name = if d.name.is_empty() { d.id.clone() } else { d.name };
+            out.push((d.id, name));
+        }
+    }
+    out
 }
 
 /// The controller's side on the UI thread: what it asks of the player done, the local player starting while remote
@@ -1020,27 +1161,33 @@ mod tests {
 
     #[test]
     fn a_long_queue_is_cut_around_the_current_track() {
-        let paths: Vec<String> = (0..4000).map(|i| format!("/storage/emulated/0/Music/Some Artist/Some Album/{i:04}.flac")).collect();
-        let (cut, index) = fit(paths.clone(), 1000);
-        assert_eq!(cut[index], paths[1000]);
-        let body = encode(&Message::Play(Play {
-            paths: cut.clone(),
-            index,
-            position_ms: u64::MAX,
-            playing: true,
-            shuffle: false,
-            repeat: "all".into(),
-        }));
+        let entry = |i: usize| (((String::new(), format!("/storage/emulated/0/Music/Some Artist/Some Album/{i:04}.flac")), Item::default()), i);
+        let all: Vec<_> = (0..4000).map(entry).collect();
+        let (cut, index) = fit(all.clone(), 1000);
+        assert_eq!(cut[index].1, 1000);
+        let paths: Vec<String> = cut.iter().map(|((k, _), _)| k.1.clone()).collect();
+        let body = encode(&Message::Play(Play { paths, index, position_ms: u64::MAX, playing: true, repeat: "all".into(), ..Default::default() }));
         assert!(body.to_string().len() <= 64 * 1024, "{}", body.to_string().len());
         // (the ones after it first: here they fill it, in order)
         assert!(cut.len() > 500);
-        assert_eq!((index, cut.as_slice()), (0, &paths[1000..1000 + cut.len()]));
+        assert_eq!(index, 0);
+        assert!(cut.iter().enumerate().all(|(n, e)| e.1 == 1000 + n));
         // (near the end, the ones before it fill the rest)
-        let (cut, index) = fit(paths.clone(), 3990);
-        assert_eq!(cut.last(), paths.last());
-        assert_eq!(cut[index], paths[3990]);
+        let (cut, index) = fit(all.clone(), 3990);
+        assert_eq!(cut.last().map(|e| e.1), Some(3999));
+        assert_eq!(cut[index].1, 3990);
         assert!(index > 500);
-        let short: Vec<String> = paths[..10].to_vec();
-        assert_eq!(fit(short.clone(), 3), (short, 3));
+        let (cut, index) = fit(all[..10].to_vec(), 3);
+        assert_eq!((cut.len(), index), (10, 3));
+    }
+    // (a mixed queue carries what to show for each, and still fits)
+    #[test]
+    fn a_mixed_queue_fits_with_what_it_shows() {
+        let item = Item { owner: CONTROLLER.into(), name: "x".repeat(60), title: "t".repeat(60), artist: "a".repeat(30), album: "b".repeat(30), size: 9, duration_ms: 9 };
+        let all: Vec<_> = (0..3000).map(|i| (((CONTROLLER.to_string(), format!("/home/someone/Music/Artist/Album/{i:04}.flac")), item.clone()), i)).collect();
+        let (cut, index) = fit(all, 10);
+        let (paths, tracks): (Vec<String>, Vec<Item>) = cut.into_iter().map(|((k, it), _)| (k.1, it)).unzip();
+        let body = encode(&Message::Play(Play { paths, index, repeat: "off".into(), tracks, ..Default::default() }));
+        assert!(body.to_string().len() <= 64 * 1024, "{}", body.to_string().len());
     }
 }

@@ -58,12 +58,17 @@ pub fn tap_track(cat: &Catalog, ids: &[i64], index: usize, bad: &HashSet<i64>) {
         notify(Message::NotSupported(label));
         return;
     }
-    // (played here: a remote this Tını steers is let go)
-    crate::remote::controller::play_here();
+    // (the music on another device: it goes there, which stays the output)
+    let there = crate::remote::controller::play_here();
     if let Some(device) = &cat.device {
         player().know(remote_tracks(device, ids));
     }
-    player().play_list(ids.to_vec(), index);
+    if there {
+        player().queue_list(ids.to_vec(), index);
+        crate::remote::controller::play_there(player());
+    } else {
+        player().play_list(ids.to_vec(), index);
+    }
     drain_notices();
 }
 
