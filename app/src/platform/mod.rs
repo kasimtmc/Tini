@@ -9,6 +9,7 @@ use std::sync::{Mutex, RwLock};
 mod android;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
+pub mod konrul_provider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {

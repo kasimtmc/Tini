@@ -163,13 +163,15 @@ impl Bridge for Android {
         log(text);
     }
 
+    /// Konrul's provider's `request` method, through KompozR's `ContentResolver` (blocks up to Konrul's 25 s: called
+    /// from a worker, never the UI thread).
     fn konrul_call(&self, line: &str) -> Option<String> {
-        let text = self
-            .call(c"konrulCall", c"([B)[B", |env, obj, m| {
-                let bytes = env.new_bytes(line.as_bytes())?;
-                env.utf8(env.call_object(obj, m, &[jvalue::from(bytes.object())])?.object())
-            })
-            .filter(|t| !t.is_empty());
+        use kompoz::lifecycle::BundleGetters as _;
+        use kompoz::prelude::ContentResolver;
+        let text = super::konrul_provider::request(line, |authority, line| {
+            let answer = ContentResolver::default().try_call_authority(authority, "request", Some(line), None)?;
+            Ok(answer.and_then(|b| b.get_string("response")))
+        });
         if text.is_none() {
             log("konrul: no answer");
         }

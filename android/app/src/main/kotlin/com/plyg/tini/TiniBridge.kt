@@ -353,38 +353,17 @@ object TiniBridge {
         }
     }
 
-    /** The authority of Konrul's provider that answered last (the debug build's when the release one is absent). */
-    @Volatile private var konrulAuthority = "com.plyg.airlink.api"
-
-    /**
-     * One line of Konrul's API 5 and its answer line; empty when Konrul is absent or throws. Blocks up to 25 s:
-     * called from a worker, never the UI thread.
-     */
-    fun konrulCall(line: ByteArray): ByteArray {
-        val authorities = listOf(konrulAuthority, "com.plyg.airlink.api", "com.plyg.airlink.debug.api").distinct()
-        for (authority in authorities) {
-            try {
-                val back = app.contentResolver.call(Uri.parse("content://$authority"), "request", String(line), null)
-                konrulAuthority = authority
-                return back?.getString("response")?.toByteArray() ?: ByteArray(0)
-            } catch (e: IllegalArgumentException) {
-                // (no such provider: the next authority)
-            } catch (e: SecurityException) {
-                // (Konrul is there, and hasn't granted AIRLINK_API: not the same as Konrul missing)
-                return """{"id":null,"error":{"code":"not_allowed"}}""".toByteArray()
-            } catch (e: Exception) {
-                return ByteArray(0)
-            }
-        }
-        return ByteArray(0)
-    }
-
     // ---- sending: Konrul's SEND_TO_DEVICE (contract §1), and what its fling asks of this app (§3) ----
 
     private const val SEND_REQUEST = 105
 
     /** The package of the Konrul that answered (its debug build when only that one is installed). */
-    private val konrulPackage get() = if (konrulAuthority.contains("debug")) "com.plyg.airlink.debug" else "com.plyg.airlink"
+    private val konrulPackage get() = try {
+        app.packageManager.getPackageInfo("com.plyg.airlink", 0)
+        "com.plyg.airlink"
+    } catch (e: Exception) {
+        "com.plyg.airlink.debug"
+    }
 
     /**
      * Sends the tracks (their `content://` uris, a line each) to a device through Konrul; empty `device`: Konrul's
