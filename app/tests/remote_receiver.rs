@@ -346,8 +346,9 @@ fn bye_from_the_controller_lets_it_go() {
     receiver::handle("a", Message::Bye);
     assert_eq!(receiver::controller(), None);
     apply(&p);
-    // (the music goes on)
-    assert!(p.is_playing());
+    // (this device's own queue back, paused: it had none)
+    assert!(p.queue_ids().is_empty());
+    assert!(!p.is_playing());
 }
 
 #[test]
@@ -361,4 +362,115 @@ fn stale_messages_are_dropped() {
     assert!(p.queue_ids().is_empty());
     receiver::receive(Incoming { device: "a".into(), message: play(&["Music/A/1.flac"], 0, 0), received: Instant::now() });
     assert_eq!(sent(fake), vec![("a".to_string(), ok())]);
+}
+
+/// The test's player's saved queue (`queue.txt`).
+fn saved_queue(test: &str) -> String {
+    let root = std::env::temp_dir().join(format!("tini-receiver-test-{}-{test}", std::process::id()));
+    std::fs::read_to_string(root.join("data").join("queue.txt")).unwrap_or_default()
+}
+
+#[test]
+fn volume_is_restored_when_the_controller_leaves() {
+    let _one = one();
+    let (_fake, p, backend) = setup("volume");
+    p.set_volume(0.8);
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Volume, None, Some(0.1)));
+    apply(&p);
+    assert_eq!(p.volume(), 0.1);
+    // (another controller takes over: from this device's own volume)
+    receiver::handle("c", play(&["Music/B/3.flac"], 0, 0));
+    apply(&p);
+    assert_eq!(p.volume(), 0.8);
+    receiver::handle("c", control(Action::Volume, None, Some(0.3)));
+    apply(&p);
+    receiver::handle("c", Message::Bye);
+    apply(&p);
+    assert_eq!(p.volume(), 0.8);
+    assert_eq!(backend.0.borrow().volume, 0.8);
+    // (take_back too)
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Volume, None, Some(0.2)));
+    apply(&p);
+    receiver::handle("a", Message::TakeBack);
+    apply(&p);
+    assert_eq!(p.volume(), 0.8);
+}
+
+#[test]
+fn own_queue_comes_back_paused() {
+    let _one = one();
+    let (_fake, p, _) = setup("own-queue");
+    p.set_repeat(Repeat::One);
+    p.play_list(vec![2, 3], 1);
+    p.seek(10_000);
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![1]);
+    // (the controller's queue never overwrites this device's own saved one)
+    p.save();
+    let saved = saved_queue("own-queue");
+    assert!(saved.contains("id 2\nid 3\n") && saved.contains("position 10000"), "{saved}");
+    receiver::handle("a", Message::TakeBack);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![2, 3]);
+    assert_eq!(p.current_index(), Some(1));
+    assert_eq!(p.position_ms(), 10_000);
+    assert_eq!(p.repeat(), Repeat::One);
+    assert!(!p.is_playing());
+
+    // (bye too; and saving works again afterwards)
+    receiver::handle("c", play(&["Music/B/3.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("c", Message::Bye);
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![2, 3]);
+    assert!(!p.is_playing());
+    p.jump(0);
+    p.save();
+    assert!(saved_queue("own-queue").contains("current 0"));
+}
+
+#[test]
+fn nothing_of_its_own_ends_with_nothing() {
+    let _one = one();
+    let (_fake, p, _) = setup("nothing");
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", Message::Bye);
+    apply(&p);
+    assert!(p.queue_ids().is_empty());
+    assert!(!p.is_playing());
+}
+
+#[test]
+fn controller_gone_ends_the_session() {
+    let _one = one();
+    let (fake, p, _) = setup("gone");
+    p.set_volume(0.7);
+    p.play_list(vec![2], 0);
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Volume, None, Some(0.1)));
+    apply(&p);
+    // (offline for a while: still its controller)
+    fake.world().devices.get_mut("a").unwrap().online = false;
+    receiver::send_all(receiver::tick(&p, Instant::now()).into_iter().collect());
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    // (its Tını gone: the session ends)
+    {
+        let mut w = fake.world();
+        let a = w.devices.get_mut("a").unwrap();
+        a.online = true;
+        a.running = false;
+    }
+    receiver::send_all(receiver::tick(&p, Instant::now() + Duration::from_secs(6)).into_iter().collect());
+    assert_eq!(receiver::controller(), None);
+    apply(&p);
+    assert_eq!(p.volume(), 0.7);
+    assert_eq!(p.queue_ids(), vec![2]);
+    assert!(!p.is_playing());
 }

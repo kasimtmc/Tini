@@ -147,6 +147,9 @@ struct Inner {
     last_position: u64,
     /// The output gain, `0..=1` ([`Player::set_volume`]); `None`: never set, full.
     volume: Option<f32>,
+    /// Another device's Tını plays this one ([`Player::lend`]): the queue isn't saved meanwhile, so the saved one
+    /// stays this device's own.
+    lent: bool,
 }
 
 impl Inner {
@@ -757,8 +760,52 @@ impl Player {
         self.bump();
     }
 
-    /// Keeps the queue and the position in `data_dir()/queue.txt`, its remote tracks in `data_dir()/remote.txt`.
+    /// Lends the player to another device's Tını: its own queue saved now, and not overwritten by what that one
+    /// plays until [`end_lending`](Player::end_lending).
+    pub fn lend(&self) {
+        if self.inner.borrow().lent {
+            return;
+        }
+        self.save();
+        self.inner.borrow_mut().lent = true;
+    }
+
+    /// Whether the player is lent ([`lend`](Player::lend)).
+    pub fn is_lent(&self) -> bool {
+        self.inner.borrow().lent
+    }
+
+    /// The player back from another device's Tını: its own saved queue again, paused at its position (none saved:
+    /// an empty queue, stopped).
+    pub fn end_lending(&self) {
+        if !std::mem::replace(&mut self.inner.borrow_mut().lent, false) {
+            return;
+        }
+        self.backend.pause();
+        let saved = std::fs::read_to_string(self.data_dir().join("queue.txt")).unwrap_or_default();
+        if Queue::from_text(&saved).is_some() {
+            self.restore();
+            return;
+        }
+        {
+            let mut i = self.inner.borrow_mut();
+            let old = i.queue.items().to_vec();
+            i.queue = Queue::default();
+            i.rekey(&old);
+            i.loaded = None;
+            i.asking = None;
+            i.unopened = false;
+            i.pending_seek = None;
+        }
+        self.halt();
+    }
+
+    /// Keeps the queue and the position in `data_dir()/queue.txt`, its remote tracks in `data_dir()/remote.txt`
+    /// (not while the player is lent: the saved queue stays this device's own).
     pub fn save(&self) {
+        if self.inner.borrow().lent {
+            return;
+        }
         let position = self.position_ms();
         let (text, rows) = {
             let i = self.inner.borrow();

@@ -5,14 +5,19 @@
 //! While a controller is attached, this Tını's `state` goes to it on every change of the player, and every 5 s while
 //! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
 //!
+//! A *session* lasts from the first controller's `play` until the last one leaves (`bye`, `take_back`, or its Tını
+//! gone: a state refused `not_running`, `app_missing` or `not_paired`; a device only offline stays). Meanwhile the
+//! player is lent ([`Player::lend`]): this device's own queue stays saved, and it comes back, paused, as the session
+//! ends, with this device's own volume (also when another controller takes over: it starts from that volume).
+//!
 //! The messages come on the relay's thread ([`receive`], given to [`relay::on_message`]): what they need of the
 //! library and the answers are done there, and what they ask of the player is queued for the UI thread, where the
-//! player lives ([`apply`], run by [`RemoteReceiver`]). A message that waited more than 30 s (queued by Konrul while
-//! nobody listened) is dropped. The logs never say a device, a path or a body.
+//! player lives ([`apply`], run by [`RemoteReceiver`]). A message read from Konrul more than 30 s before it is
+//! handled is dropped. The logs never say a device, a path or a body.
 
 #![allow(non_snake_case)]
 
-use super::relay::{self, Incoming};
+use super::relay::{self, Incoming, RelayError};
 use super::trust::{self, Decision};
 use crate::platform::bridge;
 use crate::player::{Player, player};
@@ -23,7 +28,7 @@ use std::time::{Duration, Instant};
 use tini_konrul::{Ack, Action, Control, Message, Play, State};
 use tini_library::{Library, Repeat};
 
-/// A message older than this (by when it came) is dropped: a `play` queued before anyone listened isn't started.
+/// A message older than this (by when it was read from Konrul) is dropped: one held up here, behind others.
 const STALE: Duration = Duration::from_secs(30);
 /// How often the state is sent while it plays, and while it is paused (it is sent at once on a change).
 const EVERY_PLAYING: Duration = Duration::from_secs(5);
@@ -33,10 +38,19 @@ const TICK_MS: u64 = 1_000;
 
 /// What a message asks of the player, done on the UI thread.
 enum Command {
-    Play { ids: Vec<i64>, index: usize, position_ms: u64, playing: bool, shuffle: bool, repeat: Repeat },
+    /// From `device`, the controller.
+    Play { device: String, ids: Vec<i64>, index: usize, position_ms: u64, playing: bool, shuffle: bool, repeat: Repeat },
     Control(Control),
     /// The controller (this device id) takes the music back: its last state, and stop.
     TakeBack(String),
+    /// The session is over: this device's own queue and volume back.
+    End,
+}
+
+/// A session, as the UI thread keeps it: whose `play` was applied last, and this device's own volume.
+struct Session {
+    device: String,
+    volume: f32,
 }
 
 #[derive(Default)]
@@ -47,6 +61,8 @@ struct Receiver {
     sent_paths: HashMap<i64, String>,
     /// When the last state was sent, and the player's revision then.
     last: Option<(Instant, u64)>,
+    /// The session the player is lent to (applied on the UI thread).
+    session: Option<Session>,
 }
 
 fn receiver() -> MutexGuard<'static, Receiver> {
@@ -118,15 +134,20 @@ pub fn handle(device: &str, message: Message) {
             if r.controller.as_deref() == Some(device) {
                 set_controller(&mut r, None);
                 push(&mut r, Command::TakeBack(device.to_string()));
+                push(&mut r, Command::End);
             }
         }
-        Message::Bye => {
-            let mut r = receiver();
-            if r.controller.as_deref() == Some(device) {
-                set_controller(&mut r, None);
-            }
-        }
+        Message::Bye => leave(device),
         Message::State(_) | Message::Ack(_) => {}
+    }
+}
+
+/// `device` leaves, if it is the controller: the session ends.
+fn leave(device: &str) {
+    let mut r = receiver();
+    if r.controller.as_deref() == Some(device) {
+        set_controller(&mut r, None);
+        push(&mut r, Command::End);
     }
 }
 
@@ -171,7 +192,8 @@ fn play(device: &str, p: Play) {
         let old = r.controller.clone();
         set_controller(&mut r, Some(device.to_string()));
         r.sent_paths = found.iter().zip(&p.paths).filter_map(|(id, path)| Some(((*id)?, path.clone()))).collect();
-        push(&mut r, Command::Play { ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
+        let device = device.to_string();
+        push(&mut r, Command::Play { device, ids, index, position_ms, playing: p.playing, shuffle: p.shuffle, repeat });
         old
     };
     if let Some(old) = old.filter(|old| old != device) {
@@ -247,7 +269,22 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
     let mut out = Vec::new();
     for c in commands {
         match c {
-            Command::Play { ids, index, position_ms, playing, shuffle, repeat } => {
+            Command::Play { device, ids, index, position_ms, playing, shuffle, repeat } => {
+                // (a session begins: this device's own queue kept, and its volume; another controller: that volume)
+                let own = receiver().session.as_ref().map(|s| (s.device == device, s.volume));
+                match own {
+                    None => {
+                        p.lend();
+                        receiver().session = Some(Session { device, volume: p.volume() });
+                    }
+                    Some((false, volume)) => {
+                        p.set_volume(volume);
+                        if let Some(s) = receiver().session.as_mut() {
+                            s.device = device;
+                        }
+                    }
+                    Some((true, _)) => {}
+                }
                 p.set_repeat(repeat);
                 if p.shuffle() != shuffle {
                     p.set_shuffle(shuffle);
@@ -278,6 +315,13 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
                     p.toggle();
                 }
             }
+            Command::End => {
+                let session = receiver().session.take();
+                if let Some(s) = session {
+                    p.set_volume(s.volume);
+                    p.end_lending();
+                }
+            }
         }
     }
     out
@@ -299,10 +343,15 @@ pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
     Some((device, Message::State(state)))
 }
 
-/// Sends `out` (blocking: on a worker); a failure is the relay's to log.
+/// Sends `out` (blocking: on a worker); a failure is the relay's to log. A state refused because the controller's
+/// Tını is gone (not running, not there, not paired) ends its session; one only offline doesn't.
 pub fn send_all(out: Vec<(String, Message)>) {
     for (device, message) in out {
-        let _ = relay::send(&device, &message, false);
+        let state = matches!(message, Message::State(_));
+        let sent = relay::send(&device, &message, false);
+        if state && matches!(sent, Err(RelayError::NotRunning | RelayError::AppMissing | RelayError::NotPaired)) {
+            leave(&device);
+        }
     }
 }
 
