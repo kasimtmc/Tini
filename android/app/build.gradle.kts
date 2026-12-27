@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -38,29 +39,63 @@ android {
         }
     }
 
-    // The release signed with Konrul's key, as the plyGround apps are: TINI_KEYSTORE (the .jks),
-    // TINI_KEYSTORE_PASSWORD, TINI_KEY_ALIAS, TINI_KEY_PASSWORD (the keystore's password if unset). Without them the
-    // release APK is unsigned.
-    val keystore = System.getenv("TINI_KEYSTORE")?.takeIf(String::isNotEmpty)?.let(::File)
+    // Every build signed with Konrul's key when it is on the machine, as the plyGround apps are, so a debug Tını and an
+    // installed Konrul share it: from TINI_KEYSTORE (the .jks), TINI_KEYSTORE_PASSWORD, TINI_KEY_ALIAS and
+    // TINI_KEY_PASSWORD (the keystore's password if unset), the CI's; else from ~/.android-keys/plyground.properties
+    // (storeFile, a leading ~ the home; storePassword, keyAlias, keyPassword), read by Gradle alone. Without a key the
+    // debug build has Android's debug key and the release APK is unsigned.
+    val key: SigningKey? = signingKey()
     signingConfigs {
-        if (keystore != null) create("release") {
-            storeFile = keystore
-            storePassword = System.getenv("TINI_KEYSTORE_PASSWORD")?.takeIf(String::isNotEmpty)
-            keyAlias = System.getenv("TINI_KEY_ALIAS")?.takeIf(String::isNotEmpty)
-            keyPassword = System.getenv("TINI_KEY_PASSWORD")?.takeIf(String::isNotEmpty)
-                ?: System.getenv("TINI_KEYSTORE_PASSWORD")?.takeIf(String::isNotEmpty)
+        if (key != null) create("plyground") {
+            storeFile = key.storeFile
+            storePassword = key.storePassword
+            keyAlias = key.keyAlias
+            keyPassword = key.keyPassword
         }
     }
     buildTypes {
-        release {
-            if (keystore != null) signingConfig = signingConfigs.getByName("release")
+        debug {
+            if (key != null) signingConfig = signingConfigs.getByName("plyground")
         }
+        release {
+            if (key != null) signingConfig = signingConfigs.getByName("plyground")
+        }
+    }
+    // Konrul's API permission, which the main manifest declares (signature-level), is left undeclared without the key:
+    // two apps signed with different keys can't declare the same permission (an installed Konrul's would make the
+    // install fail). src/unsigned/AndroidManifest.xml removes it.
+    if (key == null) {
+        sourceSets.getByName("debug").manifest.srcFile("src/unsigned/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/unsigned/AndroidManifest.xml")
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+/** A signing key: its keystore and what opens it. */
+class SigningKey(val storeFile: File, val storePassword: String?, val keyAlias: String?, val keyPassword: String?)
+
+/** Konrul's key, from the CI's TINI_KEYSTORE* variables, else ~/.android-keys/plyground.properties; none without both. */
+fun signingKey(): SigningKey? {
+    fun env(name: String) = System.getenv(name)?.takeIf(String::isNotEmpty)
+    env("TINI_KEYSTORE")?.let { store ->
+        return SigningKey(File(store), env("TINI_KEYSTORE_PASSWORD"), env("TINI_KEY_ALIAS"),
+            env("TINI_KEY_PASSWORD") ?: env("TINI_KEYSTORE_PASSWORD"))
+    }
+    // (the home of the environment Gradle runs in, as a shell's ~ is)
+    val home = System.getenv("HOME")?.takeIf(String::isNotEmpty) ?: System.getProperty("user.home")
+    val file = File(home, ".android-keys/plyground.properties")
+    if (!file.isFile) return null
+    val props = Properties()
+    file.inputStream().use { props.load(it) }
+    val store = props.getProperty("storeFile")?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val path = if (store == "~" || store.startsWith("~/")) home + store.removePrefix("~") else store
+    val storePassword = props.getProperty("storePassword")
+    return SigningKey(File(path), storePassword, props.getProperty("keyAlias"),
+        props.getProperty("keyPassword")?.takeIf(String::isNotEmpty) ?: storePassword)
 }
 
 dependencies {

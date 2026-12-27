@@ -21,8 +21,8 @@
          config allows plain HTTP to that address only), and its API. The API's permission is declared here too, as
          Konrul and Sergi do, so it exists whichever plyGround app is installed first (else any app could declare it
          and send Tını Konrul's messages): signature-level, so only apps signed with the release key Tını shares hold
-         it. A debug build doesn't declare it (src/debug): two apps signed with different keys can't declare the same
-         permission. -->
+         it. A build without that key doesn't declare it (src/unsigned): two apps signed with different keys can't
+         declare the same permission. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <permission
         android:name="com.plyg.permission.AIRLINK_API"
