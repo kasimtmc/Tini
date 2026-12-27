@@ -626,13 +626,13 @@ impl Player {
         }
     }
 
-    /// The stream URL [`StreamResolver`] has to ask for, if any (a state: what reads it follows the player).
     /// The engine's playback state, for KompozR's spectrum (a state: what reads it follows the engine being made).
     pub fn playback(&self) -> Option<kompoz::media_engine::MediaPlaybackState> {
         self.revision.get();
         self.backend.playback()
     }
 
+    /// The stream URL [`StreamResolver`] has to ask for, if any (a state: what reads it follows the player).
     pub fn pending_stream(&self) -> Option<StreamRequest> {
         self.revision.get();
         self.inner.borrow().asking.clone()

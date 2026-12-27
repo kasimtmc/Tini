@@ -128,6 +128,8 @@ pub fn Bar(modifier: Modifier, tag: &'static str, thumb: Rc<dyn Fn(SliderState)>
             state = state,
             on_value_change = move |v: f32| moving.set(Some(v)),
             modifier = Modifier.fill_max_width().test_tag(tag),
+            // (no length yet, a stream not opened: nothing to seek in)
+            enabled = duration > 0,
             on_value_change_finished = Some(Rc::new(move || {
                 if let Some(f) = letting_go.peek() {
                     let ms = (f as f64 * controller::duration_ms() as f64) as u64;

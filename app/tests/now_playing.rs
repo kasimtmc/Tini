@@ -121,6 +121,8 @@ struct FakeState {
     seeks: Vec<u64>,
     state: BackendState,
     position: u64,
+    /// The length isn't known yet (a stream not opened): the duration is 0.
+    no_length: bool,
 }
 
 #[derive(Clone, Default)]
@@ -160,7 +162,7 @@ impl Backend for Fake {
         self.0.borrow().position
     }
     fn duration_ms(&self) -> u64 {
-        LENGTH
+        if self.0.borrow().no_length { 0 } else { LENGTH }
     }
 }
 
@@ -401,17 +403,20 @@ fn dragging_the_record_seeks() {
 fn a_drag_without_a_duration_does_nothing() {
     on_the_ui_thread(|| {
         let fake = setup(false);
+        fake.0.borrow_mut().no_length = true;
         tini::settings::change(|s| s.spectrum_bar = true);
         let rule = app_at(Screen::NowPlaying);
-        if rule.on_all_nodes_with_tag("spectrum_bar").is_empty() {
-            // (nothing playing: no bar at all, nothing to drag)
-            tini::settings::change(|s| s.spectrum_bar = false);
-            return;
-        }
+        // (nor in its tags: a length nowhere; after the app's own read of the library)
+        let unknown: Vec<Track> = tracks().into_iter().map(|t| Track { duration_ms: 0, ..t }).collect();
+        player().library_reloaded(Arc::new(Library::new(unknown)));
+        player().play_list(vec![1, 2, 3], 0);
+        wait_for_tag(&rule, "spectrum_bar");
+        assert_eq!(player().duration_ms(), 0);
         drag_to_middle(&rule, "spectrum_bar");
         let seeks = fake.seeks();
         tini::settings::change(|s| s.spectrum_bar = false);
-        assert!(seeks.iter().all(|ms| *ms == 0), "{seeks:?}");
+        // (no length: nothing to seek in, not even to the start)
+        assert!(seeks.is_empty(), "{seeks:?}");
     });
 }
 
