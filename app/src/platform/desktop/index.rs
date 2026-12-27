@@ -48,26 +48,12 @@ impl Index {
         std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| Index::parse(&t)).unwrap_or_default()
     }
 
-    /// Writes the index at `path`: a temporary file next to it renamed over it.
+    /// Writes the index at `path`: a temporary file next to it, synced to the disk, renamed over it.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}.tmp", std::process::id()));
-        let tmp = path.with_file_name(name);
-        let written = (|| {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(self.text().as_bytes())?;
-            // (on the disk before it takes the index's name: a crash leaves the old index or the new, whole)
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        written
+        if super::write_whole(path, self.text().as_bytes(), true) { Ok(()) } else { Err(io::Error::other("index not written")) }
     }
 
     pub fn get(&self, path: &str) -> Option<&Entry> {

@@ -1,12 +1,13 @@
 //! The desktop's side: the music of the user's folders ([`scan`], remembered in an [`index`], covers from [`cover`]),
 //! watched for changes ([`watch`]), the permission granted, XDG's cache and data folders; the user's XDG folders
-//! ([`xdg`]); the playlists and their pictures ([`files`]).
+//! ([`xdg`]); the playlists and their pictures ([`files`]); the system's pickers ([`pick`]).
 
 pub mod cover;
 pub mod files;
 pub mod index;
 #[cfg(unix)]
 pub mod konrul;
+pub mod pick;
 pub mod scan;
 pub mod watch;
 pub mod xdg;
@@ -168,6 +169,31 @@ fn download_folder_to_add(dir: &Path, paths: &[PathBuf], folders: &[PathBuf]) ->
     let landed = paths.iter().any(|p| real(p).starts_with(&real_dir));
     let covered = folders.iter().any(|f| real_dir.starts_with(real(f)));
     (landed && !covered).then(|| dir.to_path_buf())
+}
+
+/// `bytes` written whole at `file` (a file there replaced, its permissions kept; one behind a link written where it
+/// is, the link kept): through a temporary file of this write's own beside it (hidden: never scanned nor watched) and
+/// a rename; `sync`: on the disk before it takes the file's name (a crash leaves the old file or the new, whole).
+pub(crate) fn write_whole(file: &Path, bytes: &[u8], sync: bool) -> bool {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let real = std::fs::canonicalize(file).ok();
+    let file = real.as_deref().unwrap_or(file);
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return false };
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.{}-{n}.tini-tmp", name.to_string_lossy(), std::process::id()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        if sync { f.sync_all() } else { Ok(()) }
+    });
+    let written = written.is_ok()
+        && std::fs::metadata(file).map_or(true, |m| std::fs::set_permissions(&tmp, m.permissions()).is_ok())
+        && std::fs::rename(&tmp, file).is_ok();
+    if !written {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Whether a file or folder of that name is hidden (its name starts with `.`): neither scanned nor watched under an

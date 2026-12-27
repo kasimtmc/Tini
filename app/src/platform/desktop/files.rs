@@ -6,12 +6,12 @@
 //! user's own here: no consent is asked. The photo picker is filekit's ([`pick_image`]), its picture scaled as the
 //! covers are.
 
+use super::pick::{Kind, Slot};
 use super::scan::percent_encode;
-use super::{cover, xdg, xdg_base};
+use super::{cover, write_whole, xdg, xdg_base};
 use crate::platform::{PlaylistFile, Written};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `p` with its links resolved where it exists (the library's paths are canonical), else as it is.
@@ -67,24 +67,6 @@ fn done(p: &Path) -> Written {
     Written::Done(p.to_string_lossy().into_owned())
 }
 
-/// `bytes` written whole at `file` (a file there replaced, its permissions kept; one behind a link written where it
-/// is, the link kept): through a temporary file of this write's own beside it and a rename.
-fn write_whole(file: &Path, bytes: &[u8]) -> bool {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
-    let real = std::fs::canonicalize(file).ok();
-    let file = real.as_deref().unwrap_or(file);
-    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return false };
-    let n = WRITES.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{}.{}-{n}.tini-tmp", name.to_string_lossy(), std::process::id()));
-    let written = std::fs::write(&tmp, bytes).is_ok()
-        && std::fs::metadata(file).map_or(true, |m| std::fs::set_permissions(&tmp, m.permissions()).is_ok())
-        && std::fs::rename(&tmp, file).is_ok();
-    if !written {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
-
 /// `from` renamed `to`, never over a file there.
 fn rename_new(from: &Path, to: &Path) -> bool {
     if from == to {
@@ -116,7 +98,7 @@ pub fn read_playlist(id: &str) -> Option<Vec<u8>> {
 pub fn write_playlist(id: Option<&str>, name: &str, text: &str) -> Written {
     match id {
         Some(id) => match list_file(id).filter(|f| f.is_file()) {
-            Some(file) if write_whole(&file, text.as_bytes()) => done(&file),
+            Some(file) if write_whole(&file, text.as_bytes(), false) => done(&file),
             _ => Written::Failed,
         },
         None => {
@@ -127,7 +109,7 @@ pub fn write_playlist(id: Option<&str>, name: &str, text: &str) -> Written {
             let file = dir.join(name);
             let made = std::fs::create_dir_all(&dir).is_ok()
                 && std::fs::OpenOptions::new().write(true).create_new(true).open(&file).is_ok();
-            if made && write_whole(&file, text.as_bytes()) {
+            if made && write_whole(&file, text.as_bytes(), false) {
                 done(&file)
             } else {
                 if made {
@@ -162,7 +144,7 @@ pub fn read_image(path: &str) -> Option<Vec<u8>> {
 
 pub fn save_image(path: &str, jpeg: &[u8]) -> Written {
     let Some(file) = cover_file(path) else { return Written::Failed };
-    let saved = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && write_whole(&file, jpeg);
+    let saved = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && write_whole(&file, jpeg, false);
     if saved { Written::Done(path.to_string()) } else { Written::Failed }
 }
 
@@ -288,15 +270,8 @@ fn local_offset(_: i64) -> i64 {
 
 // ---- the photo picker ---------------------------------------------------------------------------------------------
 
-/// A picker: what the dialog gave (a path, or the portal's `file://` address), none if closed without a choice; an
-/// error if it couldn't be shown.
-type ImagePicker = Arc<dyn Fn() -> Result<Option<String>, ()> + Send + Sync>;
-
-/// A test's picker in place of the system's dialog ([`set_image_picker`]).
-static IMAGE_PICKER: RwLock<Option<ImagePicker>> = RwLock::new(None);
-
-/// Whether a picker is open (one at a time).
-static PICKING: AtomicBool = AtomicBool::new(false);
+/// The photo pickers ([`super::pick`]): one open at a time.
+static IMAGES: Slot = Slot::new(Kind::Image);
 
 /// What the open picker was asked for: its answer goes to it alone.
 static OWNER: Mutex<Option<crate::picker::PickFor>> = Mutex::new(None);
@@ -308,27 +283,18 @@ static PARENT: Mutex<String> = Mutex::new(String::new());
 /// or a `file://` address, none for a cancel.
 #[doc(hidden)]
 pub fn set_image_picker(f: impl Fn() -> Option<String> + Send + Sync + 'static) {
-    *IMAGE_PICKER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || Ok(f())));
+    IMAGES.set_test(f);
 }
 
 /// Whether the photo picker is open (or its answer still being made).
 #[doc(hidden)]
 pub fn image_picker_open() -> bool {
-    PICKING.load(Ordering::SeqCst)
+    IMAGES.is_open()
 }
 
 /// The window the photo picker shows over (the portal's `x11:…` or `wayland:…`; empty: none).
 pub fn set_parent_window(window: String) {
     *PARENT.lock().unwrap_or_else(|e| e.into_inner()) = window;
-}
-
-/// Lets the next picker open once this one is done, even if it panicked.
-struct Closed;
-
-impl Drop for Closed {
-    fn drop(&mut self) {
-        PICKING.store(false, Ordering::SeqCst);
-    }
 }
 
 /// Shows the photo picker, waited for on a thread of its own; the picture chosen, scaled to `crate::picker::side()`
@@ -338,19 +304,17 @@ impl Drop for Closed {
 pub fn pick_image() {
     use crate::picker::Picked;
     let what = crate::picker::current();
-    if PICKING.swap(true, Ordering::SeqCst) {
+    let Some(claim) = IMAGES.claim() else {
         if let Some(first) = OWNER.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             crate::picker::set(first);
         }
         return;
-    }
+    };
     *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = what.clone();
     let side = crate::picker::side();
-    let picker = IMAGE_PICKER.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let picker = picker.unwrap_or_else(|| system_picker(PARENT.lock().unwrap_or_else(|e| e.into_inner()).clone()));
-    let spawned = std::thread::Builder::new().name("tini-image-picker".into()).spawn(move || {
-        let _closed = Closed;
-        let answer = match picker() {
+    let parent = PARENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let shown = claim.show(parent, "tini-image-picker", move |picked| {
+        let answer = match picked {
             Err(()) => Picked::Failed,
             Ok(None) => Picked::Cancelled,
             Ok(Some(picked)) => {
@@ -363,40 +327,9 @@ pub fn pick_image() {
         };
         crate::picker::picked_for(what, answer);
     });
-    if spawned.is_err() {
-        PICKING.store(false, Ordering::SeqCst);
+    if !shown {
         crate::picker::picked(Picked::Failed);
     }
-}
-
-/// The system's photo picker over `parent`, opened in the XDG Pictures folder (if it is there).
-#[cfg(target_os = "linux")]
-fn system_picker(parent: String) -> ImagePicker {
-    use kompoz::filekit::FileKitType;
-    use kompoz::filekit::file_dialog::{FileDialogKind, FileDialogRequest};
-    use kompoz::filekit::linux::{ChooserOptions, choose, default_title};
-    let pictures = xdg::pictures_dir_root();
-    let request = FileDialogRequest {
-        kind: FileDialogKind::OpenFiles,
-        r#type: FileKitType::Image,
-        directory: if pictures.is_dir() { pictures.to_string_lossy().into_owned() } else { String::new() },
-        ..FileDialogRequest::default()
-    };
-    let title = default_title(&request);
-    Arc::new(move || {
-        let result = choose(&ChooserOptions::from_env(), &parent, &title, &request);
-        if result.error.is_some() {
-            crate::platform::bridge().log("playlists: the photo picker couldn't be shown");
-            return Err(());
-        }
-        Ok(result.files.into_iter().next())
-    })
-}
-
-/// No photo picker here (the desktop's is Linux's in this version).
-#[cfg(not(target_os = "linux"))]
-fn system_picker(_parent: String) -> ImagePicker {
-    Arc::new(|| Err(()))
 }
 
 #[cfg(test)]
@@ -467,7 +400,7 @@ mod tests {
         let threads: Vec<_> = (0..8)
             .map(|i| {
                 let file = file.clone();
-                std::thread::spawn(move || (0..100).all(|_| write_whole(&file, format!("{i}").as_bytes())))
+                std::thread::spawn(move || (0..100).all(|_| write_whole(&file, format!("{i}").as_bytes(), false)))
             })
             .collect();
         assert!(threads.into_iter().all(|t| t.join().unwrap()));
@@ -482,7 +415,7 @@ mod tests {
         std::fs::write(&real, "old").unwrap();
         let link = dir.join("Yol.m3u8");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert!(write_whole(&link, b"new"));
+        assert!(write_whole(&link, b"new", false));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
     }

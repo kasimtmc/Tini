@@ -5,29 +5,24 @@
 //! the desktop: the added folders, each browsed down its sub-folders.
 
 use crate::Res;
-use crate::platform::bridge;
 use crate::settings;
 use crate::ui::icons;
 use kompoz::prelude::*;
 use std::path::{Path, PathBuf};
 use tini_library::Folder;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 
-/// A picker: what the dialog gave (a path, or the portal's `file://` address), none if closed without a choice.
-type Picker = Arc<dyn Fn() -> Option<String> + Send + Sync>;
-
-/// A test's picker in place of the system's dialog ([`set_picker`]).
-static PICKER: RwLock<Option<Picker>> = RwLock::new(None);
-
-/// Whether a picker is open (one at a time: a second tap waits for the first to close).
-static OPEN: AtomicBool = AtomicBool::new(false);
+/// The folder pickers ([`crate::platform::desktop::pick`]): one open at a time (a second tap waits for the first to
+/// close).
+#[cfg(not(target_os = "android"))]
+static FOLDERS: crate::platform::desktop::pick::Slot =
+    crate::platform::desktop::pick::Slot::new(crate::platform::desktop::pick::Kind::Folder);
 
 /// Makes `f` the picker (a test's: the system's dialog isn't shown), called off the UI thread.
+#[cfg(not(target_os = "android"))]
 #[doc(hidden)]
 pub fn set_picker(f: impl Fn() -> Option<String> + Send + Sync + 'static) {
-    *PICKER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    FOLDERS.set_test(f);
 }
 
 /// The folder a picker gave: the portal's `file:///home/u/M%C3%BCzik` as `/home/u/Müzik`; zenity's and kdialog's
@@ -43,67 +38,29 @@ pub fn picked_folder(picked: &str) -> PathBuf {
     PathBuf::from(picked)
 }
 
-/// Lets the next picker open once this one is done, even if it panicked.
-struct Closed;
-
-impl Drop for Closed {
-    fn drop(&mut self) {
-        OPEN.store(false, Ordering::SeqCst);
-    }
-}
-
 /// Opens the folder picker (on no window); the folder chosen is added to the settings.
 pub fn pick_folder() {
     pick_folder_over(String::new());
 }
 
-/// Opens the folder picker over `parent` (the portal's name of the window, empty: none); the folder chosen is added
-/// to the settings. On the UI thread (the dialog's title is the app's texts'), the dialog waited for on a thread of
-/// its own.
+/// Opens the folder picker over `parent` (the portal's name of the window, empty: none), in the XDG Music folder; the
+/// folder chosen is added to the settings. On the UI thread, the dialog waited for on a thread of its own.
+#[cfg(not(target_os = "android"))]
 fn pick_folder_over(parent: String) {
-    if OPEN.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let picker = PICKER.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let picker = picker.unwrap_or_else(|| system_picker(parent));
-    let spawned = std::thread::Builder::new().name("tini-folder-picker".into()).spawn(move || {
-        let _closed = Closed;
-        if let Some(picked) = picker() {
+    let Some(claim) = FOLDERS.claim() else { return };
+    let shown = claim.show(parent, "tini-folder-picker", |picked| {
+        if let Ok(Some(picked)) = picked {
             settings::add_folder(picked_folder(&picked));
         }
     });
-    if spawned.is_err() {
-        bridge().log("folders: no thread for the folder picker");
-        OPEN.store(false, Ordering::SeqCst);
+    if !shown {
+        crate::platform::bridge().log("folders: no thread for the folder picker");
     }
 }
 
-/// The system's folder picker over `parent`, opened in the XDG Music folder (if it is there).
-#[cfg(target_os = "linux")]
-fn system_picker(parent: String) -> Picker {
-    use kompoz::filekit::file_dialog::{FileDialogKind, FileDialogRequest};
-    use kompoz::filekit::linux::{ChooserOptions, choose, default_title};
-    let music = crate::platform::desktop::xdg::music_dir_root();
-    let request = FileDialogRequest {
-        kind: FileDialogKind::OpenDirectory,
-        directory: if music.is_dir() { music.to_string_lossy().into_owned() } else { String::new() },
-        ..FileDialogRequest::default()
-    };
-    let title = default_title(&request);
-    Arc::new(move || {
-        let result = choose(&ChooserOptions::from_env(), &parent, &title, &request);
-        if result.error.is_some() {
-            bridge().log("folders: the folder picker couldn't be shown");
-        }
-        result.files.into_iter().next()
-    })
-}
-
-/// No folder picker here (the desktop's is Linux's in this version).
-#[cfg(not(target_os = "linux"))]
-fn system_picker(_parent: String) -> Picker {
-    Arc::new(|| None)
-}
+/// No folders picked on Android (its library is the system's).
+#[cfg(target_os = "android")]
+fn pick_folder_over(_parent: String) {}
 
 /// A tap's action that opens the picker over this composition's window.
 #[kompozable]
