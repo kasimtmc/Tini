@@ -315,6 +315,13 @@ impl Bridge for Android {
         }
     }
 
+    fn serve(&self, on: bool) {
+        let told = self.call(c"serve", c"(Z)V", |env, obj, m| env.call_void(obj, m, &[jvalue::from(on)]).then_some(()));
+        if told.is_none() {
+            log("remote: the playback service couldn't be told");
+        }
+    }
+
     fn unask(&self, id: u64) {
         let id = id.min(i64::MAX as u64) as i64;
         self.call(c"unask", c"(J)V", |env, obj, m| env.call_void(obj, m, &[jvalue::from(id)]).then_some(()));
@@ -351,7 +358,30 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeInit(env: *mut JNIEnv
     let env = unsafe { Env::from_raw(env) };
     let (Some(vm), Some(object)) = (env.vm(), env.new_global(bridge)) else { return };
     let _ = ANDROID.set(Android { vm, object });
+    // (settings read before the bridge came, from a temporary folder, read again; other devices' messages listened to
+    // from now on, with a screen or without)
+    crate::settings::bridge_ready();
+    crate::remote::wake();
     super::library_changed();
+}
+
+/// A message from another device's Tını that Konrul's broadcast brought (AppMessageReceiver's, on the main thread;
+/// Tını maybe started for it with no screen): the sender's device id, its app and the body (UTF-8, JSON text).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeMessage(
+    env: *mut JNIEnv,
+    _: jclass,
+    device: JObject,
+    app: JObject,
+    body: JObject,
+) {
+    // SAFETY: the env of this native call.
+    let env = unsafe { Env::from_raw(env) };
+    let (Some(device), Some(app), Some(body)) = (env.utf8(device), env.utf8(app), env.utf8(body)) else {
+        log("relay: a broadcast unreadable");
+        return;
+    };
+    crate::remote::incoming_broadcast(&device, &app, &body);
 }
 
 #[unsafe(no_mangle)]

@@ -18,7 +18,9 @@
 //! The messages come on the relay's thread ([`receive`], given to [`relay::on_message`]): what they need of the
 //! library and the answers are done there, and what they ask of the player is queued for the UI thread, where the
 //! player lives ([`apply`], run by [`RemoteReceiver`]). A message read from Konrul more than 30 s before it is
-//! handled is dropped. The logs never say a device, a path or a body.
+//! handled is dropped. A `play` that comes before the library was read (Tını just started by Konrul, maybe with no
+//! screen) waits for it, 8 s at most ([`library_read`]); with no screen, [`crate::headless`] does the UI thread's part.
+//! The logs never say a device, a path or a body.
 
 #![allow(non_snake_case)]
 
@@ -42,6 +44,8 @@ const EVERY_PAUSED: Duration = Duration::from_secs(15);
 const EVERY_FAILING: Duration = Duration::from_secs(15);
 /// How often [`RemoteReceiver`] looks whether a state is due, while a controller is attached.
 const TICK_MS: u64 = 1_000;
+/// How long a `play` that came before the library was read waits for it: the controller waits 10 s for the answer.
+const HOLD: Duration = Duration::from_secs(8);
 
 /// What a message asks of the player, done on the UI thread.
 enum Command {
@@ -77,6 +81,9 @@ struct Receiver {
     absolute: HashMap<i64, String>,
     /// The last `play` of each device being asked about ([`trust`]): played if it is allowed in time.
     waiting: HashMap<String, Play>,
+    /// A `play` that came before the library was read (Tını just started by Konrul), from whom, and when: handled
+    /// once the library is read ([`library_read`]).
+    early: Option<(String, Play, Instant)>,
 }
 
 fn receiver() -> MutexGuard<'static, Receiver> {
@@ -102,8 +109,16 @@ pub fn controller() -> Option<String> {
     attached().get()
 }
 
-/// Makes `device` the controller (none: no controller), with the receiver locked.
+/// Makes `device` the controller (none: no controller), with the receiver locked. As the first one comes and the last
+/// one goes, the platform is told ([`Bridge::serve`](crate::platform::Bridge::serve): Android's foreground service),
+/// and the work the screen does is done without it whenever it isn't there ([`crate::headless`]).
 fn set_controller(r: &mut Receiver, device: Option<String>) {
+    if r.controller.is_some() != device.is_some() {
+        bridge().serve(device.is_some());
+        if device.is_some() {
+            crate::headless::ensure_running();
+        }
+    }
     r.controller = device.clone();
     r.last = None;
     r.failing = false;
@@ -155,6 +170,7 @@ pub fn handle(device: &str, message: Message) {
         Message::TakeBack => {
             let mut r = receiver();
             r.waiting.remove(device);
+            forget_early(&mut r, device);
             if r.controller.as_deref() == Some(device) {
                 set_controller(&mut r, None);
                 push(&mut r, Command::TakeBack(device.to_string()));
@@ -162,10 +178,21 @@ pub fn handle(device: &str, message: Message) {
             }
         }
         Message::Bye(_) => {
-            receiver().waiting.remove(device);
+            {
+                let mut r = receiver();
+                r.waiting.remove(device);
+                forget_early(&mut r, device);
+            }
             leave(device)
         }
         Message::State(_) | Message::Ack(_) => {}
+    }
+}
+
+/// `device`'s `play` held for the library let go (it took the music back, or left).
+fn forget_early(r: &mut Receiver, device: &str) {
+    if r.early.as_ref().is_some_and(|(d, _, _)| d == device) {
+        r.early = None;
     }
 }
 
@@ -201,6 +228,12 @@ fn play(device: &str, p: Play) {
         }
     }
     let lib = crate::library::library();
+    if lib.tracks.is_empty() && !crate::library::status().checked {
+        // (Tını just started, by Konrul, maybe with no screen: its library isn't read yet; the play waits for it, the
+        // last one only)
+        receiver().early = Some((device.to_string(), p, Instant::now()));
+        return;
+    }
     let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
     let found = resolve(&lib, &absolute, &p.paths);
     if found.iter().all(Option::is_none) {
@@ -237,6 +270,20 @@ fn play(device: &str, p: Play) {
         let _ = relay::send(&old, &Bye::from(Side::Receiver), false);
     }
     answer(device, Ack { ok: true, pending: false, error: None });
+}
+
+/// The library was read (on the UI thread, or the one doing the screen's work): a `play` that came before it is handled
+/// again on the relay's thread while its controller still waits for the answer (8 s), else refused `scanning` (the
+/// controller has given up: it never plays by surprise).
+pub(crate) fn library_read() {
+    let held = receiver().early.take();
+    let Some((device, p, at)) = held else { return };
+    if at.elapsed() < HOLD {
+        relay::redeliver(&device, Message::Play(p));
+    } else {
+        // (answered on a thread of its own: the caller is the UI's)
+        let _ = std::thread::Builder::new().name("tini-answer".into()).spawn(move || answer(&device, refused("scanning")));
+    }
 }
 
 /// The user answered whether `device` may control this Tını: its `play` held meanwhile is handled again on the

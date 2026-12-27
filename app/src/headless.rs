@@ -1,0 +1,193 @@
+//! Tını without its screen: the work Root's effects do — the receiver's commands applied to the player, its states
+//! sent to the controller, the player moved on at a track's end, the library read once — done when no composition
+//! does it: Android's Tını started by Konrul's broadcast with no activity, or its screen locked while it plays for
+//! another device. The screen beats each second while its coroutines run ([`UiBeat`], in the root); while it beats,
+//! this does nothing ([`step`]).
+//!
+//! On Android a thread wakes the main thread four times a second ([`ensure_running`]: once Konrul's broadcast came or
+//! a controller attached); the work runs there, under a KompozR dispatcher of its own (KompozR's player and its states
+//! want one on the main thread, and a process with no activity has none). The process hook registers the foreground
+//! service's Rust side ([`process_start`]). The desktop's window always composes: there this is never started.
+
+use crate::player::Player;
+use crate::remote::receiver;
+use kompoz::prelude::*;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tini_konrul::Message;
+
+/// The screen counts as there while its last beat is this recent.
+const ALIVE: Duration = Duration::from_millis(2_500);
+/// How often the screen beats.
+const BEAT_MS: u64 = 1_000;
+
+fn origin() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+
+/// When the screen beat last, in ms since [`origin`], plus one (0: never).
+static BEAT: AtomicU64 = AtomicU64::new(0);
+
+fn since_origin_ms() -> u64 {
+    origin().elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1
+}
+
+/// The screen's coroutines ran now.
+pub fn beat() {
+    BEAT.store(since_origin_ms(), Ordering::Relaxed);
+}
+
+/// Forgets the screen's beats (a test's: the screen gone).
+#[doc(hidden)]
+pub fn forget_beat() {
+    BEAT.store(0, Ordering::Relaxed);
+}
+
+/// Whether the screen's coroutines ran within the last 2.5 s.
+pub fn screen_alive() -> bool {
+    let last = BEAT.load(Ordering::Relaxed);
+    last != 0 && since_origin_ms().saturating_sub(last) < ALIVE.as_millis() as u64
+}
+
+/// Beats each second while the screen's coroutines run. In the root, always composed.
+#[kompozable]
+pub fn UiBeat() {
+    LaunchedEffect((), async {
+        loop {
+            beat();
+            delay_ms(BEAT_MS).await;
+        }
+    });
+}
+
+/// One round of the screen's work on `p` at `now`, unless the screen does it ([`screen_alive`]): the player moved
+/// on (a track's end, a failure), what the controller asked of it done, and the state due; the messages to send
+/// (blocking: from a worker, [`receiver::send_all`]). On the player's thread.
+pub fn step(p: &Player, now: Instant) -> Vec<(String, Message)> {
+    if screen_alive() {
+        return Vec::new();
+    }
+    if p.has_queue() {
+        p.tick();
+    }
+    let mut out = receiver::apply(p);
+    out.extend(receiver::tick(p, now));
+    out
+}
+
+#[cfg(target_os = "android")]
+pub use android::{ensure_running, process_start};
+
+/// The screen's work done without it from now on, whenever it isn't there: nothing here (the desktop's window always
+/// composes).
+#[cfg(not(target_os = "android"))]
+pub fn ensure_running() {}
+
+#[cfg(target_os = "android")]
+mod android {
+    use crate::platform::bridge;
+    use kompoz::coroutines::Dispatcher;
+    use kompoz::platform::android::runtime::{self, BackgroundService, ServiceCommand, ServiceHandle, StartMode};
+    use std::cell::RefCell;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// How often the main thread is woken for the work.
+    const PUMP: Duration = Duration::from_millis(250);
+
+    /// The app's process starting (KompozR's runtime, on the main thread; with an activity or without): the
+    /// foreground service's Rust side registered.
+    pub fn process_start() {
+        runtime::register_service("com.plyg.tini.PlaybackService", || Box::new(Playback));
+    }
+
+    /// PlaybackService's Rust side: its Kotlin puts it in the foreground; here the work is made sure to run.
+    struct Playback;
+
+    impl BackgroundService for Playback {
+        fn on_start_command(&mut self, _: &ServiceHandle, _: ServiceCommand) -> StartMode {
+            ensure_running();
+            StartMode::NotSticky
+        }
+    }
+
+    /// The screen's work done on the main thread whenever the screen isn't there, from now on (once a process).
+    pub fn ensure_running() {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            let spawned = std::thread::Builder::new().name("tini-headless".into()).spawn(|| {
+                loop {
+                    std::thread::sleep(PUMP);
+                    runtime::run_on_main_thread(pump);
+                }
+            });
+            if spawned.is_err() {
+                bridge().log("headless: no thread");
+            }
+        });
+    }
+
+    thread_local! {
+        /// The work's own dispatcher (the main thread's).
+        static DISPATCHER: RefCell<Option<Dispatcher>> = const { RefCell::new(None) };
+    }
+
+    fn dispatcher() -> Dispatcher {
+        DISPATCHER.with(|cell| {
+            cell.borrow_mut()
+                .get_or_insert_with(|| {
+                    let d = Dispatcher::new();
+                    // (a coroutine woken runs at once, not at the next round)
+                    d.set_notify(|| runtime::run_on_main_thread(run_ready));
+                    d
+                })
+                .clone()
+        })
+    }
+
+    fn run_ready() {
+        dispatcher().run_ready();
+    }
+
+    /// One round on the main thread: the dispatcher's coroutines (KompozR's player's, when it was made here) run, and
+    /// unless the screen is there, its work done.
+    fn pump() {
+        let d = dispatcher();
+        // (no screen's dispatcher: this one is the main thread's, as the player is made under it)
+        if Dispatcher::try_main().is_none() {
+            d.make_main();
+        }
+        d.run(super::origin().elapsed().as_nanos().min(i64::MAX as u128) as i64);
+        if super::screen_alive() {
+            return;
+        }
+        read_library_once();
+        let out = super::step(crate::player::player(), Instant::now());
+        if !out.is_empty() {
+            let sent = std::thread::Builder::new().name("tini-send".into()).spawn(move || crate::remote::receiver::send_all(out));
+            if sent.is_err() {
+                bridge().log("headless: no thread to send");
+            }
+        }
+    }
+
+    /// The library read once on a worker when nothing read it yet (no screen's loader), made the app's on the main
+    /// thread.
+    fn read_library_once() {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        if crate::library::status().checked || !bridge().is_ready() || ASKED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        crate::settings::bridge_ready();
+        let spawned = std::thread::Builder::new().name("tini-read".into()).spawn(|| {
+            let result = crate::library::read_platform();
+            runtime::run_on_main_thread(move || crate::library::take(result));
+        });
+        if spawned.is_err() {
+            bridge().log("headless: no thread to read the library");
+        }
+    }
+}

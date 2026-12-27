@@ -36,21 +36,34 @@ import java.io.File
  * `Java_com_plyg_tini_TiniBridge_*` exports of libtini.so.
  */
 object TiniBridge {
+    /** The activity, while Tını has its screen (not when Konrul started it without one). */
     private lateinit var activity: Activity
+    /** The application's context: what every call that needs no screen uses. */
+    private lateinit var app: Context
     private var observer: ContentObserver? = null
+
+    /**
+     * Rust told the bridge is there (once a process), without a screen as well as with one: Konrul's message started
+     * Tını ([AppMessageReceiver]), or its activity is made ([init]). On the main thread.
+     */
+    fun start(context: Context) {
+        if (::app.isInitialized) return
+        app = context.applicationContext ?: context
+        cancelOldQuestions()
+        nativeInit(this)
+    }
 
     fun init(activity: Activity) {
         this.activity = activity
-        cancelOldQuestions()
-        nativeInit(this)
-        observer?.let { activity.contentResolver.unregisterContentObserver(it) }
+        start(activity)
+        observer?.let { app.contentResolver.unregisterContentObserver(it) }
         val o = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 // (Rust waits for the rest of a burst before reading again)
                 nativeLibraryChanged()
             }
         }
-        activity.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, o)
+        app.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, o)
         observer = o
     }
 
@@ -101,7 +114,7 @@ object TiniBridge {
         // (once a process: an activity made again in it keeps this run's questions)
         if (oldQuestionsCancelled) return
         oldQuestionsCancelled = true
-        val manager = activity.getSystemService(NotificationManager::class.java) ?: return
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return
         try {
             manager.activeNotifications.filter { it.tag == QUESTION_TAG }.forEach { manager.cancel(QUESTION_TAG, it.id) }
         } catch (e: Exception) {
@@ -117,8 +130,8 @@ object TiniBridge {
      * question then. From any thread.
      */
     fun ask(id: Long, device: ByteArray, question: ByteArray, allow: ByteArray, refuse: ByteArray) {
-        if (!::activity.isInitialized) return
-        val context = activity.applicationContext
+        if (!::app.isInitialized) return
+        val context = app
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationsWanted = true
@@ -162,7 +175,7 @@ object TiniBridge {
 
     /** Question `id`'s notification taken away (answered in the dialog, or by its button). */
     fun unask(id: Long) {
-        val context = if (::activity.isInitialized) activity.applicationContext else return
+        val context = if (::app.isInitialized) app else return
         context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, notificationId(id))
     }
 
@@ -173,7 +186,7 @@ object TiniBridge {
      */
     fun answered(context: Context, id: Long, device: ByteArray, allow: Boolean) {
         context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, notificationId(id))
-        if (::activity.isInitialized) nativeAnswered(id, device, allow)
+        if (::app.isInitialized) nativeAnswered(id, device, allow)
     }
 
     fun permissionsResult() {
@@ -186,10 +199,12 @@ object TiniBridge {
         get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
             else Manifest.permission.READ_EXTERNAL_STORAGE
 
-    private val prefs get() = activity.getSharedPreferences("tini", Context.MODE_PRIVATE)
+    private val prefs get() = app.getSharedPreferences("tini", Context.MODE_PRIVATE)
 
     fun permissionState(): Int {
-        if (activity.checkSelfPermission(audioPermission) == PackageManager.PERMISSION_GRANTED) return 1
+        if (app.checkSelfPermission(audioPermission) == PackageManager.PERMISSION_GRANTED) return 1
+        // (no screen: nothing to explain; the screen asks when it comes)
+        if (!::activity.isInitialized) return 0
         // Asked before and Android no longer explains why (refused twice, or "don't ask again"): its settings only.
         if (prefs.getBoolean("asked", false) && !activity.shouldShowRequestPermissionRationale(audioPermission)) return 2
         return 0
@@ -201,7 +216,7 @@ object TiniBridge {
     }
 
     fun openAppSettings() {
-        val settings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
+        val settings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app.packageName, null))
         activity.runOnUiThread { activity.startActivity(settings) }
     }
 
@@ -241,7 +256,7 @@ object TiniBridge {
     private fun rows(uri: Uri, columns: List<String>, args: Bundle, disc: Boolean): ByteArray {
         val out = StringBuilder()
         try {
-            activity.contentResolver.query(uri, columns.toTypedArray(), args, null)?.use { cur ->
+            app.contentResolver.query(uri, columns.toTypedArray(), args, null)?.use { cur ->
                 val col = { name: String -> cur.getColumnIndex(name) }
                 val text = { i: Int -> if (i < 0 || cur.isNull(i)) "" else clean(cur.getString(i)) }
                 val id = col(MediaStore.Audio.Media._ID)
@@ -304,7 +319,7 @@ object TiniBridge {
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Audio.Media.IS_MUSIC} != 0")
         }
         try {
-            activity.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, columns, args, null)?.use { cur ->
+            app.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, columns, args, null)?.use { cur ->
                 while (cur.moveToNext()) {
                     if (cur.isNull(1)) continue
                     out.append(cur.getLong(0)).append('\t').append(clean(cur.getString(1))).append('\n')
@@ -318,7 +333,7 @@ object TiniBridge {
 
     /** An album's cover (the system's thumbnail of the album, else of the track) written as a JPEG at `out`. */
     fun cover(albumId: Long, trackUri: ByteArray, size: Int, out: ByteArray): Boolean {
-        val resolver = activity.contentResolver
+        val resolver = app.contentResolver
         val wanted = Size(size, size)
         val bitmap = try {
             resolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId), wanted, null)
@@ -349,7 +364,7 @@ object TiniBridge {
         val authorities = listOf(konrulAuthority, "com.plyg.airlink.api", "com.plyg.airlink.debug.api").distinct()
         for (authority in authorities) {
             try {
-                val back = activity.contentResolver.call(Uri.parse("content://$authority"), "request", String(line), null)
+                val back = app.contentResolver.call(Uri.parse("content://$authority"), "request", String(line), null)
                 konrulAuthority = authority
                 return back?.getString("response")?.toByteArray() ?: ByteArray(0)
             } catch (e: IllegalArgumentException) {
@@ -453,14 +468,14 @@ object TiniBridge {
             putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(PLAYLIST_DIR.lowercase()))
         }
         try {
-            activity.contentResolver.query(playlistsUri, columns, args, null)?.use { cur ->
+            app.contentResolver.query(playlistsUri, columns, args, null)?.use { cur ->
                 val id = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val display = cur.getColumnIndexOrThrow(name)
                 val owner = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
                 while (cur.moveToNext()) {
                     val file = if (cur.isNull(display)) "" else cur.getString(display)
                     if (file.isEmpty()) continue
-                    val own = !cur.isNull(owner) && cur.getString(owner) == activity.packageName
+                    val own = !cur.isNull(owner) && cur.getString(owner) == app.packageName
                     out.append(ContentUris.withAppendedId(playlistsUri, cur.getLong(id))).append('\t')
                         .append(clean(file)).append('\t')
                         .append(if (own) '1' else '0').append('\n')
@@ -474,7 +489,7 @@ object TiniBridge {
 
     /** The file's bytes; empty when it can't be read. */
     fun readPlaylist(uri: ByteArray): ByteArray = try {
-        activity.contentResolver.openInputStream(Uri.parse(String(uri)))?.use { it.readBytes() } ?: ByteArray(0)
+        app.contentResolver.openInputStream(Uri.parse(String(uri)))?.use { it.readBytes() } ?: ByteArray(0)
     } catch (e: Exception) {
         ByteArray(0)
     }
@@ -484,7 +499,7 @@ object TiniBridge {
      * `ok\t<uri>`, `consent` (another app's file: [askConsent]), or `failed`.
      */
     fun writePlaylist(uri: ByteArray, name: ByteArray, text: ByteArray): ByteArray {
-        val resolver = activity.contentResolver
+        val resolver = app.contentResolver
         if (uri.isEmpty()) {
             val values = ContentValues().apply {
                 put(MediaStore.Files.FileColumns.DISPLAY_NAME, String(name))
@@ -542,7 +557,7 @@ object TiniBridge {
     }
 
     private fun update(target: Uri, values: ContentValues): ByteArray = try {
-        if (activity.contentResolver.update(target, values, null, null) > 0) ok(target) else failed
+        if (app.contentResolver.update(target, values, null, null) > 0) ok(target) else failed
     } catch (e: SecurityException) {
         // (as writePlaylist's)
         consent
@@ -558,7 +573,7 @@ object TiniBridge {
         val target = Uri.parse(String(uri))
         activity.runOnUiThread {
             try {
-                val resolver = activity.contentResolver
+                val resolver = app.contentResolver
                 val request = if (trash) MediaStore.createTrashRequest(resolver, listOf(target), true)
                     else MediaStore.createWriteRequest(resolver, listOf(target))
                 @Suppress("DEPRECATION")
@@ -598,7 +613,7 @@ object TiniBridge {
             putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(dir, name))
         }
         return try {
-            activity.contentResolver.query(imagesUri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { cur ->
+            app.contentResolver.query(imagesUri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { cur ->
                 if (cur.moveToFirst()) ContentUris.withAppendedId(imagesUri, cur.getLong(0)) else null
             }
         } catch (e: Exception) {
@@ -611,7 +626,7 @@ object TiniBridge {
         val columns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME)
         // (its own pending row too: a picture just made is pending until written)
         val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE) }
-        activity.contentResolver.query(row, columns, args, null)?.use { cur ->
+        app.contentResolver.query(row, columns, args, null)?.use { cur ->
             if (cur.moveToFirst() && !cur.isNull(0) && !cur.isNull(1)) cur.getString(0) + cur.getString(1) else null
         }
     } catch (e: Exception) {
@@ -622,7 +637,7 @@ object TiniBridge {
     fun readImage(path: ByteArray): ByteArray {
         val row = imageRow(String(path)) ?: return ByteArray(0)
         return try {
-            activity.contentResolver.openInputStream(row)?.use { it.readBytes() } ?: ByteArray(0)
+            app.contentResolver.openInputStream(row)?.use { it.readBytes() } ?: ByteArray(0)
         } catch (e: Exception) {
             ByteArray(0)
         }
@@ -631,7 +646,7 @@ object TiniBridge {
     /** Creates or overwrites Tını's picture at `path`; answers `ok\t<uri>`, `consent` or `failed`. */
     fun saveImage(path: ByteArray, jpeg: ByteArray): ByteArray {
         val wanted = String(path)
-        val resolver = activity.contentResolver
+        val resolver = app.contentResolver
         imageRow(wanted)?.let { row ->
             return try {
                 val out = resolver.openOutputStream(row, "wt") ?: return failed
@@ -731,7 +746,7 @@ object TiniBridge {
             nativePicked(ByteArray(0), false)
             return
         }
-        val resolver = activity.contentResolver
+        val resolver = app.contentResolver
         val main = Handler(Looper.getMainLooper())
         val side = pickSide
         Thread {
@@ -782,7 +797,7 @@ object TiniBridge {
      * (it closes it); -1 when it can't be opened (gone, or another app's file without the user's consent).
      */
     fun openTrack(uri: ByteArray, write: Boolean): Int = try {
-        activity.contentResolver.openFileDescriptor(Uri.parse(String(uri)), if (write) "rw" else "r")?.detachFd() ?: -1
+        app.contentResolver.openFileDescriptor(Uri.parse(String(uri)), if (write) "rw" else "r")?.detachFd() ?: -1
     } catch (e: Exception) {
         -1
     }
@@ -812,9 +827,9 @@ object TiniBridge {
                 putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, chunk.map { it.toString() }.toTypedArray())
             }
             try {
-                activity.contentResolver.query(base, columns, args, null)?.use { cur ->
+                app.contentResolver.query(base, columns, args, null)?.use { cur ->
                     while (cur.moveToNext()) {
-                        if (!cur.isNull(1) && cur.getString(1) == activity.packageName) own += cur.getLong(0)
+                        if (!cur.isNull(1) && cur.getString(1) == app.packageName) own += cur.getLong(0)
                     }
                 }
             } catch (e: Exception) {
@@ -843,7 +858,7 @@ object TiniBridge {
                     return@post
                 }
                 try {
-                    val request = MediaStore.createWriteRequest(activity.contentResolver, others)
+                    val request = MediaStore.createWriteRequest(app.contentResolver, others)
                     @Suppress("DEPRECATION")
                     activity.startIntentSenderForResult(request.intentSender, TAGS_CONSENT_REQUEST, null, 0, 0, 0)
                     tagsConsentShown = true
@@ -872,7 +887,7 @@ object TiniBridge {
         val paths = uriLines(uris).mapNotNull { uri ->
             try {
                 @Suppress("DEPRECATION")
-                activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null)?.use { cur ->
+                app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null)?.use { cur ->
                     if (cur.moveToFirst() && !cur.isNull(0)) cur.getString(0) else null
                 }
             } catch (e: Exception) {
@@ -882,7 +897,7 @@ object TiniBridge {
         val asked = uriLines(uris).size
         if (paths.size < asked) android.util.Log.i("tini", "tags: ${asked - paths.size} of $asked files not found to rescan")
         if (paths.isEmpty()) return
-        MediaScannerConnection.scanFile(activity.applicationContext, paths.toTypedArray(), null, null)
+        MediaScannerConnection.scanFile(app, paths.toTypedArray(), null, null)
     }
 
     /** What Konrul's fling reads (KonrulShownProvider): `uri\tmime\tname` of the playing local track, empty for none. */
@@ -904,14 +919,50 @@ object TiniBridge {
     fun scanFiles(rows: ByteArray) {
         val paths = String(rows).split('\n').filter { it.isNotEmpty() }
         if (paths.isEmpty()) return
-        MediaScannerConnection.scanFile(activity, paths.toTypedArray(), null, null)
+        MediaScannerConnection.scanFile(app, paths.toTypedArray(), null, null)
     }
 
     /** The app's cache folder. */
-    fun cacheDir(): ByteArray = activity.cacheDir.absolutePath.toByteArray()
+    fun cacheDir(): ByteArray = app.cacheDir.absolutePath.toByteArray()
 
     /** The app's own lasting files (the settings). */
-    fun filesDir(): ByteArray = activity.filesDir.absolutePath.toByteArray()
+    fun filesDir(): ByteArray = app.filesDir.absolutePath.toByteArray()
+
+    // ---- playing for another device's Tını: Konrul's message, and the foreground service while it plays ----
+
+    /**
+     * A message from another device's Tını that Konrul brought by its broadcast ([AppMessageReceiver]): `device` (the
+     * sender's Konrul id), `sender` (the sender's app) and `body` (JSON text) handed to Rust as an `apps.message` event.
+     * After [start], on the main thread.
+     */
+    fun message(device: String, sender: String, body: String) {
+        if (!::app.isInitialized) return
+        nativeMessage(device.toByteArray(), sender.toByteArray(), body.toByteArray())
+    }
+
+    /** Whether Rust plays for a controller now: [PlaybackService] stays while it does. */
+    @Volatile var serving = false
+        private set
+
+    /**
+     * Rust plays for a controller (`on`), or no longer: the foreground service started, or stopped. Android may refuse
+     * to start it while Tını is in the background (logged; the music plays on as long as Android lets the process
+     * be). From any thread.
+     */
+    fun serve(on: Boolean) {
+        serving = on
+        if (!::app.isInitialized) return
+        if (on) startPlayback(app) else app.stopService(Intent(app, PlaybackService::class.java))
+    }
+
+    /** The foreground service started, if Android lets Tını start it now (its refusal logged, by its class only). */
+    fun startPlayback(context: Context) {
+        try {
+            context.startForegroundService(Intent(context, PlaybackService::class.java))
+        } catch (e: Exception) {
+            android.util.Log.i("tini", "remote: the playback service didn't start (${e.javaClass.simpleName})")
+        }
+    }
 
     @JvmStatic private external fun nativeInit(bridge: TiniBridge)
     @JvmStatic private external fun nativeLibraryChanged()
@@ -923,4 +974,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeTagsConsentFailed()
     @JvmStatic private external fun nativeInFront(front: Boolean)
     @JvmStatic private external fun nativeAnswered(id: Long, device: ByteArray, allow: Boolean)
+    @JvmStatic private external fun nativeMessage(device: ByteArray, app: ByteArray, body: ByteArray)
 }

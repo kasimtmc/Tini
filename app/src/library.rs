@@ -136,27 +136,55 @@ pub fn LibraryLoader() {
             return;
         }
         crate::settings::bridge_ready();
-        let (permission, lib) = with_context_background(Dispatchers::IO, || async {
-            let b = bridge();
-            let permission = b.permission();
-            if permission != Permission::Granted {
-                return (permission, None);
-            }
-            let lib = Library::new(b.query_audio());
-            let views = Views::new(&lib);
-            let lists = crate::playlists::load(&lib);
-            (permission, Some((Arc::new(lib), Arc::new(views), lists)))
-        })
-        .await;
-        match lib {
-            Some((lib, views, lists)) => {
-                read(permission, Some((lib, views)));
-                crate::playlists::set(lists);
-            }
-            None => read(permission, None),
-        }
+        let result = with_context_background(Dispatchers::IO, || async { read_platform() }).await;
+        take(result);
         answered().set(request);
     });
+}
+
+/// What a read of the platform gives: the permission, and with it the library, its lists and the playlists.
+pub(crate) struct ReadResult {
+    permission: Permission,
+    lib: Option<(Arc<Library>, Arc<Views>, Vec<crate::playlists::Playlist>)>,
+}
+
+/// Reads the library from the platform (blocking: on a worker).
+pub(crate) fn read_platform() -> ReadResult {
+    let b = bridge();
+    let permission = b.permission();
+    if permission != Permission::Granted {
+        return ReadResult { permission, lib: None };
+    }
+    let lib = Library::new(b.query_audio());
+    let views = Views::new(&lib);
+    let lists = crate::playlists::load(&lib);
+    ReadResult { permission, lib: Some((Arc::new(lib), Arc::new(views), lists)) }
+}
+
+/// A read's result made the app's (on the UI thread, or the one doing the screen's work).
+pub(crate) fn take(result: ReadResult) {
+    match result.lib {
+        Some((lib, views, lists)) => {
+            read(result.permission, Some((lib, views)));
+            crate::playlists::set(lists);
+        }
+        None => read(result.permission, None),
+    }
+}
+
+/// Forgets the library and that it was read (a test's: Tını just started).
+#[doc(hidden)]
+pub fn forget_library() {
+    install_library(Library::default());
+    status_state().set(Status::default());
+}
+
+/// Makes `lib` the app's library as a read of the platform would (the permission there): the player told, a `play`
+/// held for it handled. A test's (on its thread).
+#[doc(hidden)]
+pub fn read_library(lib: Library) {
+    let views = Views::new(&lib);
+    read(Permission::Granted, Some((Arc::new(lib), Arc::new(views))));
 }
 
 /// Takes the player's queue as restored already (a test's: its own queue stays as it set it, whichever test reads the
@@ -196,6 +224,7 @@ fn read(permission: Permission, read: Option<(Arc<Library>, Arc<Views>)>) {
     let Some((lib, views)) = read else {
         // (without the permission nothing is read: what was is kept, the explainer shows)
         status_state().set(Status { checked: true, permission, ..before });
+        crate::remote::receiver::library_read();
         return;
     };
     *LIBRARY.write().unwrap_or_else(|e| e.into_inner()) = lib.clone();
@@ -213,6 +242,7 @@ fn read(permission: Permission, read: Option<(Arc<Library>, Arc<Views>)>) {
         tracks: lib.tracks.len(),
         revision: before.revision.wrapping_add(1),
     });
+    crate::remote::receiver::library_read();
 }
 
 // ---- covers ----

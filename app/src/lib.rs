@@ -3,6 +3,7 @@
 
 #![allow(non_snake_case)]
 
+pub mod headless;
 pub mod konrul;
 pub mod library;
 #[cfg(not(target_os = "android"))]
@@ -67,4 +68,5 @@ fn Themed(scheme: ColorScheme) {
     });
 }
 
-kompoz::android_app!(kompoz::platform::App::new(TITLE), App);
+// (the process's hook: Tını may start with no activity, for Konrul's message: `headless`)
+kompoz::android_app!(kompoz::platform::App::new(TITLE), App, process = crate::headless::process_start);

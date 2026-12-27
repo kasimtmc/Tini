@@ -40,6 +40,11 @@ fn main() -> ExitCode {
         // has the focus)
         Rc::new(tini::ui::shell::window_key_preview),
         Rc::new(tini::ui::shell::window_key),
-        Rc::new(|_: &SingleWindowApplicationScope| kompoz::kompozable_block!({ tini::App() })),
+        // (other devices' messages listened to from the start, before the library or a screen of it: a Konrul that
+        // started Tını gives the message it held on Tını's first request; in the first instance only)
+        Rc::new(|_: &SingleWindowApplicationScope| {
+            tini::remote::wake();
+            kompoz::kompozable_block!(tini::App())
+        }),
     ))
 }

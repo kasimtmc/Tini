@@ -217,6 +217,13 @@ pub(crate) fn deliver(event: &Value) {
     }
 }
 
+/// A message Konrul brought otherwise than through its events (Android's broadcast to a Tını that wasn't running):
+/// `device` (the sender's Konrul id), `app` (the sender's app) and `body` (JSON text) taken as the `apps.message`
+/// event they stand for ([`deliver`]: checked the same way, never handled on the caller's thread).
+pub fn broadcast(device: &str, app: &str, body: &str) {
+    deliver(&json!({ "event": MESSAGE_EVENT, "device": device, "app": app, "body": body }));
+}
+
 /// `message` from `device` queued for the relay's thread again, as if it came now: a `play` held while the user was
 /// asked whether `device` may (never handled on the caller's thread, which may be the UI's).
 pub(crate) fn redeliver(device: &str, message: Message) {
@@ -236,13 +243,39 @@ pub fn listen_once() -> bool {
     crate::konrul::poll_events(LISTEN_WAIT_MS)
 }
 
+/// Whether the listener's own thread runs ([`start_listener`]): the shell's watcher then asks nothing.
+static LISTENER: OnceLock<bool> = OnceLock::new();
+
+/// Konrul's events asked one long-poll after another on a thread of their own (`tini-listen`, living as long as the
+/// app), a pause between while no handler is set or the relay isn't there: the messages come with no screen composed
+/// (Tını started by Konrul, Android's screen locked), and each ask is a call to Konrul, which counts Tını as running
+/// while it calls (Android: within 45 s). The first ask is Konrul's `status` ([`available`]): a desktop Konrul that
+/// started Tını gives the message it held on its first request. Started once, by the app's start (never by a test's
+/// composition).
+pub fn start_listener() {
+    LISTENER.get_or_init(|| {
+        let spawned = std::thread::Builder::new().name("tini-listen".into()).spawn(|| {
+            loop {
+                if !listen_once() {
+                    std::thread::sleep(Duration::from_millis(RETRY_MS));
+                }
+            }
+        });
+        if spawned.is_err() {
+            bridge().log("relay: no thread to listen");
+        }
+        spawned.is_ok()
+    });
+}
+
 /// While a handler is set: Konrul's events asked one long-poll after another on a worker, a pause between when the
-/// relay isn't there. In the shell, always composed.
+/// relay isn't there; nothing while the listener's own thread asks them ([`start_listener`]). In the shell, always
+/// composed.
 #[kompozable]
 pub fn RelayWatcher() {
     let on = listening().get();
     LaunchedEffect(on, async move {
-        if !on {
+        if !on || LISTENER.get() == Some(&true) {
             return;
         }
         while listening().peek() {

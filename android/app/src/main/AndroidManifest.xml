@@ -33,16 +33,13 @@
         </intent>
     </queries>
 
-    <!-- No background playback and no media session: Tını has no foreground service. KompozR's media session
-         module (`:kompoz-media-session`, not included) would bring Media3's playback service, its media-button
-         receiver, its artwork provider and their permissions; they are taken out of the merged manifest should it
-         ever come in (nothing else declares them today). -->
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE"
-        tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
-        tools:node="remove" />
+    <!-- Playing for another device's Tını with no screen (Konrul started Tını, or the screen is locked): Tını's own
+         foreground service of type mediaPlayback (PlaybackService), only while it plays for that device. Still no
+         media session: KompozR's media session module (`:kompoz-media-session`, not included) would bring Media3's
+         playback service, its media-button receiver and its artwork provider; they are taken out of the merged
+         manifest should it ever come in (nothing else declares them today). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Removed: the wake lock and network state permissions, which only Media3's ExoPlayer path needs (its wake
          mode); KompozR's MediaCodec engine that Tını plays with uses neither. -->
     <uses-permission
@@ -91,6 +88,23 @@
         <receiver
             android:name=".QuestionAnswerReceiver"
             android:exported="false" />
+
+        <!-- Konrul's message from another device's Tını while Tını isn't running: an explicit broadcast that starts
+             the process and carries the message, only Konrul may send it (its permission, which it declares). -->
+        <receiver
+            android:name=".AppMessageReceiver"
+            android:exported="true"
+            android:permission="com.plyg.permission.AIRLINK_API">
+            <intent-filter>
+                <action android:name="com.plyg.airlink.action.APP_MESSAGE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Keeps the process while Tını plays for another device's Tını with no screen (KompozR's KompozService). -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name="dev.kompozr.media.session.KompozPlaybackService"

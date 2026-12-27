@@ -178,6 +178,9 @@ pub trait Bridge: Send + Sync {
     fn ask(&self, _id: u64, _device: &str, _question: &str, _allow: &str, _refuse: &str) {}
     /// Takes away the notification of question `id` (answered otherwise: in the app's dialog).
     fn unask(&self, _id: u64) {}
+    /// Tını plays for another device's Tını now (`on`: its first controller came), or no longer (the last one left):
+    /// Android keeps the process by a foreground service meanwhile. From any thread.
+    fn serve(&self, _on: bool) {}
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

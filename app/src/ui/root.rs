@@ -1,7 +1,8 @@
 //! The app's root: the library read (again on every change), the permission asked for, the app's name until the
 //! first read, then the library's screens ([`Shell`]); it drives the player while there is a queue (and gets its
 //! remote tracks' stream URLs), plays what another device's Tını sends it (asking once whether that device may), steers the one it sent music to, and
-//! keeps its queue as the app leaves the front.
+//! keeps its queue as the app leaves the front. It beats while its coroutines run: without it, `headless` does that
+//! work.
 
 use crate::Res;
 use crate::ui::permission::{LibraryGate, explains};
@@ -15,6 +16,7 @@ pub fn Root() {
     crate::player::PlayerTicker();
     crate::player::StreamResolver();
     crate::remote::receiver::RemoteReceiver();
+    crate::headless::UiBeat();
     crate::remote::controller::RemoteController();
     crate::ui::remote_question::RemoteQuestion();
     crate::ui::send::ShownPublisher();

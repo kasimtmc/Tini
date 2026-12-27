@@ -7,7 +7,8 @@
 //!
 //! [`relay`]: what this Tını says to another device's Tını through Konrul's app-message relay; [`receiver`]: this
 //! Tını playing what another one sends it; [`trust`]: which devices may; [`controller`]: this Tını handing music to
-//! another one and steering it. [`dispatch`] gives each message to the side it is for.
+//! another one and steering it. [`dispatch`] gives each message to the side it is for; [`wake`] readies them as the
+//! app starts, and [`incoming_broadcast`] takes the message Android's broadcast brought.
 
 pub mod controller;
 pub mod receiver;
@@ -22,6 +23,23 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use tini_konrul::{Bye, Message, Page, Reason, RemoteTrack, Side, page, reason};
 use tini_library::Library;
+
+/// This Tını ready for other devices' messages from its start, with or without a screen: the relay's messages given
+/// to the receiver and the controller, and Konrul's events listened to on a thread of their own. Once; by the app's
+/// start (the desktop's program, Android's bridge as it comes), never by a composition.
+pub fn wake() {
+    receiver::start();
+    relay::start_listener();
+}
+
+/// A message Konrul brought by Android's broadcast (Tını wasn't running: started by it, maybe with no screen):
+/// `device` (the sender's Konrul id), `app` (the sender's app), `body` (JSON text), handled as one read from Konrul's
+/// events; the work the screen would do is done without it meanwhile ([`crate::headless`]).
+pub fn incoming_broadcast(device: &str, app: &str, body: &str) {
+    receiver::start();
+    relay::broadcast(device, app, body);
+    crate::headless::ensure_running();
+}
 
 /// A message from another device's Tını, given to the side it is for (on the relay's thread): what a remote this
 /// Tını plays on answers (`state`, `ack`) and a `bye` from a receiver to the controller; what a controller sends

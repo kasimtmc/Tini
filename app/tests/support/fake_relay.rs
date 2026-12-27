@@ -43,6 +43,8 @@ pub struct World {
     pub asks: Vec<(u64, String, String, String, String)>,
     /// The questions whose notification was taken away.
     pub unasks: Vec<u64>,
+    /// What the bridge was told of playing for a controller (`Bridge::serve`), in order.
+    pub serving: Vec<bool>,
 }
 
 /// The largest body the fake relays (Konrul's cap).
@@ -168,6 +170,9 @@ impl Bridge for FakeBridge {
     }
     fn unask(&self, id: u64) {
         self.0.world().unasks.push(id);
+    }
+    fn serve(&self, on: bool) {
+        self.0.world().serving.push(on);
     }
     fn konrul_call(&self, line: &str) -> Option<String> {
         let request: Value = serde_json::from_str(line).ok()?;
