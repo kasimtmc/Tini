@@ -1057,3 +1057,63 @@ fn unreachable_device_never_says_playing_on() {
         wait_for(&rule, "back here", || controller::output() == Output::Here);
     });
 }
+
+#[test]
+fn remote_volume_in_the_output_menu() {
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        let volume = text(Res::string::volume());
+        // Playing here: the menu has no volume.
+        wait_for(&rule, "the output button", || !rule.on_all_nodes_with_content_description(&output_name()).is_empty());
+        rule.on_node_with_content_description(&output_name()).perform_click();
+        wait_for_tag(&rule, "output_here");
+        assert!(rule.on_all_nodes_with_content_description(&volume).is_empty());
+        rule.host().send_key_event(kompoz::ui::input::KeyEvent::new(
+            kompoz::ui::input::Key::Escape,
+            kompoz::ui::input::KeyEventType::KeyDown,
+            kompoz::ui::input::KeyModifiers::None,
+        ));
+        rule.wait_for_idle();
+        // Playing on Laptop (at its full volume): the menu's slider shows Laptop's volume and sets it.
+        play_on_laptop(&rule);
+        wait_for_text(&rule, "Playing on Laptop");
+        rule.on_node_with_content_description(&output_name()).perform_click();
+        wait_for_tag(&rule, "remote_volume");
+        rule.on_node_with_content_description(&volume).assert_exists();
+        let sends = SENDS.load(Ordering::SeqCst);
+        let slider = rule.on_node_with_tag("remote_volume");
+        slider.perform_touch_input(|s| {
+            let y = s.center_y();
+            s.down(Offset::new(s.width() as f32 * 0.95, y));
+            s.move_to(Offset::new(s.width() as f32 * 0.6, y));
+            s.move_to(Offset::new(s.width() as f32 * 0.3, y));
+        });
+        rule.wait_for_idle();
+        // (dragging: nothing sent yet)
+        controller::settle();
+        assert_eq!(SENDS.load(Ordering::SeqCst), sends);
+        slider.perform_touch_input(|s| s.up());
+        rule.wait_for_idle();
+        controller::settle();
+        assert_eq!(SENDS.load(Ordering::SeqCst), sends + 1, "one volume sent, as it is let go");
+        let v = controller::volume();
+        assert!((0.15..=0.45).contains(&v), "{v}");
+        assert_eq!(player().volume(), 1.0, "this device's own volume untouched");
+        // Laptop's next state says another volume: the slider follows it.
+        controller::handle("d1", tini_konrul::Message::State(tini_konrul::State {
+            volume: 0.9,
+            ..match far_state(2) {
+                tini_konrul::Message::State(s) => s,
+                _ => unreachable!(),
+            }
+        }));
+        rule.wait_for_idle();
+        assert!((controller::volume() - 0.9).abs() < 1e-6);
+        rule.on_node_with_tag("remote_volume")
+            .assert_range_info_equals(kompoz::ui::semantics::ProgressBarRangeInfo::new(0.9, 0.0..=1.0, 0));
+    });
+}

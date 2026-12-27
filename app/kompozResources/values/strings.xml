@@ -146,4 +146,5 @@
     <string name="remote_track_missing">The device doesn&apos;t have this song</string>
     <string name="output">Output</string>
     <string name="output_this_device">This device</string>
+    <string name="volume">Volume</string>
 </resources>

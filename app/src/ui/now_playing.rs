@@ -4,7 +4,8 @@
 //! plays on another device's Tını, the track, the position and play/pause/next/previous/seek are the remote's
 //! ([`controller`]), with a line saying where it plays (or that it is waiting for approval, or lost: then the controls
 //! are dimmed). The output button (only for another device's track, that device having Tını, and while remote) opens
-//! a menu of where the music plays: this device first, then the device, the current one marked.
+//! a menu of where the music plays: this device first, then the device, the current one marked; while the music plays
+//! there, the menu also has that Tını's volume.
 
 use crate::Res;
 use crate::player::player;
@@ -249,6 +250,7 @@ fn OutputButton() {
         Output::Here => None,
         Output::Remote { device, .. } => Some(device.clone()),
     };
+    let steering = controller::steering();
     Box(content = move || {
         let (opener, name) = (open.clone(), name.clone());
         Tip(name.clone(), move || {
@@ -288,8 +290,45 @@ fn OutputButton() {
                     },
                 );
             }
+            if steering {
+                RemoteVolume();
+            }
         });
     });
+}
+
+/// The volume of the Tını the music plays on, under the menu's devices while it plays there: as its last state says,
+/// following a drag, and sent as the slider is let go (one control, not one for each step of a drag).
+#[kompozable]
+fn RemoteVolume() {
+    let volume = controller::volume();
+    let name = string_resource(Res::string::volume());
+    let muted = MaterialTheme::color_scheme().on_surface_variant;
+    // (where the finger has the thumb, while dragging)
+    let drag = remember(|| mutable_state_of(None::<f32>));
+    let value = drag.get().unwrap_or(volume);
+    Row(
+        modifier = Modifier.width(260.dp()).padding_sides(start = 12.dp(), end = 16.dp(), top = 4.dp(), bottom = 8.dp()),
+        vertical_alignment = Alignment::CenterVertically,
+        content = move || {
+            VectorIcon(icons::speaker(), None, tint = muted);
+            Spacer(modifier = Modifier.width(12.dp()));
+            let state = remember(|| SliderState::new(value, 0, 0.0..=1.0));
+            state.set_value(value);
+            let (moving, letting_go, name) = (drag.clone(), drag.clone(), name.clone());
+            StateSlider(
+                state = state,
+                on_value_change = move |v: f32| moving.set(Some(v)),
+                modifier = Modifier.weight(1.0).test_tag("remote_volume").semantics(move |s| s.set_content_description(name.clone())),
+                on_value_change_finished = Some(Rc::new(move || {
+                    if let Some(v) = letting_go.peek() {
+                        steer(|| controller::set_volume(v));
+                    }
+                    letting_go.set(None);
+                }) as Rc<dyn Fn()>),
+            );
+        },
+    );
 }
 
 /// This device's icon: a phone on Android, a computer on the desktop.
