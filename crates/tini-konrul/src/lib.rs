@@ -4,9 +4,11 @@
 mod devices;
 mod protocol;
 mod remote;
+mod remote_play;
 mod transfer;
 
 pub use devices::{Device, SendTarget, devices, send_target};
 pub use protocol::{API_VERSION, Reason, answer, base64, reason, request_line};
+pub use remote_play::{Ack, Action, Control, Message, Play, State, decode, encode};
 pub use remote::{Page, RemoteTrack, is_remote_uri, mime_for, next_offset, page, parse_remote_uri, remote_album_id, remote_id, remote_uri};
 pub use transfer::{Transfer, TransferState, find_transfer, got_paths, transfer};
