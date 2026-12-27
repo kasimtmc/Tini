@@ -62,6 +62,10 @@ fn Said(state: KonrulState) {
             return;
         }
         KonrulState::Ready(_) => string_resource(Res::string::konrul_no_devices()),
+        // (no socket on the desktop can't tell a Konrul not installed from one not started: start it, it says)
+        #[cfg(not(target_os = "android"))]
+        KonrulState::Missing(Reason::NotInstalled) => string_resource(Res::string::konrul_not_running()),
+        #[cfg(target_os = "android")]
         KonrulState::Missing(Reason::NotInstalled) => string_resource(Res::string::konrul_missing()),
         KonrulState::Missing(Reason::NotAllowed) => string_resource(Res::string::konrul_not_allowed()),
         KonrulState::Missing(_) => string_resource(Res::string::konrul_not_ready()),

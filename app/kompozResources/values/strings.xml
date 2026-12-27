@@ -18,6 +18,7 @@
     <string name="tab_playlists">Playlists</string>
     <string name="tab_devices">Devices</string>
     <string name="konrul_missing">Tını uses Konrul to reach your other devices. Install Konrul to see them here.</string>
+    <string name="konrul_not_running">Konrul isn't running. Start Konrul to see your devices here.</string>
     <string name="konrul_no_devices">No paired devices. Pair a device in Konrul first.</string>
     <string name="konrul_not_allowed">Konrul hasn't allowed Tını.</string>
     <string name="konrul_not_ready">Konrul isn't ready yet.</string>

@@ -167,6 +167,23 @@ fn wait(what: &str, f: impl Fn() -> bool) {
     }
 }
 
+/// The app with a song in a folder of the user's (the library's screens show), its Devices tab opened.
+fn open_devices(home: &Path) -> KompozTestRule {
+    let song = home.join("Music/A/x.flac");
+    std::fs::create_dir_all(song.parent().unwrap()).unwrap();
+    std::fs::copy(data("tone.flac"), &song).unwrap();
+    settings::add_folder(home.join("Music/A"));
+    let title = tini::platform::desktop::scan::read_tags(&song).unwrap().title.unwrap();
+    while pop() {}
+    set_tab(Tab::Tracks);
+    let rule = KompozTestRule::new(tini::App);
+    wait_for_text(&rule, &title);
+    let name = text(Res::string::tab_devices());
+    let tab = has_content_description(&name, false, false).or(has_text(&name, false, false).and(has_role(Role::Tab)));
+    named_args!(rule.on_node(tab)).perform_click();
+    rule
+}
+
 #[test]
 fn devices_through_the_socket() {
     on_the_ui_thread(|| {
@@ -176,18 +193,7 @@ fn devices_through_the_socket() {
             _ => vec![json!({ "id": r["id"], "error": { "code": "unknown_method" } }).to_string()],
         });
         // (a song in a folder of the user's: the library's screens show)
-        let song = home.join("Music/A/x.flac");
-        std::fs::create_dir_all(song.parent().unwrap()).unwrap();
-        std::fs::copy(data("tone.flac"), &song).unwrap();
-        settings::add_folder(home.join("Music/A"));
-        let title = tini::platform::desktop::scan::read_tags(&song).unwrap().title.unwrap();
-        while pop() {}
-        set_tab(Tab::Tracks);
-        let rule = KompozTestRule::new(tini::App);
-        wait_for_text(&rule, &title);
-        let name = text(Res::string::tab_devices());
-        let tab = has_content_description(&name, false, false).or(has_text(&name, false, false).and(has_role(Role::Tab)));
-        named_args!(rule.on_node(tab)).perform_click();
+        let rule = open_devices(home);
         wait_for_text(&rule, "Kasım's PC");
         rule.on_node_with_text("Old Tablet").assert_exists();
     });
@@ -204,6 +210,23 @@ fn missing_socket_is_not_running() {
         // (a socket left by a Konrul that went: nobody listens)
         std::os::unix::net::UnixListener::bind(konrul::socket_path()).map(drop).unwrap();
         assert_eq!(read_devices(), KonrulState::Missing(tini_konrul::Reason::NotInstalled));
+        // (the desktop can't tell a Konrul not installed from one not started: it says start it)
+        let _ = std::fs::remove_file(konrul::socket_path());
+        let rule = open_devices(home());
+        let said = text(Res::string::konrul_not_running());
+        assert_eq!(said, "Konrul isn't running. Start Konrul to see your devices here.");
+        let turkish = ResourceEnvironment::new(
+            LanguageQualifier::new("tr"),
+            RegionQualifier::new(""),
+            ThemeQualifier::select_by_value(false),
+            DensityQualifier::Mdpi,
+        );
+        assert_eq!(
+            run_blocking(get_string_in(&turkish, &Res::string::konrul_not_running())).unwrap(),
+            "Konrul çalışmıyor. Cihazlarını burada görmek için Konrul'u başlat."
+        );
+        wait_for_text(&rule, &said);
+        assert!(rule.on_all_nodes_with_text(&text(Res::string::konrul_missing())).is_empty());
     });
 }
 

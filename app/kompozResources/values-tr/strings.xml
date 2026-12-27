@@ -18,6 +18,7 @@
     <string name="tab_playlists">Listeler</string>
     <string name="tab_devices">Cihazlar</string>
     <string name="konrul_missing">Tını diğer cihazlarına Konrul ile ulaşır. Burada görmek için Konrul'u yükle.</string>
+    <string name="konrul_not_running">Konrul çalışmıyor. Cihazlarını burada görmek için Konrul'u başlat.</string>
     <string name="konrul_no_devices">Eşleşmiş cihaz yok. Önce Konrul'da bir cihaz eşleştir.</string>
     <string name="konrul_not_allowed">Konrul, Tını'ya izin vermedi.</string>
     <string name="konrul_not_ready">Konrul henüz hazır değil.</string>

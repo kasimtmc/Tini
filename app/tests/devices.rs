@@ -106,7 +106,11 @@ fn konrul_missing_says_install() {
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, "Ayla");
         open_devices(&rule);
+        // (the desktop can't tell it from a Konrul not started: it says start it)
+        #[cfg(target_os = "android")]
         wait_for_text(&rule, &text(Res::string::konrul_missing()));
+        #[cfg(not(target_os = "android"))]
+        wait_for_text(&rule, &text(Res::string::konrul_not_running()));
     });
 }
 
