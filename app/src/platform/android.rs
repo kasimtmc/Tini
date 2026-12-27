@@ -193,10 +193,13 @@ impl Bridge for Android {
     }
 
     fn send_to_device(&self, uris: &[String], device: Option<&str>) {
-        self.call(c"sendToDevice", c"([B[B)V", |env, obj, m| {
+        // (to the Konrul whose API answered, so asking and sending reach the same one)
+        self.call(c"sendToDevice", c"([B[B[B)V", |env, obj, m| {
             let uris = env.new_bytes(uris.join("\n").as_bytes())?;
             let device = env.new_bytes(device.unwrap_or_default().as_bytes())?;
-            env.call_void(obj, m, &[jvalue::from(uris.object()), jvalue::from(device.object())]).then_some(())
+            let konrul = env.new_bytes(super::konrul_provider::package().as_bytes())?;
+            env.call_void(obj, m, &[jvalue::from(uris.object()), jvalue::from(device.object()), jvalue::from(konrul.object())])
+                .then_some(())
         });
     }
 

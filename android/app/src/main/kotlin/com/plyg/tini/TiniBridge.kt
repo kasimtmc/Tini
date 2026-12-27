@@ -357,19 +357,13 @@ object TiniBridge {
 
     private const val SEND_REQUEST = 105
 
-    /** The package of the Konrul that answered (its debug build when only that one is installed). */
-    private val konrulPackage get() = try {
-        app.packageManager.getPackageInfo("com.plyg.airlink", 0)
-        "com.plyg.airlink"
-    } catch (e: Exception) {
-        "com.plyg.airlink.debug"
-    }
-
     /**
      * Sends the tracks (their `content://` uris, a line each) to a device through Konrul; empty `device`: Konrul's
-     * fling target. Konrul copies them while it holds the read grant. The answer comes to [activityResult].
+     * fling target; `konrul`: the package of the Konrul whose API answered (its debug build's when only that one
+     * does). Konrul copies them while it holds the read grant. The answer comes to [activityResult].
      */
-    fun sendToDevice(uris: ByteArray, device: ByteArray) {
+    fun sendToDevice(uris: ByteArray, device: ByteArray, konrul: ByteArray) {
+        val konrulPackage = String(konrul)
         val list = String(uris).split('\n').filter { it.isNotEmpty() }.map { Uri.parse(it) }
         if (list.isEmpty()) return
         val intent = Intent("com.plyg.airlink.action.SEND_TO_DEVICE")
