@@ -222,7 +222,7 @@ fn refused(code: &str) -> Ack {
 /// A `play` from `device`: its paths found here, the playable ones queued from the asked one (or the next one
 /// there, from its start), `device` the controller.
 fn play(device: &str, p: Play, received: Instant) {
-    match trust::decide(device) {
+    match trust::kept(device) {
         Decision::Allowed => {}
         Decision::Refused => {
             receiver().waiting.remove(device);
@@ -230,7 +230,9 @@ fn play(device: &str, p: Play, received: Instant) {
         }
         Decision::Pending => {
             receiver().waiting.insert(device.to_string(), p);
-            return answer(device, Ack { ok: false, pending: true, error: None });
+            answer(device, Ack { ok: false, pending: true, error: None });
+            // (asked after the answer: the device's name may have to be asked of Konrul first, a cold phone's)
+            return trust::ask(device);
         }
     }
     {

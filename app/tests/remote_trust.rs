@@ -331,3 +331,20 @@ fn an_old_or_mismatched_answer_changes_nothing() {
     receiver::send_all(receiver::apply(&p));
     assert_eq!(p.queue_ids(), vec![1, 2]);
 }
+
+#[test]
+fn pending_goes_out_before_the_name_is_asked() {
+    let _one = one();
+    let (fake, _p) = setup("cold");
+    // (a phone just started by Konrul: its devices not read yet, so the question's name is asked of Konrul)
+    set_konrul_state(KonrulState::Unknown);
+    receiver::handle("a", play());
+    let calls = fake.world().calls.clone();
+    let at = |method: &str| calls.iter().position(|c| c["method"] == method);
+    let (ack, devices) = (at("apps.send"), at("devices"));
+    assert!(ack.is_some() && devices.is_some(), "{calls:?}");
+    assert!(ack < devices, "the controller isn't kept waiting for the name");
+    assert_eq!(sent(fake), vec![("a".to_string(), pending())]);
+    // (asked all the same, by the id while Konrul doesn't say the name)
+    assert_eq!(trust::questions().len(), 1);
+}

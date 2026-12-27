@@ -105,19 +105,28 @@ pub fn refused() -> Vec<String> {
 /// Whether `device` (a Konrul device id) may control this Tını: allowed or refused as kept, else asked (a question,
 /// once while it waits) and pending. On the relay's thread (it may ask Konrul for the device's name, blocking).
 pub fn decide(device: &str) -> Decision {
-    let s = settings::get();
-    if s.allowed.iter().any(|d| d == device) {
-        return Decision::Allowed;
+    let known = kept(device);
+    if known == Decision::Pending {
+        ask(device);
     }
-    if s.refused.iter().any(|d| d == device) {
-        return Decision::Refused;
-    }
-    ask(device);
-    Decision::Pending
+    known
 }
 
-/// Asks about `device`, unless it is being asked already (in its 60 s; an older question of it is put again).
-fn ask(device: &str) {
+/// Whether `device` was allowed or refused already; pending when it wasn't (nothing asked). Never blocks.
+pub fn kept(device: &str) -> Decision {
+    let s = settings::get();
+    if s.allowed.iter().any(|d| d == device) {
+        Decision::Allowed
+    } else if s.refused.iter().any(|d| d == device) {
+        Decision::Refused
+    } else {
+        Decision::Pending
+    }
+}
+
+/// Asks about `device`, unless it is being asked already (in its 60 s; an older question of it is put again). It may
+/// ask Konrul for the device's name (blocking).
+pub(crate) fn ask(device: &str) {
     let old = {
         let mut a = asking();
         if a.questions.iter().any(|(q, at)| q.device == device && at.elapsed() < WAIT) {
