@@ -10,7 +10,9 @@
 //! A *session* lasts from the first controller's `play` until the last one leaves (`bye`, `take_back`, or a state
 //! refused `not_paired`), or is sent away (taken out of the allowed devices in the settings: [`dismiss`]). A state refused otherwise (`not_running`: a locked Android phone stops asking Konrul and
 //! looks so within 45 s; offline, a timeout) ends nothing: the music plays on, and the states are only tried every
-//! 15 s until one gets through or the controller speaks again. Meanwhile the player is lent ([`Player::lend`]): this
+//! 15 s until one gets through or the controller speaks again. Once the music stops here (paused, or the queue over)
+//! and stays so for 10 minutes with no word from the controller and no state getting through, the controller is
+//! taken for gone (closed without its `bye`) and the session ends ([`tick`]). Meanwhile the player is lent ([`Player::lend`]): this
 //! device's own queue stays saved, and it comes back, paused, as the session ends, with this device's own volume
 //! (also when another controller takes over: it starts from that volume). What the user does here meanwhile
 //! (another song) is not kept: the session's end brings back the queue from before it.
@@ -30,6 +32,7 @@ use crate::platform::bridge;
 use crate::player::{Player, player};
 use kompoz::prelude::*;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 use tini_konrul::{Ack, Action, Bye, Control, Message, Play, Side, State};
@@ -46,6 +49,25 @@ const EVERY_FAILING: Duration = Duration::from_secs(15);
 const TICK_MS: u64 = 1_000;
 /// How long a `play` that came before the library was read waits for it: the controller waits 10 s for the answer.
 const HOLD: Duration = Duration::from_secs(8);
+/// How long a session lasts once the music stopped here with no word from the controller and no state getting to it:
+/// it went away without its `bye` (a laptop closed, a Tını that crashed).
+const IDLE_END: Duration = Duration::from_secs(10 * 60);
+
+/// [`IDLE_END`] as a test sets it, in ms (0: as it is).
+static IDLE_OVERRIDE: AtomicU64 = AtomicU64::new(0);
+
+fn idle_end() -> Duration {
+    match IDLE_OVERRIDE.load(Ordering::Relaxed) {
+        0 => IDLE_END,
+        ms => Duration::from_millis(ms),
+    }
+}
+
+/// How long a silent session lasts once the music stopped (none: 10 minutes; a test's).
+#[doc(hidden)]
+pub fn set_idle_end(d: Option<Duration>) {
+    IDLE_OVERRIDE.store(d.map_or(0, |d| (d.as_millis() as u64).max(1)), Ordering::Relaxed);
+}
 
 /// What a message asks of the player, done on the UI thread.
 enum Command {
@@ -74,6 +96,11 @@ struct Receiver {
     last: Option<(Instant, u64)>,
     /// The last state couldn't reach the controller: tried again every 15 s, changes or not.
     failing: bool,
+    /// The controller spoke, or a state got to it, since the last [`tick`]; when that was last (by `tick`'s clock);
+    /// since when the music doesn't play here (none while it plays). Paused and silent for 10 minutes: the session ends.
+    contacted: bool,
+    contact: Option<Instant>,
+    stopped: Option<Instant>,
     /// The session the player is lent to (applied on the UI thread).
     session: Option<Session>,
     /// This library's absolute paths by id, as the platform gave them at the last `play` (Android's; empty on the
@@ -123,6 +150,9 @@ fn set_controller(r: &mut Receiver, device: Option<String>) {
     r.controller = device.clone();
     r.last = None;
     r.failing = false;
+    r.contacted = device.is_some();
+    r.contact = None;
+    r.stopped = None;
     attached().set(device);
 }
 
@@ -158,11 +188,14 @@ pub fn handle(device: &str, message: Message) {
 /// [`handle`], the message read from Konrul at `received` (a `play` waiting for the library counts from then).
 fn handle_read(device: &str, message: Message, received: Instant) {
     {
-        // (the controller speaks: it can be reached again, a state at once)
+        // (the controller speaks: it is there; it can be reached again, a state at once)
         let mut r = receiver();
-        if r.failing && r.controller.as_deref() == Some(device) {
-            r.failing = false;
-            r.last = None;
+        if r.controller.as_deref() == Some(device) {
+            r.contacted = true;
+            if r.failing {
+                r.failing = false;
+                r.last = None;
+            }
         }
     }
     match message {
@@ -475,10 +508,28 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
 }
 
 /// The state to send the controller at `now`, if one is due: none without a controller; at once when the player
-/// changed since the last one, else 5 s after it while it plays, 15 s paused. On the UI thread.
+/// changed since the last one, else 5 s after it while it plays, 15 s paused. The music stopped here (paused, or the
+/// queue over) with no word from the controller and no state getting to it for 10 minutes, the session ends instead
+/// (this device's own queue and volume back, the foreground service stopped), and the controller is told `bye` in
+/// case it hears. On the UI thread.
 pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
     let mut r = receiver();
     let device = r.controller.clone()?;
+    if std::mem::take(&mut r.contacted) {
+        r.contact = Some(now);
+    }
+    if p.is_playing() {
+        r.stopped = None;
+    } else {
+        let stopped = *r.stopped.get_or_insert(now);
+        let quiet = r.contact.map_or(stopped, |c| c.max(stopped));
+        if now.saturating_duration_since(quiet) >= idle_end() {
+            bridge().log("remote: a silent session ended");
+            set_controller(&mut r, None);
+            push(&mut r, Command::End);
+            return Some((device, Bye::from(Side::Receiver)));
+        }
+    }
     let revision = p.revision();
     let every = match (r.failing, p.is_playing()) {
         (true, _) => EVERY_FAILING,
@@ -511,6 +562,7 @@ pub fn send_all(out: Vec<(String, Message)>) {
                 let mut r = receiver();
                 if r.controller.as_deref() == Some(device.as_str()) {
                     r.failing = other.is_err();
+                    r.contacted |= other.is_ok();
                 }
             }
         }

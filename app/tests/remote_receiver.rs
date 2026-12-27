@@ -607,3 +607,71 @@ fn removing_the_controlling_device_ends_its_session() {
     assert!(!p.is_playing());
     assert!(!receiver::busy());
 }
+
+/// Ticks the receiver each second from `from` to `to` (s after `t0`), sending and applying what it asks.
+fn run(p: &Player, t0: Instant, from: u64, to: u64) {
+    for s in from..=to {
+        receiver::send_all(receiver::tick(p, t0 + Duration::from_secs(s)).into_iter().collect());
+        apply(p);
+    }
+}
+
+#[test]
+fn a_silent_controller_ends_the_session_once_the_music_stops() {
+    let _one = one();
+    let (fake, p, _) = setup("idle");
+    // (a minute here for the 10 minutes)
+    receiver::set_idle_end(Some(Duration::from_secs(60)));
+    p.set_volume(0.7);
+    p.play_list(vec![2], 0);
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/A/2.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Volume, None, Some(0.1)));
+    apply(&p);
+    // (the laptop closed: nothing gets to it any more)
+    fake.world().devices.get_mut("a").unwrap().running = false;
+    let t0 = Instant::now();
+    // (it plays: it keeps playing, however long)
+    run(&p, t0, 0, 300);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    assert!(p.is_playing());
+    // (paused: the clock starts now)
+    p.toggle();
+    run(&p, t0, 300, 359);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    assert!(p.is_lent());
+    run(&p, t0, 360, 360);
+    assert_eq!(receiver::controller(), None);
+    assert_eq!(fake.world().serving.last(), Some(&false), "the playing service stopped");
+    assert!(fake.calls("apps.send").last().is_some_and(|c| c["params"]["body"]["type"] == "bye"), "a bye tried");
+    assert_eq!(p.queue_ids(), vec![2]);
+    assert_eq!(p.volume(), 0.7);
+    assert!(!p.is_lent());
+    assert!(!p.is_playing());
+    assert!(!receiver::busy() && !tini::headless::pump_wanted(), "nothing left for the pump");
+    receiver::set_idle_end(None);
+}
+
+#[test]
+fn a_word_from_the_controller_or_a_state_that_gets_through_keeps_a_paused_session() {
+    let _one = one();
+    let (fake, p, _) = setup("idle-reset");
+    receiver::set_idle_end(Some(Duration::from_secs(60)));
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    p.toggle();
+    let t0 = Instant::now();
+    // (reachable: its states get through every 15 s, the session stays however long it is paused)
+    run(&p, t0, 0, 300);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    // (unreachable from 300: the last state that got through was at 300)
+    fake.world().devices.get_mut("a").unwrap().running = false;
+    run(&p, t0, 301, 340);
+    // (it speaks at 340: the clock starts again)
+    receiver::handle("a", control(Action::Seek, Some(1_000), None));
+    run(&p, t0, 340, 399);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    run(&p, t0, 400, 400);
+    assert_eq!(receiver::controller(), None);
+    receiver::set_idle_end(None);
+}
