@@ -4,8 +4,8 @@
 //!
 //! Konrul's `events` are asked by one long-poll at a time, whoever asks: the relay's listener ([`poll_events`]) or a
 //! transfer waiting for its `files.got` ([`take_event`]). In every answer the `apps.message` events go to the relay,
-//! queued for its own thread (never handled under the lock, nor on a transfer's thread); the others that came to the
-//! listener are kept a while for whoever looks for them.
+//! queued for its own thread (never handled under the lock, nor on a transfer's thread); the others, whoever asked,
+//! are kept a while for whoever looks for them.
 
 use crate::platform::bridge;
 use kompoz::prelude::*;
@@ -55,19 +55,22 @@ pub fn poll_events(wait_ms: u64) -> bool {
     let one = POLLING.lock().unwrap_or_else(|e| e.into_inner());
     let (asked, messages, others) = ask_events(wait_ms);
     let k = kept();
-    let mut events = k.events.lock().unwrap_or_else(|e| e.into_inner());
+    keep(&mut k.events.lock().unwrap_or_else(|e| e.into_inner()), others);
+    k.changed.notify_all();
+    // (queued for the relay's thread before the next ask can start: the order kept; never handled here)
+    messages.iter().for_each(crate::remote::relay::deliver);
+    drop(one);
+    asked
+}
+
+/// `others` kept, the ones kept too long (or too many) let go.
+fn keep(events: &mut VecDeque<(Instant, Value)>, others: Vec<Value>) {
     let now = Instant::now();
     events.retain(|(at, _)| now.duration_since(*at) < KEEP_FOR);
     events.extend(others.into_iter().map(|e| (now, e)));
     while events.len() > MAX_KEPT {
         events.pop_front();
     }
-    drop(events);
-    k.changed.notify_all();
-    // (queued for the relay's thread before the next ask can start: the order kept; never handled here)
-    messages.iter().for_each(crate::remote::relay::deliver);
-    drop(one);
-    asked
 }
 
 /// One `events` ask (its caller holds [`POLLING`]): whether Konrul was asked, its `apps.message` events (for
@@ -86,7 +89,7 @@ fn ask_events(wait_ms: u64) -> (bool, Vec<Value>, Vec<Value>) {
 }
 
 /// The first event `wanted` picks: one the relay's listener kept, else from `events` asked here (at most `asks`
-/// times, within `wait`; the rest of those answers is dropped, as nobody else asks for them). While the listener's
+/// times, within `wait`; the rest of those answers is kept as the listener's is, for another download's wait). While the listener's
 /// ask runs, its answer is waited for instead. `None` if none came. Blocking.
 pub fn take_event(wanted: impl Fn(&Value) -> bool, wait: Duration, asks: u32) -> Option<Value> {
     let k = kept();
@@ -113,12 +116,18 @@ pub fn take_event(wanted: impl Fn(&Value) -> bool, wait: Duration, asks: u32) ->
             Some(one) => {
                 drop(events);
                 asked += 1;
-                let (_, messages, others) = ask_events(left.as_millis().max(1) as u64);
+                let (_, messages, mut others) = ask_events(left.as_millis().max(1) as u64);
+                let found = others.iter().position(|e| wanted(e)).map(|i| others.remove(i));
+                // (the rest kept for whoever looks for them: another download's files.got)
+                events = k.events.lock().unwrap_or_else(|e| e.into_inner());
+                keep(&mut events, others);
+                drop(events);
+                k.changed.notify_all();
                 // (to the relay's thread, never handled on the transfer's)
                 messages.iter().for_each(crate::remote::relay::deliver);
                 drop(one);
-                if let Some(e) = others.into_iter().find(|e| wanted(e)) {
-                    return Some(e);
+                if found.is_some() {
+                    return found;
                 }
                 events = k.events.lock().unwrap_or_else(|e| e.into_inner());
             }

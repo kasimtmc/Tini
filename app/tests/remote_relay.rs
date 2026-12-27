@@ -183,6 +183,19 @@ fn transfers_still_get_their_events() {
 }
 
 #[test]
+fn a_transfers_ask_keeps_the_other_transfers_events() {
+    let _one = one();
+    let (fake, _) = setup();
+    // (two downloads finished at once: one ask brings both files.got)
+    fake.queue("a", json!({ "event": "files.got", "transfer_id": "t1", "paths": ["/music/a.flac"] }));
+    fake.queue("a", json!({ "event": "files.got", "transfer_id": "t2", "paths": ["/music/b.flac"] }));
+    assert_eq!(tini::transfers::wait_for_got("t1"), Some(vec!["/music/a.flac".to_string()]));
+    // (the second one's was kept for it, not asked again)
+    assert_eq!(tini::transfers::wait_for_got("t2"), Some(vec!["/music/b.flac".to_string()]));
+    assert_eq!(fake.calls("events").len(), 1);
+}
+
+#[test]
 fn bad_messages_are_dropped() {
     let _one = one();
     let (fake, got) = setup();
