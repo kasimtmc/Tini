@@ -191,17 +191,21 @@ fn Details(t: Track) {
 /// The controls' alpha while the device the music plays on is lost.
 const DIMMED: f32 = 0.38;
 
-/// While the music is (or is going) on another device's Tını, the line saying so: where it plays, that its user is
-/// being asked, or that it was lost (then true).
+/// While the music is (or is going) on another device's Tını, the line saying so: that it was lost (then true),
+/// that its user is being asked, or where it plays: only once the device took it ([`controller::steering`]). None
+/// while the `play` awaits its answer, and while the music is being taken back.
 #[kompozable]
 pub fn remote_line() -> Option<(String, bool)> {
     let Output::Remote { device, lost, pending, .. } = controller::output() else { return None };
+    let steering = controller::steering();
     let line = if lost {
         string_resource(Res::string::connection_lost())
     } else if pending {
         string_resource_formatted(Res::string::waiting_approval(), &[&device_name(&device)])
-    } else {
+    } else if steering {
         string_resource_formatted(Res::string::playing_on(), &[&device_name(&device)])
+    } else {
+        return None;
     };
     Some((line, lost))
 }

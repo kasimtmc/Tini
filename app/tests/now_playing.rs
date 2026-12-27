@@ -908,6 +908,9 @@ fn picker_plays_on_laptop(rule: &KompozTestRule) {
     rule.wait_for_idle();
     pick(rule, "here");
     controller::settle();
+    // (taking it back, Laptop's last state awaited: it no longer says the music plays there)
+    rule.wait_for_idle();
+    assert!(rule.on_all_nodes_with_text("Playing on Laptop").is_empty(), "not while taking it back");
     controller::handle("d1", far_state(2));
     wait_for(rule, "back here", || controller::output() == Output::Here);
     wait_for(rule, "the line gone", || rule.on_all_nodes_with_tag("remote_line").is_empty());
@@ -1023,5 +1026,34 @@ fn error_snackbars() {
             wait_for(&rule, "playing here", || player().is_playing());
             rule.on_node_with_tag("remote_line").assert_does_not_exist();
         }
+    });
+}
+
+#[test]
+fn unreachable_device_never_says_playing_on() {
+    use std::time::{Duration, Instant};
+    on_the_ui_thread(|| {
+        setup(false);
+        relay(true);
+        queue_far();
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "Far 1");
+        wait_for(&rule, "playing", || player().is_playing());
+        pick(&rule, "d1");
+        controller::settle();
+        // Asked, no answer yet: nothing says it plays there, through the 10 s wait.
+        assert!(matches!(controller::output(), Output::Remote { ref device, .. } if device == "d1"));
+        let start = Instant::now();
+        for s in [0, 3, 6, 9] {
+            controller::tick(start + Duration::from_secs(s));
+            rule.wait_for_idle();
+            assert!(rule.on_all_nodes_with_text("Playing on Laptop").is_empty(), "at {s} s");
+            rule.on_node_with_tag("remote_line").assert_does_not_exist();
+        }
+        // The wait over: unreachable, said once, still never "playing on".
+        controller::tick(start + Duration::from_secs(11));
+        wait_for_text(&rule, &text(Res::string::remote_unreachable()));
+        assert!(rule.on_all_nodes_with_text("Playing on Laptop").is_empty());
+        wait_for(&rule, "back here", || controller::output() == Output::Here);
     });
 }
