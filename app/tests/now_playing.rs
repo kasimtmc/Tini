@@ -427,6 +427,7 @@ fn queue_shows_a_remote_track() {
             album: "Away".into(),
             track: 1,
             duration_ms: LENGTH,
+            ..Default::default()
         };
         let id = r.to_track().id;
         player().know(vec![r]);
@@ -556,6 +557,7 @@ fn now_playing_says_where_from() {
             album: "Away".into(),
             track: 1,
             duration_ms: LENGTH,
+            ..Default::default()
         };
         let id = r.to_track().id;
         player().know(vec![r]);
@@ -771,6 +773,7 @@ fn far(n: u32) -> tini_konrul::RemoteTrack {
         album: "Away".into(),
         track: n,
         duration_ms: LENGTH,
+        ..Default::default()
     }
 }
 

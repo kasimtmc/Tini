@@ -301,6 +301,7 @@ fn no_send_button_for_a_remote_track() {
             album: "Deniz".into(),
             track: 1,
             duration_ms: 1000,
+            ..Default::default()
         };
         let id = remote.to_track().id;
         player().know(vec![remote]);

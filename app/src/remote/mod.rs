@@ -275,6 +275,7 @@ mod tests {
                 album: format!("b{}", i % 13),
                 track: 1,
                 duration_ms: 1,
+                ..Default::default()
             })
             .collect()
     }

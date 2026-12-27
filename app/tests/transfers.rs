@@ -130,6 +130,7 @@ fn track(path: &str, title: &str) -> RemoteTrack {
         album: "Deniz".into(),
         track: 1,
         duration_ms: 1000,
+        ..Default::default()
     }
 }
 

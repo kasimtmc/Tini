@@ -222,6 +222,7 @@ fn remote_track_menu_has_no_edit_info() {
             album: "Deniz".into(),
             track: 1,
             duration_ms: 1000,
+            ..Default::default()
         };
         tini::remote::set_device_music("p1", tini::remote::DeviceMusic::new("p1", vec![remote], 1, true, None));
         set_tab(Tab::Devices);

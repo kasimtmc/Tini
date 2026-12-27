@@ -473,6 +473,7 @@ fn remote(n: u32) -> RemoteTrack {
         album: "Al".into(),
         track: n,
         duration_ms: LENGTH,
+        ..Default::default()
     }
 }
 

@@ -4,7 +4,7 @@ use serde_json::Value;
 use tini_library::Track;
 
 /// An audio file on another device.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RemoteTrack {
     pub device: String,
     /// The item's `id` as `media.list` gave it, given back to Konrul.
@@ -18,6 +18,10 @@ pub struct RemoteTrack {
     pub album: String,
     pub track: u32,
     pub duration_ms: u64,
+    /// Its sound, as Konrul tells it (0: not told): samples a second, bits a sample (lossless files), bits a second.
+    pub sample_rate: u32,
+    pub bits_per_sample: u32,
+    pub bitrate: u32,
 }
 
 /// A page of `media.list`.
@@ -54,6 +58,9 @@ pub fn page(device: &str, v: &Value) -> Option<Page> {
                 album: text(i, "album"),
                 track: number(i, "track") as u32,
                 duration_ms: number(i, "duration"),
+                sample_rate: number(i, "sample_rate") as u32,
+                bits_per_sample: number(i, "bits_per_sample") as u32,
+                bitrate: number(i, "bitrate") as u32,
             })
         })
         .collect();
@@ -152,6 +159,9 @@ impl RemoteTrack {
             track: self.track,
             disc: 0,
             duration_ms: self.duration_ms,
+            sample_rate: self.sample_rate,
+            bits_per_sample: self.bits_per_sample,
+            bitrate: self.bitrate,
             ..Track::default()
         }
     }
@@ -159,16 +169,17 @@ impl RemoteTrack {
     /// One line, tab-separated; tabs and newlines in the fields become spaces.
     pub fn to_row(&self) -> String {
         let item = self.item.to_string();
-        let fields = [&self.device, &item, &self.path, &self.name, &self.size.to_string(), &self.title, &self.artist, &self.album, &self.track.to_string(), &self.duration_ms.to_string()];
+        let fields = [&self.device, &item, &self.path, &self.name, &self.size.to_string(), &self.title, &self.artist, &self.album, &self.track.to_string(), &self.duration_ms.to_string(), &self.sample_rate.to_string(), &self.bits_per_sample.to_string(), &self.bitrate.to_string()];
         fields.iter().map(|f| flat(f)).collect::<Vec<_>>().join("\t")
     }
 
-    /// The track of a row `to_row` wrote.
+    /// The track of a row `to_row` wrote (one written before the sound was kept: without it).
     pub fn from_row(line: &str) -> Option<RemoteTrack> {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 10 {
+        if f.len() != 10 && f.len() != 13 {
             return None;
         }
+        let sound = |i: usize| f.get(i).map_or(Some(0), |v| v.parse().ok());
         Some(RemoteTrack {
             device: f[0].to_string(),
             item: serde_json::from_str(f[1]).ok()?,
@@ -180,6 +191,9 @@ impl RemoteTrack {
             album: f[7].to_string(),
             track: f[8].parse().ok()?,
             duration_ms: f[9].parse().ok()?,
+            sample_rate: sound(10)?,
+            bits_per_sample: sound(11)?,
+            bitrate: sound(12)?,
         })
     }
 }
@@ -197,7 +211,7 @@ mod tests {
     }
 
     fn rt(device: &str, path: &str, artist: &str, album: &str) -> RemoteTrack {
-        RemoteTrack { device: device.into(), item: json!(1), path: path.into(), name: "a.flac".into(), size: 1, title: "t".into(), artist: artist.into(), album: album.into(), track: 1, duration_ms: 1 }
+        RemoteTrack { device: device.into(), item: json!(1), path: path.into(), name: "a.flac".into(), size: 1, title: "t".into(), artist: artist.into(), album: album.into(), track: 1, duration_ms: 1, ..Default::default() }
     }
 
     #[test]
@@ -260,6 +274,23 @@ mod tests {
         assert!(!is_remote_uri("content://media/external/audio/media/1"));
         assert_eq!(parse_remote_uri("content://x"), None);
         assert_eq!(parse_remote_uri("konrul:nodivider"), None);
+    }
+
+    #[test]
+    fn the_sound_konrul_tells_shows_as_the_local_files_does() {
+        let v = json!({ "offset": 0, "total": 2, "items": [
+            { "id": 1, "name": "a.flac", "path": "/m/a.flac", "size": 1, "duration": 1, "sample_rate": 44100, "bits_per_sample": 16, "bitrate": 842_000 },
+            { "id": 2, "name": "b.mp3", "path": "/m/b.mp3", "size": 1, "duration": 1 }
+        ]});
+        let p = page("d", &v).unwrap();
+        assert_eq!(p.items[0].to_track().format_line(), "FLAC · 44.1 kHz · 16-bit · 842 kbps");
+        // (a Konrul that doesn't tell it: the type alone, as before)
+        assert_eq!(p.items[1].to_track().format_line(), "MP3");
+        // (kept through a row, and a row written before it read without it)
+        let row = p.items[0].to_row();
+        assert_eq!(RemoteTrack::from_row(&row), Some(p.items[0].clone()));
+        let old: Vec<&str> = row.split('\t').take(10).collect();
+        assert_eq!(RemoteTrack::from_row(&old.join("\t")).map(|r| r.sample_rate), Some(0));
     }
 
     #[test]

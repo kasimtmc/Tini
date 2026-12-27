@@ -729,6 +729,7 @@ fn remote_track_of(device: &str, s: &State) -> RemoteTrack {
         album: s.album.clone(),
         track: 0,
         duration_ms: s.duration_ms,
+        ..Default::default()
     }
 }
 

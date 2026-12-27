@@ -98,6 +98,7 @@ fn remote(device: &str, path: &str) -> RemoteTrack {
         album: "Album".into(),
         track: 1,
         duration_ms: LENGTH,
+        ..Default::default()
     }
 }
 

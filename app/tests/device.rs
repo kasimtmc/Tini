@@ -98,6 +98,7 @@ fn track(path: &str, title: &str, artist: &str, album: &str) -> RemoteTrack {
         album: album.into(),
         track: 1,
         duration_ms: 1000,
+        ..Default::default()
     }
 }
 
