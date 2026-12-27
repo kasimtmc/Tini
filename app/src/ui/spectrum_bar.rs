@@ -1,7 +1,7 @@
 //! Tını's own progress bar (Settings' "Show the Tını progress bar"): one line that fans out into the sound's strings
 //! around a spinning record, the thumb. The strings are frequency bands (KompozR's spectrum of what is heard), bass
 //! bending up and treble down; they open from two record diameters behind the record's centre, are widest (one
-//! diameter) at its centre, closed again at its front edge, and vibrate only where open.
+//! diameter) at its centre, closed again at its front edge, and vibrate only where open. Coloured by the theme.
 
 #![allow(non_snake_case)]
 
@@ -21,28 +21,13 @@ const LABEL_DP: f32 = 16.0;
 /// A turntable's 33⅓ turns a minute, in degrees a second.
 const SPIN: f32 = 33.333 / 60.0 * 360.0;
 
-const GREEN: u32 = 0xFF3D_DC84;
-const BLUE: u32 = 0xFF3A_A0E0;
-const PURPLE: u32 = 0xFF9B_4DDB;
-/// The line ahead: teal at 70%.
-const AHEAD: u32 = 0xB32E_8B8B;
 const RECORD: u32 = 0xFF1A_1A1A;
-const LABEL: u32 = 0xFFB0_3ADB;
 
-/// Between `a` and `b` (ARGB), `t` of the way.
-fn mix(a: u32, b: u32, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    let ch = |shift: u32| {
-        let (x, y) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
-        ((x + (y - x) * t).round() as u32) << shift
-    };
-    Color::from_argb(ch(24) | ch(16) | ch(8) | ch(0))
-}
-
-/// String `band`'s colour: green (bass) through blue to purple (treble).
-fn string_color(band: usize) -> Color {
+/// String `band`'s colour, from the theme (light, dark, the system's wallpaper colours, as the app has them): the
+/// primary for the bass, through the secondary, to the tertiary for the treble.
+fn string_color(band: usize, primary: Color, secondary: Color, tertiary: Color) -> Color {
     let t = band as f32 / (BANDS - 1) as f32;
-    if t < 0.5 { mix(GREEN, BLUE, t * 2.0) } else { mix(BLUE, PURPLE, (t - 0.5) * 2.0) }
+    if t < 0.5 { lerp_color(primary, secondary, t * 2.0) } else { lerp_color(secondary, tertiary, (t - 0.5) * 2.0) }
 }
 
 /// Tını's own seek bar: the line, the strings around the record, the record (dragged to seek), and the times.
@@ -80,6 +65,8 @@ pub fn SpectrumBar(modifier: Modifier) {
 fn record(clock: MutableState<f32>, cover: Option<(i64, String)>) -> Rc<dyn Fn(SliderState)> {
     Rc::new(move |_: SliderState| {
         let (clock, cover) = (clock.clone(), cover.clone());
+        // (the label without a cover: the theme's)
+        let label = MaterialTheme::color_scheme().tertiary;
         Box(modifier = Modifier.size(RECORD_DP.dp()), content_alignment = Alignment::Center, content = move || {
             let clock = clock.clone();
             Canvas(Modifier.fill_max_size(), on_draw = move |s: &mut DrawScope| {
@@ -95,7 +82,7 @@ fn record(clock: MutableState<f32>, cover: Option<(i64, String)>) -> Rc<dyn Fn(S
                         style = DrawStyle::Stroke(groove.clone()),
                     ));
                 }
-                named_args!(s.draw_circle(Color::from_argb(LABEL), radius = LABEL_DP / 2.0 * px, center = c));
+                named_args!(s.draw_circle(label, radius = LABEL_DP / 2.0 * px, center = c));
                 // (the mark that shows it turning)
                 let a = (clock.get() * SPIN).to_radians();
                 let (dx, dy) = (a.cos(), a.sin());
@@ -120,6 +107,7 @@ fn record(clock: MutableState<f32>, cover: Option<(i64, String)>) -> Rc<dyn Fn(S
 fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc<dyn Fn(SliderState)> {
     Rc::new(move |st: SliderState| {
         let f = st.coerced_value_as_fraction();
+        let colors = MaterialTheme::color_scheme();
         let (clock, spectrum) = (clock.clone(), spectrum.clone());
         Canvas(Modifier.fill_max_width().height(HEIGHT_DP.dp()), on_draw = move |s: &mut DrawScope| {
             let (w, h) = (s.size().width, s.size().height);
@@ -129,8 +117,8 @@ fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc
             let y = h / 2.0;
             let line = 2.5 * px;
             let (back, front) = ((centre - 2.0 * d).max(0.0), (centre + d / 2.0).min(w));
-            named_args!(s.draw_line(Color::from_argb(GREEN), start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
-            named_args!(s.draw_line(Color::from_argb(AHEAD), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
+            named_args!(s.draw_line(colors.primary, start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
+            named_args!(s.draw_line(colors.primary.copy(alpha = 0.35), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
             let (bands, beat) = match &spectrum {
                 Some(sp) => (sp.bands(), sp.beat()),
                 None => (vec![0.0; BANDS], 0.0),
@@ -139,7 +127,7 @@ fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc
             let step = 2.0 * px;
             for band in 0..BANDS {
                 let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.5)).min(1.0);
-                let color = string_color(band);
+                let color = string_color(band, colors.primary, colors.secondary, colors.tertiary);
                 let alpha = (0.8 + beat * 0.2).min(1.0);
                 let at = |x: f32| Offset::new(x, y + string_offset(band, BANDS, energy, x, centre, d, phase + band as f32 * 0.9));
                 let mut x = back;
@@ -238,6 +226,15 @@ mod tests {
         assert_eq!(thumb_x(500, 1000, 400.0), 200.0);
         assert_eq!(thumb_x(1000, 1000, 400.0), 400.0);
         assert_eq!(thumb_x(5000, 1000, 400.0), 400.0);
+    }
+
+    #[test]
+    fn strings_take_the_themes_colours() {
+        let (p, s2, t) = (Color::from_argb(0xFF00_0000), Color::from_argb(0xFF80_8080), Color::from_argb(0xFFFF_FFFF));
+        assert_eq!(string_color(0, p, s2, t), p, "bass: primary");
+        assert_eq!(string_color(BANDS - 1, p, s2, t), t, "treble: tertiary");
+        let mid = string_color(BANDS / 2, p, s2, t);
+        assert!(mid != p && mid != t, "{mid:?}");
     }
 
     #[test]
