@@ -530,9 +530,11 @@ fn accepting_a_play_ends_this_controllers_session() {
     from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
     assert_eq!(receiver::controller(), Some("c".into()));
     assert_eq!(controller::output(), Output::Here);
-    let s = sent(fake);
-    assert_eq!(s[n], ("b".to_string(), Message::TakeBack));
-    assert!(s[n..].iter().any(|m| *m == ("c".to_string(), ack_ok())));
+    // (each peer gets its one message: b's take_back goes out on the controller's thread, c's ack on the relay's,
+    // in no promised order between two devices)
+    let mut s = sent(fake).split_off(n);
+    s.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(s, vec![("b".to_string(), Message::TakeBack), ("c".to_string(), ack_ok())]);
     controller::apply(player());
     assert!(!player().is_playing(), "the receiver's music plays, not the queue sent to b");
     // (b's last state, coming late, changes nothing)
