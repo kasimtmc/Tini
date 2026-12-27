@@ -43,8 +43,14 @@ pub fn App() {
         (false, false) => light_color_scheme(),
     };
     MaterialTheme(color_scheme = scheme, content = move || {
-        // (transparent: the shell lays the ground, and on the desktop the window's frosted glass shows through)
-        Surface(modifier = Modifier.fill_max_size(), color = Color::Transparent, content = move || ui::root::Root());
+        // (transparent: the shell lays the ground, and on the desktop the window's frosted glass shows through;
+        // a transparent color is no role of the scheme, so its content color is named: else text and icons go black)
+        Surface(
+            modifier = Modifier.fill_max_size(),
+            color = Color::Transparent,
+            content_color = MaterialTheme::color_scheme().on_background,
+            content = move || ui::root::Root()
+        );
     });
 }
 
