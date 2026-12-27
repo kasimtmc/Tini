@@ -24,15 +24,17 @@ pub fn Root() {
     LifecycleEventEffect(LifecycleEvent::OnPause, on_event = crate::library::save_queue);
     let status = crate::library::status();
     if explains(status) {
-        LibraryGate(status);
+        crate::ui::shell::OnGround(move || LibraryGate(status));
         return;
     }
     if status.loaded {
         Shell();
         return;
     }
-    Box(modifier = Modifier.fill_max_size(), content_alignment = Alignment::Center, content = || {
-        Text(string_resource(Res::string::app_name()));
+    crate::ui::shell::OnGround(|| {
+        Box(modifier = Modifier.fill_max_size(), content_alignment = Alignment::Center, content = || {
+            Text(string_resource(Res::string::app_name()));
+        });
     });
 }
 

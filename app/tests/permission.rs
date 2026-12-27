@@ -296,3 +296,17 @@ fn covers_are_cached_on_disk_by_a_worker() {
         assert_eq!(f.covers.load(Ordering::SeqCst), asked);
     });
 }
+
+#[test]
+fn the_explainer_rests_on_the_ground_as_the_pages_do() {
+    // (the app's surface is transparent: without the ground, the window's own colour shows under the explainer, and
+    // a dark theme's light text sat on a light system's white)
+    on_the_ui_thread(|| {
+        fake(Permission::None, 0);
+        tini::ui::shell::set_image_ground(true);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, &text(Res::string::permission_allow()));
+        rule.on_node_with_tag("ground_veil").assert_exists();
+        tini::ui::shell::set_image_ground(false);
+    });
+}

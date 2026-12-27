@@ -382,17 +382,7 @@ pub fn Shell() {
     };
     // (whether the mini player shows: changes with the queue's being empty, not on each of the player's changes)
     let queued = remember(|| derived_state_of(|| player().has_queue()));
-    let colors = MaterialTheme::color_scheme();
-    let ground = image_ground();
-    let modifier = if ground {
-        Modifier.fill_max_size().background(colors.background)
-    } else {
-        Modifier.fill_max_size().background(glass_tint(&colors, LocalWindowBackdrop.current().is_blurred()))
-    };
-    Box(modifier = modifier, content = move || {
-        if ground {
-            Ground(colors.background);
-        }
+    OnGround(move || {
         match top.clone() {
             Screen::Tabs => Home(wide, places.clone(), queued.get()),
             // (each page its own: one replacing another starts at its top)
@@ -432,7 +422,8 @@ pub fn Shell() {
         let mini = if (top == Screen::Tabs || page) && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
         let rail = wide && rail_when_wide();
         let bottom = if rail || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
-        let place = move |m: Modifier| match top {
+        let shown = top.clone();
+        let place = move |m: Modifier| match shown {
             Screen::NowPlaying => m
                 .align(Alignment::TopCenter)
                 .window_insets_padding(WindowInsets::status_bars())
@@ -655,6 +646,26 @@ pub fn set_image_ground(on: bool) {
 /// the day one for a light one.
 pub fn ground_is_night(background: Color) -> bool {
     background.luminance() < 0.5
+}
+
+/// `content` in a box over what the pages rest on: the plyGround images on Android, the window's tinted glass on
+/// the desktop. Every screen of the app has it, the permission's and the first load's too: the app's own surface is
+/// transparent, and the window's plain colour (the system's, not the app's theme) would show through.
+#[kompozable]
+pub fn OnGround(content: impl Fn() + 'static) {
+    let colors = MaterialTheme::color_scheme();
+    let ground = image_ground();
+    let modifier = if ground {
+        Modifier.fill_max_size().background(colors.background)
+    } else {
+        Modifier.fill_max_size().background(glass_tint(&colors, LocalWindowBackdrop.current().is_blurred()))
+    };
+    Box(modifier = modifier, content = move || {
+        if ground {
+            Ground(colors.background);
+        }
+        content();
+    });
 }
 
 /// The plyGround ground (Sergi's): the night or the day image cropped to fill the screen, under a veil of the
