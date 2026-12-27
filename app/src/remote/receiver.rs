@@ -8,7 +8,7 @@
 //! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
 //!
 //! A *session* lasts from the first controller's `play` until the last one leaves (`bye`, `take_back`, or a state
-//! refused `not_paired`). A state refused otherwise (`not_running`: a locked Android phone stops asking Konrul and
+//! refused `not_paired`), or is sent away (taken out of the allowed devices in the settings: [`dismiss`]). A state refused otherwise (`not_running`: a locked Android phone stops asking Konrul and
 //! looks so within 45 s; offline, a timeout) ends nothing: the music plays on, and the states are only tried every
 //! 15 s until one gets through or the controller speaks again. Meanwhile the player is lent ([`Player::lend`]): this
 //! device's own queue stays saved, and it comes back, paused, as the session ends, with this device's own volume
@@ -208,6 +208,31 @@ fn leave(device: &str) {
     if r.controller.as_deref() == Some(device) {
         set_controller(&mut r, None);
         push(&mut r, Command::End);
+    }
+}
+
+/// `device` may no longer control this Tını (the person here took it out of the settings' list, or refused it): its
+/// session ends, as by its `bye` (this device's own queue and volume back), and it is told so (`bye`, on a thread of
+/// its own: the caller may be the UI's). A `play` of it held for an answer stays (a refusal answers it). Any thread.
+pub(crate) fn dismiss(device: &str) {
+    let was = {
+        let mut r = receiver();
+        let was = r.controller.as_deref() == Some(device);
+        if was {
+            set_controller(&mut r, None);
+            push(&mut r, Command::End);
+        }
+        was
+    };
+    if was {
+        bridge().log("remote: a removed device's session ended");
+        let device = device.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("tini-answer".into())
+            .spawn(move || drop(relay::send(&device, &Bye::from(Side::Receiver), false)));
+        if spawned.is_err() {
+            bridge().log("remote: no thread for a bye");
+        }
     }
 }
 

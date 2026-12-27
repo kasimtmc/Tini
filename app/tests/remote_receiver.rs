@@ -564,3 +564,46 @@ fn absolute_paths_tell_volumes_apart() {
     let Some((_, Message::State(s))) = receiver::tick(&p, Instant::now()) else { panic!("a state") };
     assert_eq!(s.path, "/storage/1A2B-3C4D/Music/y.flac");
 }
+
+/// What this device sent so far, once there are `n` messages (some go out on a thread of their own); fails after 3 s.
+fn sent_at_least(fake: &fake_relay::FakeRelay, n: usize) -> Vec<(String, Message)> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let s = sent(fake);
+        if s.len() >= n || Instant::now() > until {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn removing_the_controlling_device_ends_its_session() {
+    let _one = one();
+    let (fake, p, _) = setup("removed");
+    p.set_volume(0.6);
+    p.play_list(vec![2, 3], 1);
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    receiver::handle("a", control(Action::Volume, None, Some(0.2)));
+    apply(&p);
+    // (another device removed: nothing ends)
+    tini::remote::trust::forget("c");
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    // (the person here removes a, the device controlling this Tını now, in the settings)
+    tini::remote::trust::forget("a");
+    assert_eq!(receiver::controller(), None);
+    assert_eq!(fake.world().serving.last(), Some(&false), "the playing service stopped");
+    let s = sent_at_least(fake, 2);
+    assert_eq!(s.last(), Some(&("a".to_string(), Bye::from(Side::Receiver))));
+    apply(&p);
+    assert_eq!(p.queue_ids(), vec![2, 3]);
+    assert_eq!(p.volume(), 0.6);
+    assert!(!p.is_playing());
+    assert!(!p.is_lent());
+    // (its controls no longer count)
+    receiver::handle("a", control(Action::Play, None, None));
+    apply(&p);
+    assert!(!p.is_playing());
+    assert!(!receiver::busy());
+}

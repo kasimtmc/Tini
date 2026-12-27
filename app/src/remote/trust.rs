@@ -185,7 +185,7 @@ pub fn answered(id: u64, device: &str, allow: bool) {
     super::receiver::answered(&q.device, in_time);
 }
 
-/// Keeps `device` as allowed (or refused), out of the other list.
+/// Keeps `device` as allowed (or refused, which ends a session it runs now), out of the other list.
 pub fn remember(device: &str, allow: bool) {
     if !settings::keepable_id(device) {
         return;
@@ -195,14 +195,19 @@ pub fn remember(device: &str, allow: bool) {
         s.refused.retain(|d| d != device);
         if allow { s.allowed.push(device.to_string()) } else { s.refused.push(device.to_string()) }
     });
+    if !allow {
+        super::receiver::dismiss(device);
+    }
 }
 
-/// Takes `device` out of the lists (the settings' ×): it is asked again next time.
+/// Takes `device` out of the lists (the settings' ×): it is asked again next time, and a session it runs now ends
+/// ([`super::receiver::dismiss`]).
 pub fn forget(device: &str) {
     settings::change(|s| {
         s.allowed.retain(|d| d != device);
         s.refused.retain(|d| d != device);
     });
+    super::receiver::dismiss(device);
 }
 
 /// No question, no device allowed or refused (a test's fresh start).
