@@ -262,6 +262,31 @@ fn now_playing_shows_format_line() {
 }
 
 #[test]
+fn play_pause_tells_its_name_in_a_tooltip_under_the_mouse() {
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = app_at(Screen::NowPlaying);
+        wait_for_text(&rule, "FLAC · 44.1 kHz · 16-bit");
+        let label = [text(Res::string::pause()), text(Res::string::play())]
+            .into_iter()
+            .find(|l| !rule.on_all_nodes_with_content_description(l).is_empty())
+            .expect("play or pause");
+        let button = rule.on_all_nodes_with_content_description(&label);
+        let at = button.get(button.len() - 1).get_unclipped_bounds_in_root().center();
+        rule.on_node_with_text(&label).assert_does_not_exist();
+        // The mouse over it: its name at once, while it stays.
+        rule.host().pointer_move(at, -1, 0);
+        rule.advance_frame();
+        rule.advance_time_by(300);
+        rule.on_node_with_text(&label).assert_exists();
+        rule.host().pointer_exit();
+        rule.advance_time_by(1600);
+        rule.wait_for_idle();
+        rule.on_node_with_text(&label).assert_does_not_exist();
+    });
+}
+
+#[test]
 fn repeat_cycles_off_all_one() {
     on_the_ui_thread(|| {
         setup(true);

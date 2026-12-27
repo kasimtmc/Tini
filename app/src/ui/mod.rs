@@ -21,5 +21,6 @@ pub mod send;
 pub mod settings;
 pub mod shell;
 pub mod tag_editor;
+pub mod tip;
 pub mod track_menu;
 pub mod transfer_bar;

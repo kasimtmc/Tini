@@ -7,6 +7,7 @@ use crate::konrul::{KonrulState, konrul_state};
 use crate::remote::{DeviceLoader, device_catalog, device_music, refresh};
 use crate::ui::detail::Detail;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{AlbumGrid, ArtistList, TrackList};
 use crate::ui::shell::{BackBar, Screen};
 use kompoz::prelude::*;
@@ -79,12 +80,15 @@ pub fn DevicePage(id: String, wide: bool) {
     Column(modifier = Modifier.fill_max_size(), content = move || {
         let again = id.clone();
         let actions: Rc<dyn Fn()> = Rc::new(move || {
-            let again = again.clone();
-            IconButton(
-                on_click = move || refresh(&again),
-                enabled = done,
-                content = || VectorIcon(icons::reload(), Some(string_resource(Res::string::refresh()))),
-            );
+            let (again, name) = (again.clone(), string_resource(Res::string::refresh()));
+            Tip(name.clone(), move || {
+                let (again, name) = (again.clone(), name.clone());
+                IconButton(
+                    on_click = move || refresh(&again),
+                    enabled = done,
+                    content = move || VectorIcon(icons::reload(), Some(name.clone())),
+                );
+            });
         });
         BackBar(name.clone(), actions = Some(actions));
         if let Some(text) = line.clone() {

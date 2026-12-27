@@ -7,8 +7,9 @@ use crate::konrul::{KonrulState, konrul_state};
 use crate::player::player;
 use crate::library::cover_path;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{BIG_COVER_PX, Cover};
-use crate::ui::mini_player::{PlayPauseIcon, artist_or_unknown};
+use crate::ui::mini_player::{PlayPauseIcon, artist_or_unknown, play_pause_name};
 use crate::ui::seek_bar::SeekBar;
 use crate::ui::shell::{BackBar, Screen, drain_notices, push};
 use kompoz::prelude::*;
@@ -70,12 +71,14 @@ fn Page(current: Option<Track>, wide: bool) {
             if let Some(id) = local {
                 crate::ui::send::SendButton(Rc::new(vec![id]));
             }
-            IconButton(
-                on_click = || push(Screen::Queue),
-                content = || {
-                    VectorIcon(icons::list_ordered(), Some(string_resource(Res::string::queue())))
-                },
-            );
+            let queue = string_resource(Res::string::queue());
+            Tip(queue.clone(), move || {
+                let queue = queue.clone();
+                IconButton(
+                    on_click = || push(Screen::Queue),
+                    content = move || VectorIcon(icons::list_ordered(), Some(queue.clone())),
+                );
+            });
         });
         BackBar(string_resource(Res::string::now_playing()), actions = Some(actions));
         // (the queue emptied: nothing to show)
@@ -176,30 +179,48 @@ fn Controls() {
         horizontal_arrangement = Arrangement::SpaceBetween,
         vertical_alignment = Alignment::CenterVertically,
         content = move || {
-            IconToggleButton(checked = shuffle, on_checked_change = |on: bool| act(|p| p.set_shuffle(on)), content = move || {
-                VectorIcon(icons::shuffle(), Some(string_resource(Res::string::shuffle())), tint = tint(shuffle));
+            let name = string_resource(Res::string::shuffle());
+            Tip(name.clone(), move || {
+                let name = name.clone();
+                IconToggleButton(checked = shuffle, on_checked_change = |on: bool| act(|p| p.set_shuffle(on)), content = move || {
+                    VectorIcon(icons::shuffle(), Some(name.clone()), tint = tint(shuffle));
+                });
             });
-            IconButton(on_click = || act(|p| p.previous()), modifier = Modifier.size(56.dp()), content = || {
-                VectorIcon(icons::skip_back(), Some(string_resource(Res::string::previous())), modifier = Modifier.size(36.dp()));
+            let name = string_resource(Res::string::previous());
+            Tip(name.clone(), move || {
+                let name = name.clone();
+                IconButton(on_click = || act(|p| p.previous()), modifier = Modifier.size(56.dp()), content = move || {
+                    VectorIcon(icons::skip_back(), Some(name.clone()), modifier = Modifier.size(36.dp()));
+                });
             });
-            FilledIconButton(on_click = || act(|p| p.toggle()), modifier = Modifier.size(72.dp()), content = move || {
-                PlayPauseIcon(playing, 36.dp());
+            let name = play_pause_name(playing);
+            Tip(name.clone(), move || {
+                let name = name.clone();
+                FilledIconButton(on_click = || act(|p| p.toggle()), modifier = Modifier.size(72.dp()), content = move || {
+                    PlayPauseIcon(playing, 36.dp(), name.clone());
+                });
             });
-            IconButton(on_click = || act(|p| p.next()), modifier = Modifier.size(56.dp()), content = || {
-                VectorIcon(icons::skip_forward(), Some(string_resource(Res::string::next())), modifier = Modifier.size(36.dp()));
+            let name = string_resource(Res::string::next());
+            Tip(name.clone(), move || {
+                let name = name.clone();
+                IconButton(on_click = || act(|p| p.next()), modifier = Modifier.size(56.dp()), content = move || {
+                    VectorIcon(icons::skip_forward(), Some(name.clone()), modifier = Modifier.size(36.dp()));
+                });
             });
             let (icon, label) = match repeat {
                 Repeat::Off => (icons::repeat(), Res::string::repeat_off()),
                 Repeat::All => (icons::repeat(), Res::string::repeat_all()),
                 Repeat::One => (icons::repeat_one(), Res::string::repeat_one()),
             };
-            IconButton(
-                on_click = move || act(|p| p.set_repeat(next_repeat(p.repeat()))),
-                modifier = Modifier.test_tag("repeat"),
-                content = move || {
-                    VectorIcon(icon.clone(), Some(string_resource(label.clone())), tint = tint(repeat != Repeat::Off));
-                },
-            );
+            let name = string_resource(label);
+            Tip(name.clone(), move || {
+                let (icon, name) = (icon.clone(), name.clone());
+                IconButton(
+                    on_click = move || act(|p| p.set_repeat(next_repeat(p.repeat()))),
+                    modifier = Modifier.test_tag("repeat"),
+                    content = move || VectorIcon(icon.clone(), Some(name.clone()), tint = tint(repeat != Repeat::Off)),
+                );
+            });
         },
     );
 }

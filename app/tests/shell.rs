@@ -10,6 +10,8 @@ use kompoz::resources::{
 use kompoz::test::{KompozTestRule, has_content_description, has_role, has_text, on_the_ui_thread};
 use kompoz::ui::semantics::Role;
 use kompoz::prelude::IntSize;
+use kompoz::test::SemanticsNodeInteraction;
+use kompoz::ui::input::PointerType;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -166,6 +168,47 @@ fn open_tab(rule: &KompozTestRule, name: StringResource) {
     let name = text(name);
     let matcher = has_content_description(&name, false, false).or(has_text(&name, false, false).and(has_role(Role::Tab)));
     named_args!(rule.on_node(matcher)).perform_click();
+}
+
+/// A finger held on `node` for 600 ms, then lifted (a long press).
+fn long_press(rule: &KompozTestRule, node: SemanticsNodeInteraction<'_>) {
+    let at = node.get_unclipped_bounds_in_root().center();
+    rule.host().pointer_down(at, -1, 0, PointerType::Touch);
+    rule.advance_time_by(600);
+    rule.host().pointer_up(at, -1, 0);
+    rule.host().pointer_exit();
+    rule.advance_frame();
+}
+
+#[test]
+fn a_pill_tab_tells_its_name_in_a_tooltip_and_a_rail_tab_has_none() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        let albums = text(Res::string::tab_albums());
+        // (counted: the albums' page, kept beside this one, says its name too)
+        let before = rule.on_all_nodes_with_text(&albums).len();
+        long_press(&rule, rule.on_node_with_content_description(&albums));
+        assert_eq!(rule.on_all_nodes_with_text(&albums).len(), before + 1, "the tooltip");
+        // (gone by itself)
+        rule.advance_time_by(1600);
+        rule.wait_for_idle();
+        assert_eq!(rule.on_all_nodes_with_text(&albums).len(), before);
+        drop(rule);
+
+        // The rail's tabs say their names under their icons: no tooltip.
+        tini::ui::shell::set_rail_when_wide(true);
+        let wide = KompozTestRule::with_viewport(tini::App, IntSize::new(1_000, 800));
+        wait_for_text(&wide, "Ayla");
+        // (on its tab first: the press would open it, and its page say its name)
+        open_tab(&wide, Res::string::tab_albums());
+        wait_for_text(&wide, "First Light");
+        let before = wide.on_all_nodes_with_text(&albums).len();
+        let matcher = has_text(&albums, false, false).and(has_role(Role::Tab));
+        long_press(&wide, named_args!(wide.on_node(matcher)));
+        assert_eq!(wide.on_all_nodes_with_text(&albums).len(), before);
+    });
 }
 
 #[test]

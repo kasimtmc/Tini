@@ -12,6 +12,7 @@ use crate::library::local_catalog;
 use crate::player::{Notice, player};
 use crate::ui::glass::glass;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{AlbumGrid, ArtistList, FolderList, TrackList};
 use crate::ui::mini_player::{MINI_PLAYER_HEIGHT_DP, MiniPlayer};
 use kompoz::prelude::*;
@@ -517,14 +518,22 @@ fn Home(wide: bool, places: Places, queued: bool) {
 #[kompozable]
 fn TopActions(modifier: Modifier) {
     Row(modifier = modifier.window_insets_padding(WindowInsets::status_bars()).padding(8.dp()), content = || {
-        IconButton(
-            on_click = crate::ui::search::open,
-            content = || VectorIcon(icons::search(), Some(string_resource(Res::string::search()))),
-        );
-        IconButton(
-            on_click = || push(Screen::Settings),
-            content = || VectorIcon(icons::settings(), Some(string_resource(Res::string::settings()))),
-        );
+        let search = string_resource(Res::string::search());
+        Tip(search.clone(), move || {
+            let search = search.clone();
+            IconButton(
+                on_click = crate::ui::search::open,
+                content = move || VectorIcon(icons::search(), Some(search.clone())),
+            );
+        });
+        let settings = string_resource(Res::string::settings());
+        Tip(settings.clone(), move || {
+            let settings = settings.clone();
+            IconButton(
+                on_click = || push(Screen::Settings),
+                content = move || VectorIcon(icons::settings(), Some(settings.clone())),
+            );
+        });
     });
 }
 
@@ -544,17 +553,21 @@ fn TabPill(now: Tab) {
             for each in TABS {
                 let on = now == each;
                 let alpha = if on { 1.0 } else { 0.6 };
-                IconButton(
-                    on_click = move || set_tab(each),
-                    content = move || {
-                        VectorIcon(
-                            each.icon(),
-                            Some(tab_name(each)),
-                            tint = colors.on_surface.copy(alpha = alpha),
-                            modifier = Modifier.size(26.dp()),
-                        )
-                    },
-                );
+                let name = tab_name(each);
+                Tip(name.clone(), move || {
+                    let name = name.clone();
+                    IconButton(
+                        on_click = move || set_tab(each),
+                        content = move || {
+                            VectorIcon(
+                                each.icon(),
+                                Some(name.clone()),
+                                tint = colors.on_surface.copy(alpha = alpha),
+                                modifier = Modifier.size(26.dp()),
+                            )
+                        },
+                    );
+                });
             }
         },
     );
@@ -575,14 +588,16 @@ pub fn BackBar(title: String, #[default(None)] actions: Option<Rc<dyn Fn()>>) {
             }
         },
         navigation_icon = || {
-            IconButton(
-                on_click = || {
-                    pop();
-                },
-                content = || {
-                    VectorIcon(icons::arrow_left(), Some(string_resource(Res::string::back())))
-                },
-            );
+            let back = string_resource(Res::string::back());
+            Tip(back.clone(), move || {
+                let back = back.clone();
+                IconButton(
+                    on_click = || {
+                        pop();
+                    },
+                    content = move || VectorIcon(icons::arrow_left(), Some(back.clone())),
+                );
+            });
         },
     );
 }

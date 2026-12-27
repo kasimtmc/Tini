@@ -10,6 +10,7 @@ use crate::platform::bridge;
 use crate::player::player;
 use crate::transfers::{self, Kind};
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::shell::{Message, notify};
 use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -130,7 +131,13 @@ pub fn SendButton(ids: std::rc::Rc<Vec<i64>>) {
     if !can_send() {
         return;
     }
-    IconButton(on_click = move || send(ids.to_vec()), enabled = free(), content = || {
-        VectorIcon(icons::paper_plane(), Some(string_resource(Res::string::send_to())));
+    let name = string_resource(Res::string::send_to());
+    Tip(name.clone(), move || {
+        let (ids, name) = (ids.clone(), name.clone());
+        IconButton(
+            on_click = move || send(ids.to_vec()),
+            enabled = free(),
+            content = move || VectorIcon(icons::paper_plane(), Some(name.clone())),
+        );
     });
 }

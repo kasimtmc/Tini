@@ -7,6 +7,7 @@
 use crate::Res;
 use crate::settings;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use kompoz::prelude::*;
 use std::path::{Path, PathBuf};
 use tini_library::Folder;
@@ -104,9 +105,10 @@ pub fn MyFolders(folders: Vec<PathBuf>) {
                 style = MaterialTheme::typography().title_small,
                 modifier = Modifier.weight(1.0),
             );
-            let pick = pick.clone();
-            IconButton(on_click = move || pick(), content = || {
-                VectorIcon(icons::plus(), Some(string_resource(Res::string::add_folder())));
+            let (pick, name) = (pick.clone(), string_resource(Res::string::add_folder()));
+            Tip(name.clone(), move || {
+                let (pick, name) = (pick.clone(), name.clone());
+                IconButton(on_click = move || pick(), content = move || VectorIcon(icons::plus(), Some(name.clone())));
             });
         },
     );
@@ -134,9 +136,13 @@ fn FolderRow(folder: PathBuf) {
                     );
                 }
             });
-            let folder = folder.clone();
-            IconButton(on_click = move || settings::remove_folder(&folder), content = || {
-                VectorIcon(icons::close(), Some(string_resource(Res::string::remove_folder())));
+            let (folder, name) = (folder.clone(), string_resource(Res::string::remove_folder()));
+            Tip(name.clone(), move || {
+                let (folder, name) = (folder.clone(), name.clone());
+                IconButton(
+                    on_click = move || settings::remove_folder(&folder),
+                    content = move || VectorIcon(icons::close(), Some(name.clone())),
+                );
             });
         },
     );

@@ -7,6 +7,7 @@ use crate::library::Catalog;
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{BIG_COVER_PX, Cover, FolderLine, Tracks, artist_counts, folder_name, track_count};
 use crate::ui::glass::{menu_shape, overlay_glass};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
@@ -157,8 +158,14 @@ fn AlbumMenu(ids: Rc<Vec<i64>>) {
     let open = remember(|| mutable_state_of(false));
     Box(content = move || {
         let (opener, shut, menu, ids) = (open.clone(), open.clone(), open.clone(), ids.clone());
-        IconButton(modifier = Modifier.test_tag("album_menu"), on_click = move || opener.set(true), content = || {
-            VectorIcon(icons::more_vertical(), Some(string_resource(Res::string::more_options())));
+        let name = string_resource(Res::string::more_options());
+        Tip(name.clone(), move || {
+            let (opener, name) = (opener.clone(), name.clone());
+            IconButton(
+                modifier = Modifier.test_tag("album_menu"),
+                on_click = move || opener.set(true),
+                content = move || VectorIcon(icons::more_vertical(), Some(name.clone())),
+            );
         });
         DropdownMenu(
             container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),

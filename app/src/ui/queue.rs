@@ -4,6 +4,7 @@
 use crate::Res;
 use crate::player::player;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::shell::{BackBar, drain_notices};
@@ -33,9 +34,15 @@ pub fn QueueScreen() {
     // (the queue's local tracks, saved as a new list: another device's aren't on this phone)
     let local = ids.clone();
     let save_button: Rc<dyn Fn()> = Rc::new(move || {
-        let local = local.clone();
-        IconButton(on_click = move || crate::ui::add_to_playlist::open_new(local.to_vec()), enabled = !local.is_empty(), content = || {
-            VectorIcon(icons::list_plus(), Some(string_resource(Res::string::save_queue_as_playlist())));
+        let (local, name) = (local.clone(), string_resource(Res::string::save_queue_as_playlist()));
+        Tip(name.clone(), move || {
+            let (local, name) = (local.clone(), name.clone());
+            let enabled = !local.is_empty();
+            IconButton(
+                on_click = move || crate::ui::add_to_playlist::open_new(local.to_vec()),
+                enabled = enabled,
+                content = move || VectorIcon(icons::list_plus(), Some(name.clone())),
+            );
         });
     });
     Column(modifier = Modifier.fill_max_size(), content = move || {

@@ -4,6 +4,7 @@
 use crate::Res;
 use crate::playlists::{self, Refusal};
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::shell::{Message, notify};
 use crate::ui::glass::{dialog_shape, overlay_glass};
 use kompoz::prelude::*;
@@ -160,7 +161,12 @@ fn NewListDialog(ids: Vec<i64>) {
 /// The page bars' "Add all to playlist" button: a tap opens the picker for `ids`.
 #[kompozable]
 pub fn AddAllButton(ids: Rc<Vec<i64>>) {
-    IconButton(on_click = move || open_picker(ids.to_vec()), content = || {
-        VectorIcon(icons::list_plus(), Some(string_resource(Res::string::add_all_to_playlist())));
+    let name = string_resource(Res::string::add_all_to_playlist());
+    Tip(name.clone(), move || {
+        let (ids, name) = (ids.clone(), name.clone());
+        IconButton(
+            on_click = move || open_picker(ids.to_vec()),
+            content = move || VectorIcon(icons::list_plus(), Some(name.clone())),
+        );
     });
 }

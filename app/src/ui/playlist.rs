@@ -7,6 +7,7 @@ use crate::library::{library, local_catalog};
 use crate::playlists::{self, Cover as PlaylistCoverKind, Entry, Playlist, Refusal};
 use crate::ui::detail::DetailHeaderArt;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{BIG_COVER_PX, Cover, ListHeader, ROW_COVER_PX, RowBody, known_bad, not_supported_text, tap_track, track_count, unsupported};
 use crate::ui::mini_player::artist_or_unknown;
 use crate::ui::queue::{SwipedAway, swiping_tint};
@@ -151,8 +152,14 @@ fn PageMenu(list: Rc<Playlist>, open: MutableState<bool>, asking: MutableState<A
         let (shut, to_rename, to_delete) = (shut.clone(), to_rename.clone(), to_delete.clone());
         let (rename_dialog, delete_dialog) = (rename_dialog.clone(), delete_dialog.clone());
         let opener = open.clone();
-        IconButton(modifier = Modifier.test_tag("playlist_menu"), on_click = move || opener.set(true), content = || {
-            VectorIcon(icons::more_vertical(), Some(string_resource(Res::string::more_options())));
+        let name = string_resource(Res::string::more_options());
+        Tip(name.clone(), move || {
+            let (opener, name) = (opener.clone(), name.clone());
+            IconButton(
+                modifier = Modifier.test_tag("playlist_menu"),
+                on_click = move || opener.set(true),
+                content = move || VectorIcon(icons::more_vertical(), Some(name.clone())),
+            );
         });
         DropdownMenu(
             container_color = Color::Transparent, shadow_elevation = 0.dp(), tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier, menu_shape()), shape = Arc::new(menu_shape()),

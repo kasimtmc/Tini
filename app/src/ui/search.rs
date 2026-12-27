@@ -8,6 +8,7 @@
 use crate::Res;
 use crate::library::{library, status};
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{AlbumRow, ArtistRow, TrackRow, known_bad, tap_track};
 use crate::ui::shell::{Screen, pop, push};
 use kompoz::prelude::*;
@@ -95,14 +96,16 @@ fn SearchBar(field: TextFieldState, focus: FocusRequester) {
         modifier = Modifier.fill_max_width().window_insets_padding(WindowInsets::status_bars()).padding_hv(4.dp(), 8.dp()),
         vertical_alignment = Alignment::CenterVertically,
         content = move || {
-            IconButton(
-                on_click = || {
-                    pop();
-                },
-                content = || {
-                    VectorIcon(icons::arrow_left(), Some(string_resource(Res::string::back())))
-                },
-            );
+            let back = string_resource(Res::string::back());
+            Tip(back.clone(), move || {
+                let back = back.clone();
+                IconButton(
+                    on_click = || {
+                        pop();
+                    },
+                    content = move || VectorIcon(icons::arrow_left(), Some(back.clone())),
+                );
+            });
             TextField(
                 field.clone(),
                 modifier = Modifier.weight(1.0).padding_sides(end = 12.dp()).test_tag("search_field").focus_requester(&focus),

@@ -5,6 +5,7 @@ use crate::Res;
 use crate::player::player;
 use crate::ui::glass::glass;
 use crate::ui::icons;
+use crate::ui::tip::Tip;
 use crate::ui::lists::{Cover, ROW_COVER_PX};
 use crate::ui::seek_bar::ProgressLine;
 use crate::ui::shell::{Screen, drain_notices, push};
@@ -22,15 +23,17 @@ pub fn artist_or_unknown(artist: &Option<String>) -> String {
     }
 }
 
-/// Play or pause, as the player is now: its icon and what it says.
+/// What play or pause says, as the player is now (its icon's description and its tooltip).
 #[kompozable]
-pub fn PlayPauseIcon(playing: bool, size: Dp) {
-    let (icon, label) = if playing {
-        (icons::pause(), Res::string::pause())
-    } else {
-        (icons::play(), Res::string::play())
-    };
-    VectorIcon(icon, Some(string_resource(label)), modifier = Modifier.size(size));
+pub fn play_pause_name(playing: bool) -> String {
+    string_resource(if playing { Res::string::pause() } else { Res::string::play() })
+}
+
+/// Play or pause, as the player is now: its icon, described as `name` ([`play_pause_name`]).
+#[kompozable]
+pub fn PlayPauseIcon(playing: bool, size: Dp, name: String) {
+    let icon = if playing { icons::pause() } else { icons::play() };
+    VectorIcon(icon, Some(name), modifier = Modifier.size(size));
 }
 
 #[kompozable]
@@ -63,13 +66,17 @@ pub fn MiniPlayer(modifier: Modifier) {
                             color = MaterialTheme::color_scheme().on_surface_variant,
                         );
                     });
-                    IconButton(
-                        on_click = || {
-                            player().toggle();
-                            drain_notices();
-                        },
-                        content = move || PlayPauseIcon(playing, 28.dp()),
-                    );
+                    let name = play_pause_name(playing);
+                    Tip(name.clone(), move || {
+                        let name = name.clone();
+                        IconButton(
+                            on_click = || {
+                                player().toggle();
+                                drain_notices();
+                            },
+                            content = move || PlayPauseIcon(playing, 28.dp(), name.clone()),
+                        );
+                    });
                 },
             );
             ProgressLine(Modifier.fill_max_width().height(2.dp()));

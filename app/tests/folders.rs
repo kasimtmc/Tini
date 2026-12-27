@@ -196,6 +196,21 @@ fn settings_lists_folders_with_remove() {
         // "×" takes the missing one out of the list.
         let remove = rule.on_all_nodes_with_content_description(&text(Res::string::remove_folder()));
         assert_eq!(remove.len(), 2);
+        // (its name in a tooltip, held: the same words as its description)
+        let remove_text = text(Res::string::remove_folder());
+        rule.on_node_with_text(&remove_text).assert_does_not_exist();
+        let at = remove.get(1).get_unclipped_bounds_in_root().center();
+        rule.host().pointer_down(at, -1, 0, kompoz::ui::input::PointerType::Touch);
+        rule.advance_time_by(600);
+        rule.host().pointer_up(at, -1, 0);
+        rule.host().pointer_exit();
+        rule.advance_frame();
+        rule.on_node_with_text(&remove_text).assert_exists();
+        rule.advance_time_by(1600);
+        rule.wait_for_idle();
+        rule.on_node_with_text(&remove_text).assert_does_not_exist();
+        assert_eq!(settings::get().folders.len(), 2, "a long press doesn't remove");
+        let remove = rule.on_all_nodes_with_content_description(&text(Res::string::remove_folder()));
         remove.get(1).perform_click();
         rule.wait_for_idle();
         assert_eq!(settings::get().folders, vec![here.clone()]);
