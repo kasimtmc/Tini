@@ -52,18 +52,19 @@ pub fn media_event(event: &MediaControlEvent) -> Option<PlayerCommand> {
 
 /// Does `c` to the app's player (on the UI thread).
 pub fn apply(c: PlayerCommand) {
-    let p = player();
+    // (the music on another device's Tını: the keys steer it)
+    use crate::remote::controller as p;
     match c {
-        PlayerCommand::Play if !p.is_playing() => p.toggle(),
-        PlayerCommand::Pause if p.is_playing() => p.toggle(),
+        PlayerCommand::Play if !p::is_playing() => p::toggle(),
+        PlayerCommand::Pause if p::is_playing() => p::toggle(),
         PlayerCommand::Play | PlayerCommand::Pause => {}
-        PlayerCommand::Toggle => p.toggle(),
-        PlayerCommand::Next => p.next(),
-        PlayerCommand::Previous => p.previous(),
-        PlayerCommand::Seek(ms) => p.seek(ms),
+        PlayerCommand::Toggle => p::toggle(),
+        PlayerCommand::Next => p::next(),
+        PlayerCommand::Previous => p::previous(),
+        PlayerCommand::Seek(ms) => p::seek(ms),
         PlayerCommand::SeekBy(by) => {
-            let to = (p.position_ms() as i64).saturating_add(by).max(0) as u64;
-            p.seek(to.min(p.duration_ms()));
+            let to = (p::position_ms() as i64).saturating_add(by).max(0) as u64;
+            p::seek(to.min(p::duration_ms()));
         }
     }
     crate::ui::shell::drain_notices();

@@ -58,6 +58,8 @@ pub fn tap_track(cat: &Catalog, ids: &[i64], index: usize, bad: &HashSet<i64>) {
         notify(Message::NotSupported(label));
         return;
     }
+    // (played here: a remote this Tını steers is let go)
+    crate::remote::controller::play_here();
     if let Some(device) = &cat.device {
         player().know(remote_tracks(device, ids));
     }

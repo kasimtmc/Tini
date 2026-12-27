@@ -2,7 +2,7 @@
 //! play/pause button and a thin line of how far it is. A tap opens Now playing. Frosted glass, as the tabs' pill.
 
 use crate::Res;
-use crate::player::player;
+use crate::remote::controller;
 use crate::ui::glass::glass;
 use crate::ui::icons;
 use crate::ui::tip::Tip;
@@ -38,9 +38,9 @@ pub fn PlayPauseIcon(playing: bool, size: Dp, name: String) {
 
 #[kompozable]
 pub fn MiniPlayer(modifier: Modifier) {
-    let p = player();
-    let Some(t) = p.current() else { return };
-    let playing = p.is_playing();
+    // (the music on another device's Tını: what it plays)
+    let Some(t) = controller::current() else { return };
+    let playing = controller::is_playing();
     let shape = RoundedCornerShape(20.dp());
     Column(
         modifier = modifier
@@ -71,7 +71,7 @@ pub fn MiniPlayer(modifier: Modifier) {
                         let name = name.clone();
                         IconButton(
                             on_click = || {
-                                player().toggle();
+                                controller::toggle();
                                 drain_notices();
                             },
                             content = move || PlayPauseIcon(playing, 28.dp(), name.clone()),

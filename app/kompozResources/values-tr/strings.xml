@@ -137,4 +137,11 @@
     <string name="controlling_devices">Tını&apos;yı yönetebilen cihazlar</string>
     <string name="refused_device">Reddedildi</string>
     <string name="remove_device">Cihazı kaldır</string>
+    <string name="playing_on">%1$s üzerinde çalıyor</string>
+    <string name="connection_lost">Bağlantı koptu</string>
+    <string name="remote_unreachable">Cihaza ulaşılamadı</string>
+    <string name="waiting_approval">%1$s üzerinde onay bekleniyor</string>
+    <string name="no_answer">Cihazdan cevap gelmedi</string>
+    <string name="not_allowed_by">%1$s izin vermedi</string>
+    <string name="remote_track_missing">Bu şarkı cihazda yok</string>
 </resources>

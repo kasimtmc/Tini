@@ -1,0 +1,844 @@
+//! The controller: this Tını handing another device's tracks to that device's own Tını ([`choose`]), and from then
+//! on its remote control. Only the queue entries of that device go (its own paths, as Konrul's `media.list` gave them,
+//! re-indexed); the local queue stays as it is, silent, and the music comes back to it ([`choose`] with none) at the
+//! remote's last track and position.
+//!
+//! The `play` is answered with an `ack`: none within 10 s of its delivery, or a refusal → "Couldn't reach the device"
+//! (or why), and the music plays on here. `pending` (the user there is being asked) waits up to 60 s for the answer.
+//! While remote, the remote's `state` is what Now Playing shows ([`current`], [`is_playing`], [`position_ms`]: the
+//! position moving on between states), and the controls ([`toggle`], [`next`], [`previous`], [`seek`],
+//! [`set_volume`], [`jump`]) go there. No state for 20 s → "Connection lost" ([`Output::Remote`]'s `lost`), and the
+//! session stays: a send that fails tears nothing down (a locked phone, Konrul away a moment). It ends on the
+//! remote's `bye` (back here, paused), on [`choose`] (`take_back`: its last state, or after 5 s the last one known,
+//! resumed here; a lost remote isn't waited for), and when something is played here ([`play_here`]: the remote is
+//! paused and let go).
+//!
+//! The remote's messages come on the relay's thread ([`receive`], through [`super::dispatch`]); the sends go out one
+//! after another on this module's own thread (`tini-remote-out`), never on the UI thread; what the player has to do
+//! is queued for the UI thread ([`apply`]), and the waits are looked at there each second ([`tick`]), both run by
+//! [`RemoteController`]. The logs never say a device, a path or a body.
+
+#![allow(non_snake_case)]
+
+use super::relay::{self, Incoming};
+use crate::platform::bridge;
+use crate::player::{Player, player};
+use kompoz::prelude::*;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use tini_konrul::{Action, Control, MAX_PATHS, Message, Play, RemoteTrack, State, remote_id};
+use tini_library::{Repeat, Track};
+
+/// How long the `play`'s `ack` is waited for, from its delivery.
+const ACK_WAIT: Duration = Duration::from_secs(10);
+/// How long the answer of a device asking its user is waited for.
+const APPROVAL_WAIT: Duration = Duration::from_secs(60);
+/// No `state` for this long: the connection is lost.
+const LIVENESS: Duration = Duration::from_secs(20);
+/// How long the last `state` after `take_back` is waited for.
+const TAKE_BACK_WAIT: Duration = Duration::from_secs(5);
+/// A message read from Konrul longer ago than this is dropped (as the receiver does).
+const STALE: Duration = Duration::from_secs(30);
+/// How long whether a device has Tını is believed ([`choices`]).
+const CHOICES_FOR: Duration = Duration::from_secs(30);
+/// The most a `play` body may take: Konrul carries 64 KiB, the other fields and the JSON around the paths take some.
+const PLAY_BUDGET: usize = 60 * 1024;
+/// How often [`RemoteController`] looks at the waits.
+const TICK_MS: u64 = 1_000;
+
+/// Where the music plays, as Now Playing shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Output {
+    /// On this device.
+    #[default]
+    Here,
+    /// On `device`'s Tını (a Konrul device id): its last `state` (none before the first), whether it went silent
+    /// (`lost`), whether its user is being asked (`pending`). Also while the `play` waits for its `ack`, and while the
+    /// music is being taken back.
+    Remote { device: String, state: Option<State>, lost: bool, pending: bool },
+}
+
+/// What the user is told when the music couldn't go to a device (the snackbar's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// No answer in time, or Konrul couldn't deliver it.
+    Unreachable,
+    /// Its user didn't answer in time.
+    NoAnswer,
+    /// Its user (or an earlier answer) refused: the device's id.
+    NotAllowed(String),
+    /// None of the tracks is in its library (or it is still reading it).
+    TrackMissing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Here,
+    /// The `play` sent, its `ack` awaited.
+    Asking,
+    Remote,
+    /// `take_back` sent, its last `state` awaited.
+    TakingBack,
+}
+
+/// What the player has to do, on the UI thread.
+enum Command {
+    /// The music stays here (the handoff failed): playing again if it played.
+    Resume { play: bool },
+    /// The music back from `device`: at its track (`path`, that device's own; none: the local current one) and
+    /// position, playing or not.
+    Return { device: String, path: Option<String>, position_ms: u64, play: bool },
+}
+
+#[derive(Default)]
+struct Controller {
+    phase: Phase,
+    /// The device played on (or asked), while not [`Phase::Here`].
+    device: String,
+    /// One more on each handoff and each end: a send's answer for an older one is ignored.
+    epoch: u64,
+    /// When the `play` was delivered (the ack's wait starts); none while it is being sent.
+    delivered: Option<Instant>,
+    /// Since when the device's user is being asked.
+    pending: Option<Instant>,
+    /// The remote's last state, and when it came.
+    state: Option<(State, Instant)>,
+    /// When the remote was last heard of.
+    heard: Option<Instant>,
+    lost: bool,
+    /// Since when its last state is awaited ([`Phase::TakingBack`]).
+    taking_back: Option<Instant>,
+    /// Whether the music played here when it was handed over.
+    was_playing: bool,
+    commands: VecDeque<Command>,
+    /// Whether a device has Tını, and when that was asked ([`choices`]); the devices being asked now.
+    has: HashMap<String, (bool, Instant)>,
+    checking: HashSet<String>,
+}
+
+fn controller() -> MutexGuard<'static, Controller> {
+    static CONTROLLER: OnceLock<Mutex<Controller>> = OnceLock::new();
+    CONTROLLER.get_or_init(|| Mutex::new(Controller::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn output_state() -> &'static MutableState<Output> {
+    static STATE: OnceLock<MutableState<Output>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(Output::Here))
+}
+
+/// One more on each change of the controller (a state, a choice learnt), and each command queued.
+fn revision_state() -> &'static MutableState<u64> {
+    static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(0))
+}
+
+/// Where the music plays now. Read in a composition, that composition runs again when it changes.
+pub fn output() -> Output {
+    output_state().get()
+}
+
+/// One more on every change of the controller (a state came, a command was queued, a device's choice was learnt).
+/// Read in a composition, that composition runs again when it changes.
+pub fn revision() -> u64 {
+    revision_state().get()
+}
+
+fn bump() {
+    let r = revision_state();
+    r.set(r.peek().wrapping_add(1));
+}
+
+/// Shows `c` to the UI: its [`Output`], one more [`revision`].
+fn publish(c: &Controller) {
+    let out = match c.phase {
+        Phase::Here => Output::Here,
+        _ => Output::Remote {
+            device: c.device.clone(),
+            state: c.state.as_ref().map(|(s, _)| s.clone()),
+            lost: c.lost,
+            pending: c.phase == Phase::Asking && c.pending.is_some(),
+        },
+    };
+    if output_state().peek() != out {
+        output_state().set(out);
+    }
+    bump();
+}
+
+/// Forgets the remote, the commands and what is known of the devices (a test's fresh start).
+#[doc(hidden)]
+pub fn reset() {
+    let mut c = controller();
+    *c = Controller::default();
+    publish(&c);
+}
+
+// ---- the sends ----
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The sends not done yet.
+fn busy() -> &'static (Mutex<usize>, Condvar) {
+    static BUSY: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    BUSY.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+fn outbox() -> Option<&'static Sender<Job>> {
+    static OUTBOX: OnceLock<Option<Sender<Job>>> = OnceLock::new();
+    OUTBOX
+        .get_or_init(|| {
+            let (tx, rx) = channel::<Job>();
+            let spawned = std::thread::Builder::new().name("tini-remote-out".into()).spawn(move || {
+                for job in rx {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                        bridge().log("remote: a send failed");
+                    }
+                    let (count, idle) = busy();
+                    let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+                    *n = n.saturating_sub(1);
+                    idle.notify_all();
+                }
+            });
+            spawned.ok().map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// `job` done on the controller's thread, after the ones before it (it may block on Konrul).
+fn later(job: impl FnOnce() + Send + 'static) {
+    *busy().0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    if outbox().is_none_or(|o| o.send(Box::new(job)).is_err()) {
+        *busy().0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        bridge().log("remote: no thread for sends");
+    }
+}
+
+/// `message` sent to `device` later, its answer let go (a failure is the relay's to log).
+fn send_later(device: &str, message: Message) {
+    let device = device.to_string();
+    later(move || {
+        let _ = relay::send(&device, &message, false);
+    });
+}
+
+/// Waits (up to 10 s) until the sends queued so far are done (a test's).
+#[doc(hidden)]
+pub fn settle() {
+    let (count, idle) = busy();
+    let n = count.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = idle.wait_timeout_while(n, Duration::from_secs(10), |n| *n > 0);
+}
+
+// ---- the session ----
+
+fn push(c: &mut Controller, command: Command) {
+    c.commands.push_back(command);
+}
+
+/// Back to [`Phase::Here`], what was known of the remote forgotten.
+fn end(c: &mut Controller) {
+    c.phase = Phase::Here;
+    c.epoch = c.epoch.wrapping_add(1);
+    c.delivered = None;
+    c.pending = None;
+    c.state = None;
+    c.heard = None;
+    c.lost = false;
+    c.taking_back = None;
+}
+
+/// The handoff failed: the music stays here, the user told why; `bye` tells the device not to start it after all.
+fn fail(c: &mut Controller, notice: Notice, bye: bool) {
+    let device = c.device.clone();
+    end(c);
+    let play = c.was_playing;
+    push(c, Command::Resume { play });
+    crate::ui::shell::notify(crate::ui::shell::Message::Remote(notice));
+    if bye {
+        send_later(&device, Message::Bye);
+    }
+}
+
+/// `s`'s position at `now`, moved on since it came at `at` while it plays (up to its duration).
+fn moved_on(s: &State, at: Instant, now: Instant) -> u64 {
+    if !s.playing {
+        return s.position_ms;
+    }
+    let moved = s.position_ms.saturating_add(now.saturating_duration_since(at).as_millis() as u64);
+    if s.duration_ms > 0 { moved.min(s.duration_ms) } else { moved }
+}
+
+/// The music back here from the remote's last known state (moved on to `now`), playing as it did there (`paused`:
+/// paused whatever it did).
+fn come_back(c: &mut Controller, now: Instant, paused: bool) {
+    let device = c.device.clone();
+    let (path, position_ms, playing) = match &c.state {
+        Some((s, at)) => (Some(s.path.clone()), moved_on(s, *at, now), s.playing),
+        None => (None, 0, c.was_playing),
+    };
+    end(c);
+    push(c, Command::Return { device, path, position_ms, play: playing && !paused });
+}
+
+/// The `play` for `device` from `p`'s queue: that device's entries only, in order, the one at `index` (the current
+/// one when none) first to play, at `position_ms`. None when that entry isn't the device's. A queue too long for
+/// one message keeps the entries around it.
+fn handoff(p: &Player, device: &str, index: Option<usize>, position_ms: u64) -> Option<Play> {
+    let ids = p.queue_ids();
+    let at = index.or_else(|| p.current_index())?;
+    let mut paths = Vec::new();
+    let mut start = None;
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(r) = p.remote_track(*id).filter(|r| r.device == device) {
+            if i == at {
+                start = Some(paths.len());
+            }
+            paths.push(r.path);
+        }
+    }
+    let (paths, index) = fit(paths, start?);
+    let repeat = match p.repeat() {
+        Repeat::Off => "off",
+        Repeat::All => "all",
+        Repeat::One => "one",
+    };
+    Some(Play { paths, index, position_ms, playing: true, shuffle: p.shuffle(), repeat: repeat.into() })
+}
+
+/// `paths` cut down around `index` to what one message carries (the ones after it first), and `index` in them.
+fn fit(paths: Vec<String>, index: usize) -> (Vec<String>, usize) {
+    let size = |p: &String| serde_json::to_string(p).map_or(p.len() + 2, |s| s.len()) + 1;
+    let total: usize = paths.iter().map(size).sum();
+    if total <= PLAY_BUDGET && paths.len() <= MAX_PATHS {
+        return (paths, index);
+    }
+    let (mut from, mut to) = (index, index + 1);
+    let mut used = size(&paths[index]);
+    let fits = |used: usize, more: usize, n: usize| used + more <= PLAY_BUDGET && n < MAX_PATHS;
+    while to < paths.len() && fits(used, size(&paths[to]), to - from) {
+        used += size(&paths[to]);
+        to += 1;
+    }
+    while from > 0 && fits(used, size(&paths[from - 1]), to - from) {
+        used += size(&paths[from - 1]);
+        from -= 1;
+    }
+    (paths[from..to].to_vec(), index - from)
+}
+
+/// Plays on `device`'s Tını from now on (`None`: on this device again). Called on the UI thread; nothing blocks.
+///
+/// A device: the current track must be its own (else nothing happens; [`choices`] lists only that one). Its entries
+/// of the queue go to it, from the current one at its position; this device's player pauses. A remote played on
+/// another device is let go first.
+///
+/// None: the remote is asked for the music back (`take_back`), and it plays on here from where it was there (a lost
+/// remote: from where it was last known, at once). A handoff still awaiting its answer is called off.
+pub fn choose(device: Option<String>) {
+    let p = player();
+    let now = Instant::now();
+    let mut c = controller();
+    let Some(device) = device else {
+        match c.phase {
+            Phase::Here | Phase::TakingBack => {}
+            Phase::Asking => {
+                let device = c.device.clone();
+                end(&mut c);
+                let play = c.was_playing;
+                push(&mut c, Command::Resume { play });
+                send_later(&device, Message::Bye);
+            }
+            Phase::Remote if c.lost => {
+                let device = c.device.clone();
+                come_back(&mut c, now, false);
+                send_later(&device, Message::TakeBack);
+            }
+            Phase::Remote => {
+                c.phase = Phase::TakingBack;
+                c.taking_back = Some(now);
+                let (device, epoch) = (c.device.clone(), c.epoch);
+                later(move || {
+                    // (it can't be asked: back from where it was last known)
+                    if relay::send(&device, &Message::TakeBack, false).is_err() {
+                        let mut c = controller();
+                        if c.epoch == epoch && c.phase == Phase::TakingBack {
+                            come_back(&mut c, Instant::now(), false);
+                            publish(&c);
+                        }
+                    }
+                });
+            }
+        }
+        return publish(&c);
+    };
+    if c.phase != Phase::Here && c.device == device && c.phase != Phase::TakingBack {
+        return;
+    }
+    let Some(play) = handoff(p, &device, None, p.position_ms()) else { return };
+    // (from another remote: as it played there)
+    let playing = match c.phase {
+        Phase::Here => p.is_playing(),
+        _ => c.state.as_ref().is_none_or(|(s, _)| s.playing),
+    };
+    if c.phase != Phase::Here {
+        let old = c.device.clone();
+        if matches!(c.phase, Phase::Remote | Phase::TakingBack) {
+            send_later(&old, Message::Control(Control { action: Action::Pause, position_ms: None, volume: None }));
+        }
+        send_later(&old, Message::Bye);
+    }
+    end(&mut c);
+    c.was_playing = playing;
+    c.phase = Phase::Asking;
+    c.device = device.clone();
+    let play = Play { playing, ..play };
+    let epoch = c.epoch;
+    publish(&c);
+    drop(c);
+    if p.is_playing() {
+        p.toggle();
+    }
+    later(move || {
+        let sent = relay::send(&device, &Message::Play(play), true);
+        let mut c = controller();
+        if c.epoch != epoch {
+            return;
+        }
+        match sent {
+            Ok(()) => {
+                if c.phase == Phase::Asking {
+                    c.delivered.get_or_insert_with(Instant::now);
+                }
+            }
+            Err(_) if c.phase == Phase::Asking => fail(&mut c, Notice::Unreachable, false),
+            Err(_) => {}
+        }
+        publish(&c);
+    });
+}
+
+/// Something starts playing here (a track tapped, a list played): a remote is paused and let go, a handoff called
+/// off. Called before the player is asked to play.
+pub fn play_here() {
+    let mut c = controller();
+    let device = c.device.clone();
+    match c.phase {
+        Phase::Here => return,
+        Phase::Asking => send_later(&device, Message::Bye),
+        Phase::Remote | Phase::TakingBack => {
+            send_later(&device, Message::Control(Control { action: Action::Pause, position_ms: None, volume: None }));
+            send_later(&device, Message::Bye);
+        }
+    }
+    end(&mut c);
+    c.commands.clear();
+    publish(&c);
+}
+
+/// A message from the relay: dropped when it waited more than 30 s, else [handled](handle). On the relay's thread.
+pub fn receive(incoming: Incoming) {
+    if incoming.received.elapsed() > STALE {
+        bridge().log("remote: a stale message dropped");
+        return;
+    }
+    handle(&incoming.device, incoming.message);
+}
+
+/// What `device`'s Tını sent: its `ack`, `state` and `bye` count only from the device played on (or asked); the
+/// rest is the receiver's.
+pub fn handle(device: &str, message: Message) {
+    let now = Instant::now();
+    let mut c = controller();
+    if c.phase == Phase::Here || c.device != device {
+        return;
+    }
+    if !matches!(message, Message::Ack(_) | Message::State(_) | Message::Bye) {
+        return;
+    }
+    c.heard = Some(now);
+    c.lost = false;
+    match message {
+        Message::Ack(a) if a.ok => {
+            if c.phase == Phase::Asking {
+                c.phase = Phase::Remote;
+            }
+        }
+        Message::Ack(a) if a.pending => {
+            if c.phase == Phase::Asking {
+                c.pending.get_or_insert(now);
+            }
+        }
+        Message::Ack(a) => {
+            let notice = match a.error.as_deref() {
+                Some("refused") => Notice::NotAllowed(device.to_string()),
+                Some("missing" | "scanning") => Notice::TrackMissing,
+                _ => Notice::Unreachable,
+            };
+            if c.phase == Phase::Asking {
+                fail(&mut c, notice, false);
+            } else {
+                // (a queue tapped while remote, refused: the remote plays on)
+                crate::ui::shell::notify(crate::ui::shell::Message::Remote(notice));
+            }
+        }
+        Message::State(s) => match c.phase {
+            Phase::TakingBack => {
+                c.state = Some((s, now));
+                come_back(&mut c, now, false);
+            }
+            _ => {
+                // (a state: the device took it, its ack still on the way)
+                c.phase = Phase::Remote;
+                c.pending = None;
+                c.state = Some((s, now));
+            }
+        },
+        Message::Bye => match c.phase {
+            Phase::Asking => {
+                end(&mut c);
+            }
+            _ => come_back(&mut c, now, true),
+        },
+        _ => {}
+    }
+    publish(&c);
+}
+
+/// Looks at the waits at `now`: an `ack` not come 10 s after the `play` was delivered, an approval not come in
+/// 60 s (the handoff fails, the music stays here), a remote silent for 20 s (lost), a `take_back` unanswered for
+/// 5 s (the music back from the last known state). On the UI thread, each second while remote.
+pub fn tick(now: Instant) {
+    let mut c = controller();
+    match c.phase {
+        Phase::Here => return,
+        Phase::Asking => match (c.pending, c.delivered) {
+            (Some(since), _) if now.saturating_duration_since(since) >= APPROVAL_WAIT => {
+                fail(&mut c, Notice::NoAnswer, true)
+            }
+            (None, Some(since)) if now.saturating_duration_since(since) >= ACK_WAIT => {
+                fail(&mut c, Notice::Unreachable, true)
+            }
+            _ => return,
+        },
+        Phase::Remote => {
+            let silent = c.heard.is_some_and(|h| now.saturating_duration_since(h) >= LIVENESS);
+            if !silent || c.lost {
+                return;
+            }
+            c.lost = true;
+        }
+        Phase::TakingBack => {
+            if !c.taking_back.is_some_and(|t| now.saturating_duration_since(t) >= TAKE_BACK_WAIT) {
+                return;
+            }
+            come_back(&mut c, now, false);
+        }
+    }
+    publish(&c);
+}
+
+/// Does what the controller asks of `p` (on the UI thread, the player's): the music back here.
+pub fn apply(p: &Player) {
+    let commands: Vec<Command> = controller().commands.drain(..).collect();
+    for command in commands {
+        match command {
+            Command::Resume { play } => {
+                if play && !p.is_playing() {
+                    p.toggle();
+                }
+            }
+            Command::Return { device, path, position_ms, play } => {
+                let ids = p.queue_ids();
+                let found = path.and_then(|path| {
+                    let id = remote_id(&device, &path);
+                    ids.iter().position(|i| *i == id)
+                });
+                match (found, p.current_index()) {
+                    (Some(index), _) => p.resume_at(index, position_ms, play),
+                    // (a song there that this queue doesn't have: the local one where it was)
+                    (None, Some(index)) => p.resume_at(index, p.position_ms(), play),
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    crate::ui::shell::drain_notices();
+}
+
+// ---- what Now Playing shows ----
+
+/// The remote's last state and when it came, while remote and one came.
+fn remote_state() -> Option<(String, State, Instant)> {
+    let c = controller();
+    if c.phase == Phase::Here {
+        return None;
+    }
+    c.state.as_ref().map(|(s, at)| (c.device.clone(), s.clone(), *at))
+}
+
+/// Whether the output is remote ([`output`] read: a composition follows it).
+fn shows_remote() -> bool {
+    matches!(output(), Output::Remote { state: Some(_), .. })
+}
+
+/// The track `state` names on `device`: the one this player knows by that path, else made from the state; its
+/// names and duration the state's.
+fn track_of(p: &Player, device: &str, s: &State) -> Track {
+    let known = p.track(remote_id(device, &s.path));
+    let mut t = known.unwrap_or_else(|| {
+        RemoteTrack {
+            device: device.to_string(),
+            item: serde_json::Value::Null,
+            path: s.path.clone(),
+            name: s.path.rsplit('/').next().unwrap_or_default().to_string(),
+            size: 0,
+            title: s.title.clone(),
+            artist: s.artist.clone(),
+            album: s.album.clone(),
+            track: 0,
+            duration_ms: s.duration_ms,
+        }
+        .to_track()
+    });
+    if !s.title.is_empty() {
+        t.title = s.title.clone();
+    }
+    t.artist = (!s.artist.is_empty()).then(|| s.artist.clone());
+    t.album = (!s.album.is_empty()).then(|| s.album.clone());
+    if s.duration_ms > 0 {
+        t.duration_ms = s.duration_ms;
+    }
+    t
+}
+
+/// The track Now Playing shows: the remote's (from its state), else the player's current one.
+pub fn current() -> Option<Track> {
+    if shows_remote()
+        && let Some((device, s, _)) = remote_state()
+    {
+        return Some(track_of(player(), &device, &s));
+    }
+    player().current()
+}
+
+/// Whether it plays: the remote (as its state says), else the player.
+pub fn is_playing() -> bool {
+    if shows_remote()
+        && let Some((_, s, _)) = remote_state()
+    {
+        return s.playing;
+    }
+    player().is_playing()
+}
+
+/// The remote's position at `now` (its last state's, moved on since while it plays); none while not remote.
+pub fn position_at(now: Instant) -> Option<u64> {
+    remote_state().map(|(_, s, at)| moved_on(&s, at, now))
+}
+
+/// The position Now Playing shows: the remote's ([`position_at`] now), else the player's.
+pub fn position_ms() -> u64 {
+    if shows_remote()
+        && let Some(at) = position_at(Instant::now())
+    {
+        return at;
+    }
+    player().position_ms()
+}
+
+/// The duration Now Playing shows: the remote's, else the player's.
+pub fn duration_ms() -> u64 {
+    if shows_remote()
+        && let Some((_, s, _)) = remote_state()
+        && s.duration_ms > 0
+    {
+        return s.duration_ms;
+    }
+    player().duration_ms()
+}
+
+/// The volume (`0..=1`): the remote Tını's output gain, else this player's.
+pub fn volume() -> f32 {
+    if shows_remote()
+        && let Some((_, s, _)) = remote_state()
+    {
+        return s.volume;
+    }
+    player().volume()
+}
+
+// ---- the controls ----
+
+/// The device the controls go to, while remote (not while asking, nor while taking back).
+fn target(c: &Controller) -> Option<String> {
+    (c.phase == Phase::Remote).then(|| c.device.clone())
+}
+
+/// `control` to the remote, the state shown changed at once by `change` (the next state corrects it); false (nothing
+/// sent) while not remote.
+fn steer(control: Control, change: impl FnOnce(&mut State, Instant)) -> bool {
+    let mut c = controller();
+    if c.phase == Phase::Asking || c.phase == Phase::TakingBack {
+        // (a handoff waiting, the music coming back: no control means anything now)
+        return true;
+    }
+    let Some(device) = target(&c) else { return false };
+    let now = Instant::now();
+    if let Some((s, at)) = c.state.as_mut() {
+        s.position_ms = moved_on(s, *at, now);
+        *at = now;
+        change(s, now);
+    }
+    publish(&c);
+    drop(c);
+    send_later(&device, Message::Control(control));
+    true
+}
+
+fn plain(action: Action) -> Control {
+    Control { action, position_ms: None, volume: None }
+}
+
+/// Play or pause: the remote's, else this player's.
+pub fn toggle() {
+    let playing = controller().state.as_ref().is_none_or(|(s, _)| s.playing);
+    let action = if playing { Action::Pause } else { Action::Play };
+    if !steer(plain(action), |s, _| s.playing = !playing) {
+        player().toggle();
+    }
+}
+
+/// The next track: the remote's, else this player's.
+pub fn next() {
+    if !steer(plain(Action::Next), |_, _| {}) {
+        player().next();
+    }
+}
+
+/// The previous track: the remote's, else this player's.
+pub fn previous() {
+    if !steer(plain(Action::Previous), |_, _| {}) {
+        player().previous();
+    }
+}
+
+/// To `ms` in the track: the remote's, else this player's.
+pub fn seek(ms: u64) {
+    if !steer(Control { action: Action::Seek, position_ms: Some(ms), volume: None }, |s, _| s.position_ms = ms) {
+        player().seek(ms);
+    }
+}
+
+/// The output gain (`0..=1`): the remote Tını's, else this player's.
+pub fn set_volume(volume: f32) {
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+    if !steer(Control { action: Action::Volume, position_ms: None, volume: Some(v) }, |s, _| s.volume = v) {
+        player().set_volume(v);
+    }
+}
+
+/// Queue entry `index` tapped: while remote, one of that device's entries plays there (its tracks sent again, from
+/// that one); any other entry plays here, the remote let go.
+pub fn jump(index: usize) {
+    let p = player();
+    let device = target(&controller());
+    if let Some(device) = device
+        && let Some(play) = handoff(p, &device, Some(index), 0)
+    {
+        send_later(&device, Message::Play(play));
+        return;
+    }
+    play_here();
+    p.jump(index);
+}
+
+// ---- the picker's choices ----
+
+/// Device `id`'s name as Konrul gave it; its id while it is unknown. Never blocks.
+pub fn device_name(id: &str) -> String {
+    use crate::konrul::{KonrulState, konrul_state};
+    match konrul_state() {
+        KonrulState::Ready(list) => list.into_iter().find(|d| d.id == id && !d.name.is_empty()).map_or_else(|| id.to_string(), |d| d.name),
+        _ => id.to_string(),
+    }
+}
+
+/// The devices the music can go to, as (Konrul device id, name): the current track's device, when it is another
+/// device's, is online and has Tını (asked of Konrul on the controller's thread, believed 30 s: the list fills as
+/// the answer comes). A local track: none. On the UI thread; read in a composition, that composition runs again
+/// when it changes.
+pub fn choices() -> Vec<(String, String)> {
+    let _ = revision();
+    let Some(device) = player().current_device() else { return Vec::new() };
+    let has = {
+        let mut c = controller();
+        let known = c.has.get(&device).copied();
+        let fresh = known.is_some_and(|(_, at)| at.elapsed() < CHOICES_FOR);
+        if !fresh && c.checking.insert(device.clone()) {
+            let d = device.clone();
+            later(move || {
+                let has = relay::has_tini(&d);
+                let mut c = controller();
+                c.checking.remove(&d);
+                c.has.insert(d, (has, Instant::now()));
+                drop(c);
+                bump();
+            });
+        }
+        known.is_some_and(|(has, _)| has)
+    };
+    if has { vec![(device.clone(), device_name(&device))] } else { Vec::new() }
+}
+
+/// The controller's side on the UI thread: what it asks of the player done, and its waits looked at each second
+/// while the music is (or is going) elsewhere. In the root, always composed.
+#[kompozable]
+pub fn RemoteController() {
+    let asked = revision();
+    LaunchedEffect(asked, async move { apply(player()) });
+    let away = output() != Output::Here;
+    LaunchedEffect(away, async move {
+        if !away {
+            return;
+        }
+        loop {
+            tick(Instant::now());
+            delay_ms(TICK_MS).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tini_konrul::encode;
+
+    #[test]
+    fn a_long_queue_is_cut_around_the_current_track() {
+        let paths: Vec<String> = (0..4000).map(|i| format!("/storage/emulated/0/Music/Some Artist/Some Album/{i:04}.flac")).collect();
+        let (cut, index) = fit(paths.clone(), 1000);
+        assert_eq!(cut[index], paths[1000]);
+        let body = encode(&Message::Play(Play {
+            paths: cut.clone(),
+            index,
+            position_ms: u64::MAX,
+            playing: true,
+            shuffle: false,
+            repeat: "all".into(),
+        }));
+        assert!(body.to_string().len() <= 64 * 1024, "{}", body.to_string().len());
+        // (the ones after it first: here they fill it, in order)
+        assert!(cut.len() > 500);
+        assert_eq!((index, cut.as_slice()), (0, &paths[1000..1000 + cut.len()]));
+        // (near the end, the ones before it fill the rest)
+        let (cut, index) = fit(paths.clone(), 3990);
+        assert_eq!(cut.last(), paths.last());
+        assert_eq!(cut[index], paths[3990]);
+        assert!(index > 500);
+        let short: Vec<String> = paths[..10].to_vec();
+        assert_eq!(fit(short.clone(), 3), (short, 3));
+    }
+}

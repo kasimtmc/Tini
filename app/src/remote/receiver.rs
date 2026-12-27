@@ -428,10 +428,10 @@ pub fn send_all(out: Vec<(String, Message)>) {
     }
 }
 
-/// Gives the relay's messages to the receiver (once).
+/// Gives the relay's messages to the receiver and the controller ([`super::dispatch`]), once.
 pub fn start() {
     static STARTED: Once = Once::new();
-    STARTED.call_once(|| relay::on_message(Box::new(receive)));
+    STARTED.call_once(|| relay::on_message(Box::new(super::dispatch)));
 }
 
 /// The receiver's side on the UI thread: the relay's messages given to it, what they ask of the player done, and

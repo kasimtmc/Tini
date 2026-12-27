@@ -21,6 +21,7 @@ pub fn play_all(device: Option<&str>, ids: &[i64], shuffle: bool) {
     if ids.is_empty() {
         return;
     }
+    crate::remote::controller::play_here();
     let p = player();
     if let Some(d) = device {
         p.know(remote_tracks(d, ids));

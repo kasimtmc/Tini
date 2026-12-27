@@ -1,10 +1,12 @@
 //! Now playing: the current track's large cover, title, artist, album (another device's: which one) and format, the seek bar with its times, and
 //! the controls (previous, play/pause, next, shuffle, repeat: off → all → one). The queue's button opens it. Side by
-//! side in a wide window. Over the track's cover, blurred to the screen's edges, when it has one.
+//! side in a wide window. Over the track's cover, blurred to the screen's edges, when it has one. While the music
+//! plays on another device's Tını, the track, the position and play/pause/next/previous/seek are the remote's
+//! ([`controller`]), with a line saying where it plays (or that it is waiting for approval, or lost).
 
 use crate::Res;
-use crate::konrul::{KonrulState, konrul_state};
 use crate::player::player;
+use crate::remote::controller::{self, Output, device_name};
 use crate::library::cover_path;
 use crate::ui::icons;
 use crate::ui::tip::Tip;
@@ -31,9 +33,15 @@ fn act(f: impl Fn(&crate::player::Player)) {
     drain_notices();
 }
 
+/// Does `f` (a control that goes to the remote while there is one), then tells what the player has to.
+fn steer(f: impl Fn()) {
+    f();
+    drain_notices();
+}
+
 #[kompozable]
 pub fn NowPlaying(wide: bool) {
-    let current = player().current();
+    let current = controller::current();
     let ground = current.clone();
     Box(modifier = Modifier.fill_max_size(), content = move || {
         if let Some(t) = ground.clone() {
@@ -140,10 +148,27 @@ fn Details(t: Track) {
     if let Some(device) = player().current_device() {
         Text(
             string_resource_formatted(Res::string::playing_from(), &[&device_name(&device)]),
-            style = typography.body_medium,
+            style = typography.body_medium.clone(),
             color = colors.on_surface_variant,
             max_lines = 1,
             overflow = TextOverflow::Ellipsis,
+        );
+    }
+    if let Output::Remote { device, lost, pending, .. } = controller::output() {
+        let line = if lost {
+            string_resource(Res::string::connection_lost())
+        } else if pending {
+            string_resource_formatted(Res::string::waiting_approval(), &[&device_name(&device)])
+        } else {
+            string_resource_formatted(Res::string::playing_on(), &[&device_name(&device)])
+        };
+        Text(
+            line,
+            style = typography.body_medium,
+            color = if lost { colors.error } else { colors.primary },
+            max_lines = 1,
+            overflow = TextOverflow::Ellipsis,
+            modifier = Modifier.test_tag("remote_line"),
         );
     }
     Text(
@@ -159,19 +184,11 @@ fn Details(t: Track) {
     Controls();
 }
 
-/// Device `id`'s name as Konrul gave it; its id while it is unknown.
-fn device_name(id: &str) -> String {
-    match konrul_state() {
-        KonrulState::Ready(list) => list.into_iter().find(|d| d.id == id).map_or_else(|| id.to_string(), |d| d.name),
-        _ => id.to_string(),
-    }
-}
-
 /// Shuffle, previous, play/pause, next, repeat.
 #[kompozable]
 fn Controls() {
     let p = player();
-    let (playing, shuffle, repeat) = (p.is_playing(), p.shuffle(), p.repeat());
+    let (playing, shuffle, repeat) = (controller::is_playing(), p.shuffle(), p.repeat());
     let colors = MaterialTheme::color_scheme();
     let tint = move |on: bool| if on { colors.primary } else { colors.on_surface_variant };
     Row(
@@ -189,21 +206,21 @@ fn Controls() {
             let name = string_resource(Res::string::previous());
             Tip(name.clone(), move || {
                 let name = name.clone();
-                IconButton(on_click = || act(|p| p.previous()), modifier = Modifier.size(56.dp()), content = move || {
+                IconButton(on_click = || steer(controller::previous), modifier = Modifier.size(56.dp()), content = move || {
                     VectorIcon(icons::skip_back(), Some(name.clone()), modifier = Modifier.size(36.dp()));
                 });
             });
             let name = play_pause_name(playing);
             Tip(name.clone(), move || {
                 let name = name.clone();
-                FilledIconButton(on_click = || act(|p| p.toggle()), modifier = Modifier.size(72.dp()), content = move || {
+                FilledIconButton(on_click = || steer(controller::toggle), modifier = Modifier.size(72.dp()), content = move || {
                     PlayPauseIcon(playing, 36.dp(), name.clone());
                 });
             });
             let name = string_resource(Res::string::next());
             Tip(name.clone(), move || {
                 let name = name.clone();
-                IconButton(on_click = || act(|p| p.next()), modifier = Modifier.size(56.dp()), content = move || {
+                IconButton(on_click = || steer(controller::next), modifier = Modifier.size(56.dp()), content = move || {
                     VectorIcon(icons::skip_forward(), Some(name.clone()), modifier = Modifier.size(36.dp()));
                 });
             });

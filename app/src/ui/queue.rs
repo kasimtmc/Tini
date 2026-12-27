@@ -147,7 +147,7 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
             Row(
                 modifier = base
                     .clickable(on_click = move || {
-                        player().jump(index);
+                        crate::remote::controller::jump(index);
                         drain_notices();
                     })
                     .padding_sides(start = 16.dp(), top = 8.dp(), bottom = 8.dp(), end = 4.dp()),

@@ -6,8 +6,10 @@
 //! 25 s. A device is read once per app run; the page's refresh reads it again from offset 0 (Konrul's "look again").
 //!
 //! [`relay`]: what this Tını says to another device's Tını through Konrul's app-message relay; [`receiver`]: this
-//! Tını playing what another one sends it; [`trust`]: which devices may.
+//! Tını playing what another one sends it; [`trust`]: which devices may; [`controller`]: this Tını handing music to
+//! another one and steering it. [`dispatch`] gives each message to the side it is for.
 
+pub mod controller;
 pub mod receiver;
 pub mod relay;
 pub mod trust;
@@ -18,8 +20,22 @@ use kompoz::prelude::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tini_konrul::{Page, Reason, RemoteTrack, page, reason};
+use tini_konrul::{Message, Page, Reason, RemoteTrack, page, reason};
 use tini_library::Library;
+
+/// A message from another device's Tını, given to the side it is for (on the relay's thread): what a remote this
+/// Tını plays on answers (`state`, `ack`) to the controller; what a controller sends (`play`, `control`, `take_back`)
+/// to the receiver; `bye` to both (each takes it only from its own peer).
+pub fn dispatch(incoming: relay::Incoming) {
+    match incoming.message {
+        Message::State(_) | Message::Ack(_) => controller::receive(incoming),
+        Message::Bye => {
+            controller::receive(incoming.clone());
+            receiver::receive(incoming);
+        }
+        Message::Play(_) | Message::Control(_) | Message::TakeBack => receiver::receive(incoming),
+    }
+}
 
 /// A device's music, as far as it was read.
 #[derive(Clone)]

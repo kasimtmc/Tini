@@ -2,10 +2,14 @@
 //! thumb; the elapsed and total times under it, in tabular digits. Dragged, the thumb and the elapsed time follow the
 //! finger, and the player seeks once it is let go.
 //!
+//! While the music plays on another device's Tını, its position (moved on between its states), duration and seek
+//! are the remote's ([`controller`]).
+//!
 //! The position moves without a change of the player's state: [`live_position`] reads it every 500 ms while it
 //! plays, in the small composables that show it (the seek bar, the mini player's line), so only they recompose.
 
 use crate::player::player;
+use crate::remote::controller;
 use kompoz::prelude::*;
 use kompoz::ui::draw::DrawScope;
 use std::rc::Rc;
@@ -31,13 +35,13 @@ pub fn live_position() -> u64 {
 #[kompozable]
 fn position_state() -> MutableState<u64> {
     let p = player();
-    let playing = p.is_playing();
-    let revision = p.revision();
-    let shown = remember(|| mutable_state_of(player().position_ms()));
+    let playing = controller::is_playing();
+    let revision = (p.revision(), controller::revision());
+    let shown = remember(|| mutable_state_of(controller::position_ms()));
     let set = shown.clone();
     LaunchedEffect((playing, revision), async move {
         loop {
-            set.set(player().position_ms());
+            set.set(controller::position_ms());
             if !playing {
                 break;
             }
@@ -63,7 +67,7 @@ pub fn tabular(style: TextStyle) -> TextStyle {
 /// The current track's seek bar and times.
 #[kompozable]
 pub fn SeekBar(modifier: Modifier) {
-    let duration = player().duration_ms();
+    let duration = controller::duration_ms();
     let shown = position_state();
     let position = shown.get();
     // (where the finger has the thumb, while dragging)
@@ -108,9 +112,8 @@ pub fn SeekBar(modifier: Modifier) {
             modifier = Modifier.fill_max_width().test_tag("seek_bar"),
             on_value_change_finished = Some(Rc::new(move || {
                 if let Some(f) = letting_go.peek() {
-                    let p = player();
-                    let ms = (f as f64 * p.duration_ms() as f64) as u64;
-                    p.seek(ms);
+                    let ms = (f as f64 * controller::duration_ms() as f64) as u64;
+                    controller::seek(ms);
                     // (the thumb stays where it was let go, not back at the old position until the next read)
                     sought.set(ms);
                 }
@@ -132,7 +135,7 @@ pub fn SeekBar(modifier: Modifier) {
 /// A thin line of how far the current track is (the mini player's).
 #[kompozable]
 pub fn ProgressLine(modifier: Modifier) {
-    let duration = player().duration_ms();
+    let duration = controller::duration_ms();
     let f = fraction(live_position(), duration);
     let colors = MaterialTheme::color_scheme();
     Canvas(modifier, on_draw = move |s: &mut DrawScope| {

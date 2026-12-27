@@ -585,6 +585,24 @@ impl Player {
         i.track(id).map(|t| Shown { uri: t.uri.clone(), mime: t.mime.clone(), name: t.name.clone() })
     }
 
+    /// Remote track `id` as the player was told of it ([`Player::know`]): its device and that device's own path.
+    pub fn remote_track(&self, id: i64) -> Option<RemoteTrack> {
+        self.inner.borrow().remote.get(&id).map(|(r, _)| r.clone())
+    }
+
+    /// Makes queue entry `index` current at `position_ms`, playing or paused: the music taken back from another
+    /// device's Tını, where it was there. Nothing for an index outside the queue.
+    pub fn resume_at(&self, index: usize, position_ms: u64, play: bool) {
+        let id = {
+            let mut i = self.inner.borrow_mut();
+            i.run.clear();
+            i.queue.jump(index)
+        };
+        if let Some(id) = id {
+            self.load(id, play, (position_ms > 0).then_some(position_ms));
+        }
+    }
+
     /// Remote tracks the queue may hold (another device's, before they are played or queued).
     pub fn know(&self, tracks: Vec<RemoteTrack>) {
         let mut i = self.inner.borrow_mut();

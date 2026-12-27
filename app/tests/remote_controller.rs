@@ -1,0 +1,583 @@
+//! The controller: this Tını handing another device's tracks to that device's own Tını and becoming its remote
+//! control, against a fake Konrul (`support/fake_relay.rs`). This process is device `a`; the remote is `b` (`c` another
+//! paired device with Tını, `d` one without). What `a` sends is read from the fake's `apps.send` calls; what `b`
+//! answers is handed to the dispatcher directly (as the relay's thread would). Time is given to `tick`, so the
+//! 10 s, 20 s and 60 s waits pass at once. The tests share the process's controller: one at a time.
+
+#[path = "support/fake_relay.rs"]
+#[allow(dead_code)]
+mod fake_relay;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use serde_json::json;
+use tini::konrul::{KonrulState, set_konrul_state};
+use tini::player::{Backend, BackendState, Player, install_player, player};
+use tini::remote::controller::{self, Notice, Output};
+use tini::remote::relay::{self, Incoming};
+use tini::remote::{dispatch, receiver, trust};
+use tini::ui::shell::{Message as Shown, waiting_message};
+use tini_konrul::{Ack, Action, Control, Device, Message, Play, RemoteTrack, State, decode, remote_id};
+use tini_library::{Library, Track};
+
+const LENGTH: u64 = 200_000;
+
+fn one() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct FakeState {
+    state: BackendState,
+    position: u64,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<FakeState>>);
+
+impl Backend for Fake {
+    fn open(&self, _uri: &str) {
+        let mut s = self.0.borrow_mut();
+        s.position = 0;
+        s.state = BackendState::Playing;
+    }
+    fn play(&self) {
+        let mut s = self.0.borrow_mut();
+        if matches!(s.state, BackendState::Paused) {
+            s.state = BackendState::Playing;
+        }
+    }
+    fn pause(&self) {
+        let mut s = self.0.borrow_mut();
+        if matches!(s.state, BackendState::Playing | BackendState::Buffering) {
+            s.state = BackendState::Paused;
+        }
+    }
+    fn seek(&self, ms: u64) {
+        self.0.borrow_mut().position = ms;
+    }
+    fn state(&self) -> BackendState {
+        self.0.borrow().state.clone()
+    }
+    fn position_ms(&self) -> u64 {
+        self.0.borrow().position
+    }
+    fn duration_ms(&self) -> u64 {
+        LENGTH
+    }
+}
+
+/// This device's own track `id`.
+fn local(id: i64) -> Track {
+    Track {
+        id,
+        uri: format!("file:///music/{id}.flac"),
+        path: format!("music/{id}.flac"),
+        name: format!("{id}.flac"),
+        mime: "audio/flac".into(),
+        title: format!("Local {id}"),
+        duration_ms: LENGTH,
+        ..Track::default()
+    }
+}
+
+/// `device`'s track at `path` (its own path, as Konrul's `media.list` gives it).
+fn remote(device: &str, path: &str) -> RemoteTrack {
+    RemoteTrack {
+        device: device.into(),
+        item: json!(path),
+        path: path.into(),
+        name: path.rsplit('/').next().unwrap().into(),
+        size: 1,
+        title: format!("Remote {path}"),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        track: 1,
+        duration_ms: LENGTH,
+    }
+}
+
+const X: &str = "/storage/emulated/0/Music/x.flac";
+const Y: &str = "/home/c/Music/y.flac";
+const Z: &str = "/storage/emulated/0/Music/z.flac";
+
+/// The fake as device `a` (`c` paired with Tını, `d` paired without), the devices named, the controller fresh, a
+/// player of the test's own installed as the app's.
+fn setup(test: &str) -> (&'static fake_relay::FakeRelay, Fake) {
+    // (an earlier test's sends done before the world is made anew)
+    controller::settle();
+    let fake = fake_relay::install();
+    fake.as_device("a");
+    {
+        let mut w = fake.world();
+        w.devices.insert("c".into(), fake_relay::Device { paired: true, online: true, tini: true, running: true, ..Default::default() });
+        w.devices.insert("d".into(), fake_relay::Device { paired: true, online: true, tini: false, ..Default::default() });
+    }
+    relay::forget();
+    controller::reset();
+    receiver::reset();
+    trust::reset();
+    let device = |id: &str, name: &str| Device { id: id.into(), name: name.into(), platform: "android".into(), online: true, takes_fling: false };
+    set_konrul_state(KonrulState::Ready(vec![device("b", "Phone"), device("c", "Tablet"), device("d", "Laptop")]));
+    tini::library::install_library(Library::new(vec![local(1), local(2)]));
+    let root = std::env::temp_dir().join(format!("tini-controller-test-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (data, cache): (PathBuf, PathBuf) = (root.join("data"), root.join("cache"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    let backend = Fake::default();
+    let p = Player::with_backend(Box::new(backend.clone()), data, cache);
+    p.library_reloaded(Arc::new(Library::new(vec![local(1), local(2)])));
+    install_player(p);
+    (fake, backend)
+}
+
+/// A mixed queue: a local track, `b`'s x, `c`'s y, `b`'s z, a local track; `start` current, playing, its stream
+/// opened when it is another device's, at `position`.
+fn mixed_queue(start: usize, position: u64) {
+    let p = player();
+    let known = vec![remote("b", X), remote("c", Y), remote("b", Z)];
+    let ids = vec![1, remote_id("b", X), remote_id("c", Y), remote_id("b", Z), 2];
+    p.know(known);
+    p.play_list(ids, start);
+    if let Some(r) = p.pending_stream() {
+        p.stream_ready(r.generation, Ok("http://127.0.0.1/stream".into()));
+    }
+    p.seek(position);
+    p.tick();
+}
+
+/// What this device sent so far, to whom.
+fn sent(fake: &fake_relay::FakeRelay) -> Vec<(String, Message)> {
+    controller::settle();
+    fake.calls("apps.send")
+        .iter()
+        .map(|c| (c["params"]["device"].as_str().unwrap().to_string(), decode(&c["params"]["body"]).expect("a message")))
+        .collect()
+}
+
+/// `message` from `device`, as the relay's thread hands it on.
+fn from(device: &str, message: Message) {
+    dispatch(Incoming { device: device.into(), message, received: Instant::now() });
+}
+
+fn ack_ok() -> Message {
+    Message::Ack(Ack { ok: true, pending: false, error: None })
+}
+
+fn ack_error(code: &str) -> Message {
+    Message::Ack(Ack { ok: false, pending: false, error: Some(code.into()) })
+}
+
+fn state(path: &str, position_ms: u64, playing: bool) -> Message {
+    Message::State(State {
+        path: path.into(),
+        title: "Remote title".into(),
+        artist: "Remote artist".into(),
+        album: "Remote album".into(),
+        duration_ms: LENGTH,
+        position_ms,
+        playing,
+        volume: 0.8,
+        at_ms: 1,
+    })
+}
+
+fn control(action: Action, position_ms: Option<u64>, volume: Option<f32>) -> Message {
+    Message::Control(Control { action, position_ms, volume })
+}
+
+fn remote_output(lost: bool, pending: bool) -> impl Fn(&Output) -> bool {
+    move |o| matches!(o, Output::Remote { device, lost: l, pending: p, .. } if device == "b" && *l == lost && *p == pending)
+}
+
+/// `b`'s z handed to `b` and accepted; what was sent is cleared from the count `sent` reads from.
+fn remote_session(fake: &fake_relay::FakeRelay) -> usize {
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    from("b", ack_ok());
+    sent(fake).len()
+}
+
+#[test]
+fn handoff_sends_that_devices_tracks_only() {
+    let _one = one();
+    let (fake, _) = setup("handoff");
+    mixed_queue(3, 42_000);
+    assert!(player().is_playing());
+    controller::choose(Some("b".into()));
+    let s = sent(fake);
+    let play = Message::Play(Play {
+        paths: vec![X.into(), Z.into()],
+        index: 1,
+        position_ms: 42_000,
+        playing: true,
+        shuffle: false,
+        repeat: "off".into(),
+    });
+    assert_eq!(s, vec![("b".to_string(), play)]);
+    // (Tını opened there if it isn't running)
+    assert_eq!(fake.calls("apps.send")[0]["params"]["open"], true);
+    // (the local queue as it was, silent)
+    let p = player();
+    assert_eq!(p.queue_ids(), vec![1, remote_id("b", X), remote_id("c", Y), remote_id("b", Z), 2]);
+    assert_eq!(p.current_index(), Some(3));
+    assert!(!p.is_playing());
+    assert!(remote_output(false, false)(&controller::output()));
+}
+
+#[test]
+fn state_drives_now_playing() {
+    let _one = one();
+    let (fake, _) = setup("state");
+    remote_session(fake);
+    let before = Instant::now();
+    from("b", state(Z, 10_000, true));
+    let after = Instant::now();
+    match controller::output() {
+        Output::Remote { state: Some(s), lost: false, pending: false, .. } => assert_eq!(s.title, "Remote title"),
+        other => panic!("{other:?}"),
+    }
+    let t = controller::current().expect("a track");
+    assert_eq!((t.title.as_str(), t.artist.as_deref(), t.id), ("Remote title", Some("Remote artist"), remote_id("b", Z)));
+    assert!(controller::is_playing());
+    assert_eq!(controller::duration_ms(), LENGTH);
+    assert!((controller::volume() - 0.8).abs() < 1e-6);
+    // (interpolated between states, from when it came)
+    let at = controller::position_at(before + Duration::from_secs(3)).unwrap();
+    let late = after.duration_since(before).as_millis() as u64 + 1;
+    assert!((13_000 - late..=13_000).contains(&at), "{at}");
+    // (paused: it stays)
+    from("b", state(Z, 50_000, false));
+    assert_eq!(controller::position_at(Instant::now() + Duration::from_secs(10)), Some(50_000));
+    assert!(!controller::is_playing());
+    // (a song changed there that this queue doesn't have: shown from the state)
+    from("b", state("/storage/emulated/0/Other/w.flac", 0, true));
+    assert_eq!(controller::current().unwrap().id, remote_id("b", "/storage/emulated/0/Other/w.flac"));
+    // (the local player untouched)
+    assert!(!player().is_playing());
+    assert_eq!(player().current_index(), Some(3));
+}
+
+#[test]
+fn controls_go_to_the_remote() {
+    let _one = one();
+    let (fake, _) = setup("controls");
+    let n = remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    controller::toggle();
+    assert!(!controller::is_playing(), "shown paused at once");
+    controller::toggle();
+    controller::next();
+    controller::previous();
+    controller::seek(70_000);
+    let at = controller::position_at(Instant::now()).unwrap();
+    assert!((70_000..70_500).contains(&at), "{at}");
+    controller::set_volume(0.3);
+    let s = sent(fake);
+    let to_b: Vec<Message> = s[n..].iter().map(|(d, m)| { assert_eq!(d, "b"); m.clone() }).collect();
+    assert_eq!(
+        to_b,
+        vec![
+            control(Action::Pause, None, None),
+            control(Action::Play, None, None),
+            control(Action::Next, None, None),
+            control(Action::Previous, None, None),
+            control(Action::Seek, Some(70_000), None),
+            control(Action::Volume, None, Some(0.3)),
+        ]
+    );
+    // (nothing done here)
+    assert!(!player().is_playing());
+    assert_eq!(player().current_index(), Some(3));
+    // (a send that fails tears nothing down: a locked phone, Konrul away a moment)
+    fake.world().send_error = Some("device_offline".into());
+    controller::toggle();
+    sent(fake);
+    assert!(remote_output(false, false)(&controller::output()));
+}
+
+#[test]
+fn no_ack_in_10s_stays_here() {
+    let _one = one();
+    let (fake, _) = setup("no-ack");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    let now = Instant::now();
+    controller::tick(now + Duration::from_secs(9));
+    assert!(remote_output(false, false)(&controller::output()));
+    controller::tick(now + Duration::from_secs(11));
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(waiting_message(), Some(Shown::Remote(Notice::Unreachable)));
+    controller::apply(player());
+    assert!(player().is_playing(), "playback stays here");
+    assert_eq!(player().current_index(), Some(3));
+    // (a late start there is called off)
+    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Message::Bye)));
+    // (an ack after giving up changes nothing)
+    from("b", ack_ok());
+    assert_eq!(controller::output(), Output::Here);
+}
+
+#[test]
+fn unreachable_device_stays_here() {
+    let _one = one();
+    let (fake, _) = setup("unreachable");
+    fake.world().devices.get_mut("b").unwrap().online = false;
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(waiting_message(), Some(Shown::Remote(Notice::Unreachable)));
+    controller::apply(player());
+    assert!(player().is_playing());
+}
+
+#[test]
+fn pending_then_no_answer_in_60s() {
+    let _one = one();
+    let (fake, _) = setup("pending");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    from("b", Message::Ack(Ack { ok: false, pending: true, error: None }));
+    assert!(remote_output(false, true)(&controller::output()));
+    let now = Instant::now();
+    // (asking takes longer than an ack: no failure at 10 s)
+    controller::tick(now + Duration::from_secs(30));
+    assert!(remote_output(false, true)(&controller::output()));
+    controller::tick(now + Duration::from_secs(61));
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(waiting_message(), Some(Shown::Remote(Notice::NoAnswer)));
+    // (the question there let go: a late "Allow" won't start it)
+    assert_eq!(sent(fake).last(), Some(&("b".to_string(), Message::Bye)));
+    controller::apply(player());
+    assert!(player().is_playing());
+}
+
+#[test]
+fn pending_then_allowed_plays_there() {
+    let _one = one();
+    let (fake, _) = setup("allowed");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    from("b", Message::Ack(Ack { ok: false, pending: true, error: None }));
+    controller::tick(Instant::now() + Duration::from_secs(40));
+    from("b", ack_ok());
+    assert!(remote_output(false, false)(&controller::output()));
+    controller::apply(player());
+    assert!(!player().is_playing());
+}
+
+#[test]
+fn refused_shows_not_allowed() {
+    let _one = one();
+    let (fake, _) = setup("refused");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    from("b", ack_error("refused"));
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(waiting_message(), Some(Shown::Remote(Notice::NotAllowed("b".into()))));
+    controller::apply(player());
+    assert!(player().is_playing());
+}
+
+#[test]
+fn missing_shows_remote_track_missing() {
+    let _one = one();
+    let (fake, _) = setup("missing");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    sent(fake);
+    from("b", ack_error("missing"));
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(waiting_message(), Some(Shown::Remote(Notice::TrackMissing)));
+}
+
+#[test]
+fn lost_after_20s_silence() {
+    let _one = one();
+    let (fake, _) = setup("lost");
+    remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    let now = Instant::now();
+    controller::tick(now + Duration::from_secs(15));
+    assert!(remote_output(false, false)(&controller::output()));
+    controller::tick(now + Duration::from_secs(21));
+    assert!(remote_output(true, false)(&controller::output()));
+    // (the music plays on there, as far as anyone here knows; it comes back with the next state)
+    from("b", state(Z, 40_000, true));
+    assert!(remote_output(false, false)(&controller::output()));
+}
+
+#[test]
+fn lost_remote_can_be_taken_back() {
+    let _one = one();
+    let (fake, _) = setup("lost-back");
+    let n = remote_session(fake);
+    from("b", state(Z, 30_000, true));
+    controller::tick(Instant::now() + Duration::from_secs(25));
+    assert!(remote_output(true, false)(&controller::output()));
+    // (Konrul gone: nothing gets through)
+    fake.world().send_error = Some("device_offline".into());
+    controller::choose(None);
+    assert_eq!(controller::output(), Output::Here, "never waits on a lost device");
+    controller::apply(player());
+    let p = player();
+    assert_eq!(p.current_index(), Some(3));
+    assert!(p.is_playing());
+    assert!((30_000..31_000).contains(&p.position_ms()), "{}", p.position_ms());
+    // (asked to stop there anyway, in case it hears)
+    controller::settle();
+    let calls = fake.calls("apps.send");
+    assert_eq!(decode(&calls[n]["params"]["body"]), Some(Message::TakeBack));
+}
+
+#[test]
+fn take_back_resumes_here_at_remote_position() {
+    let _one = one();
+    let (fake, _) = setup("take-back");
+    let n = remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    controller::choose(None);
+    assert_eq!(sent(fake)[n..], [("b".to_string(), Message::TakeBack)]);
+    // (waiting for its last state)
+    assert!(matches!(controller::output(), Output::Remote { .. }));
+    // (the song was changed there to x meanwhile)
+    from("b", state(X, 77_000, true));
+    assert_eq!(controller::output(), Output::Here);
+    controller::apply(player());
+    let p = player();
+    assert_eq!(p.current_index(), Some(1));
+    assert_eq!(p.position_ms(), 77_000);
+    assert!(p.is_playing());
+    assert_eq!(p.queue_ids().len(), 5);
+}
+
+#[test]
+fn take_back_without_an_answer_resumes_from_the_last_state() {
+    let _one = one();
+    let (fake, _) = setup("take-back-silent");
+    remote_session(fake);
+    from("b", state(Z, 10_000, false));
+    controller::choose(None);
+    sent(fake);
+    controller::tick(Instant::now() + Duration::from_secs(6));
+    assert_eq!(controller::output(), Output::Here);
+    controller::apply(player());
+    let p = player();
+    assert_eq!((p.current_index(), p.position_ms(), p.is_playing()), (Some(3), 10_000, false));
+}
+
+#[test]
+fn local_play_ends_remote() {
+    let _one = one();
+    let (fake, _) = setup("local-play");
+    let n = remote_session(fake);
+    from("b", state(Z, 10_000, true));
+    controller::play_here();
+    player().play_list(vec![1, 2], 0);
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(
+        sent(fake)[n..],
+        [("b".to_string(), control(Action::Pause, None, None)), ("b".to_string(), Message::Bye)]
+    );
+    controller::apply(player());
+    let p = player();
+    assert_eq!(p.current().map(|t| t.id), Some(1));
+    assert!(p.is_playing());
+    // (the controls are this device's again)
+    controller::toggle();
+    assert!(!p.is_playing());
+}
+
+#[test]
+fn bye_returns_to_this_device_paused() {
+    let _one = one();
+    let (fake, _) = setup("bye");
+    remote_session(fake);
+    from("b", state(X, 5_000, false));
+    // (another device's bye is not this remote's)
+    from("c", Message::Bye);
+    assert!(remote_output(false, false)(&controller::output()));
+    from("b", Message::Bye);
+    assert_eq!(controller::output(), Output::Here);
+    controller::apply(player());
+    let p = player();
+    assert!(!p.is_playing(), "nothing plays here by surprise");
+    assert_eq!((p.current_index(), p.position_ms()), (Some(1), 5_000));
+}
+
+#[test]
+fn jump_in_the_queue_goes_to_the_remote() {
+    let _one = one();
+    let (fake, _) = setup("jump");
+    let n = remote_session(fake);
+    controller::jump(1);
+    let s = sent(fake);
+    match &s[n..] {
+        [(d, Message::Play(p))] => {
+            assert_eq!(d, "b");
+            assert_eq!((p.paths.clone(), p.index, p.position_ms), (vec![X.to_string(), Z.to_string()], 0, 0));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(remote_output(false, false)(&controller::output()));
+    // (a local entry: played here, the remote let go)
+    controller::jump(0);
+    assert_eq!(controller::output(), Output::Here);
+    assert_eq!(player().current().map(|t| t.id), Some(1));
+}
+
+#[test]
+fn choices_only_for_that_devices_track() {
+    let _one = one();
+    let (fake, _) = setup("choices");
+    // (a local track: none)
+    mixed_queue(0, 0);
+    controller::choices();
+    controller::settle();
+    assert!(controller::choices().is_empty());
+    // (b's track: b)
+    player().jump(3);
+    controller::choices();
+    controller::settle();
+    assert_eq!(controller::choices(), vec![("b".to_string(), "Phone".to_string())]);
+    // (c offline: none)
+    fake.world().devices.get_mut("c").unwrap().online = false;
+    player().jump(2);
+    controller::choices();
+    controller::settle();
+    assert!(controller::choices().is_empty());
+    // (d without Tını: none)
+    player().know(vec![remote("d", "/d/q.flac")]);
+    player().play_list(vec![remote_id("d", "/d/q.flac")], 0);
+    controller::choices();
+    controller::settle();
+    assert!(controller::choices().is_empty());
+}
+
+#[test]
+fn receivers_messages_still_reach_the_receiver() {
+    let _one = one();
+    let (fake, _) = setup("dispatch");
+    trust::remember("c", true);
+    tini::library::install_library(Library::new(vec![local(1), local(2)]));
+    // (a controller's play: the receiver's, whatever this Tını controls)
+    from("c", Message::Play(Play { paths: vec!["/music/1.flac".into()], index: 0, position_ms: 0, playing: true, shuffle: false, repeat: "off".into() }));
+    assert_eq!(receiver::controller(), Some("c".into()));
+    assert_eq!(controller::output(), Output::Here);
+    // (a state from a device this one doesn't control: ignored)
+    from("c", state(Z, 1, true));
+    assert_eq!(controller::output(), Output::Here);
+    from("c", Message::Bye);
+    assert_eq!(receiver::controller(), None);
+    let _ = sent(fake);
+}

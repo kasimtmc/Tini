@@ -157,6 +157,8 @@ pub enum Message {
     AddedTo(String),
     /// A tags edit was refused or failed.
     Tags(crate::tags::TagsMessage),
+    /// The music couldn't go to another device's Tını.
+    Remote(crate::remote::controller::Notice),
 }
 
 /// The message to show, numbered (the same message twice shows twice); none once it has shown.
@@ -217,6 +219,19 @@ fn message_text(m: Message) -> String {
         Message::AddedTo(name) => string_resource_formatted(Res::string::playlist_added(), &[&name]),
         Message::Tags(crate::tags::TagsMessage::Refused) => string_resource(Res::string::tags_refused()),
         Message::Tags(crate::tags::TagsMessage::Failed) => string_resource(Res::string::tags_failed()),
+        Message::Remote(n) => remote_text(n),
+    }
+}
+
+/// The text of a handoff's failure, in the user's language.
+#[kompozable]
+fn remote_text(n: crate::remote::controller::Notice) -> String {
+    use crate::remote::controller::{Notice, device_name};
+    match n {
+        Notice::Unreachable => string_resource(Res::string::remote_unreachable()),
+        Notice::NoAnswer => string_resource(Res::string::no_answer()),
+        Notice::NotAllowed(device) => string_resource_formatted(Res::string::not_allowed_by(), &[&device_name(&device)]),
+        Notice::TrackMissing => string_resource(Res::string::remote_track_missing()),
     }
 }
 
@@ -329,7 +344,7 @@ pub fn window_key(event: &kompoz::ui::input::KeyEvent) -> bool {
         return false;
     }
     if event.r#type == KeyEventType::KeyDown {
-        p.toggle();
+        crate::remote::controller::toggle();
         drain_notices();
     }
     true
