@@ -89,8 +89,9 @@
             android:name=".QuestionAnswerReceiver"
             android:exported="false" />
 
-        <!-- Konrul's message from another device's Tını while Tını isn't running: an explicit broadcast that starts
-             the process and carries the message, only Konrul may send it (its permission, which it declares). -->
+        <!-- Konrul's message from another device's Tını while Tını isn't running, when it couldn't start
+             PlaybackService with it: an explicit broadcast that starts the process and carries the message, only
+             Konrul may send it. -->
         <receiver
             android:name=".AppMessageReceiver"
             android:exported="true"
@@ -100,11 +101,18 @@
             </intent-filter>
         </receiver>
 
-        <!-- Keeps the process while Tını plays for another device's Tını with no screen (KompozR's KompozService). -->
+        <!-- Keeps the process while Tını plays for another device's Tını with no screen (KompozR's KompozService).
+             Konrul finds it by its action and starts it with the message (startForegroundService from Konrul's
+             process, which Android allows where it wouldn't allow Tını in the background); only Konrul may. -->
         <service
             android:name=".PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            android:permission="com.plyg.permission.AIRLINK_API">
+            <intent-filter>
+                <action android:name="com.plyg.airlink.action.APP_MESSAGE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name="dev.kompozr.media.session.KompozPlaybackService"

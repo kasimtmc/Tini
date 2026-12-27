@@ -945,18 +945,26 @@ object TiniBridge {
         private set
 
     /**
-     * Rust plays for a controller (`on`), or no longer: the foreground service started, or stopped. Android may refuse
-     * to start it while Tını is in the background (logged; the music plays on as long as Android lets the process
-     * be). From any thread.
+     * Rust plays for a controller (`on`), or no longer: the foreground service started, or stopped once it is in the
+     * foreground. Android may refuse Tını the start while it is in the background (logged; the music plays on as long
+     * as Android lets the process be; Konrul's own start of the service is the one it allows). From any thread.
      */
     fun serve(on: Boolean) {
         serving = on
         if (!::app.isInitialized) return
-        if (on) startPlayback(app) else app.stopService(Intent(app, PlaybackService::class.java))
+        // (on the main thread, in order: a stop never overtakes the start before it)
+        Handler(Looper.getMainLooper()).post {
+            if (on) {
+                PlaybackService.started()
+                startPlayback(app)
+            } else if (!serving) {
+                PlaybackService.stop()
+            }
+        }
     }
 
     /** The foreground service started, if Android lets Tını start it now (its refusal logged, by its class only). */
-    fun startPlayback(context: Context) {
+    private fun startPlayback(context: Context) {
         try {
             context.startForegroundService(Intent(context, PlaybackService::class.java))
         } catch (e: Exception) {

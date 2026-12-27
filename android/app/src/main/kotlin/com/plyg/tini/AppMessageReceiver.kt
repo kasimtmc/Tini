@@ -6,28 +6,37 @@ import android.content.Intent
 import dev.kompozr.KompozRuntime
 
 /**
- * Konrul's message from another device's Tını while Tını isn't running (Konrul's relay, `open`): an explicit broadcast
- * that only Konrul may send (AIRLINK_API, which it declares) and that starts the process and carries the message
- * itself. KompozR's runtime and the bridge are started without a screen, the foreground service is started while
- * Android may let it be (it stops by itself unless Rust plays for the sender), and the message goes to Rust, which
- * handles it as one read from Konrul's events. Nothing of the message is logged.
+ * Konrul's message from another device's Tını while Tını isn't running (Konrul's relay, `open`), when Konrul couldn't
+ * start [PlaybackService] with it (Android refused it the background start) or is a Konrul that only broadcasts: an
+ * explicit broadcast that only Konrul may send (AIRLINK_API) and that starts the process and carries the message
+ * itself. Rust gets it as one read from Konrul's events, and starts the foreground service itself once it plays for
+ * the sender (which Android may refuse in the background on 12 and later). Nothing of the message is logged.
  */
 class AppMessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_APP_MESSAGE) return
-        val device = intent.getStringExtra(EXTRA_DEVICE)?.takeIf { it.isNotEmpty() } ?: return
-        val sender = intent.getStringExtra(EXTRA_APP)?.takeIf { it.isNotEmpty() } ?: return
-        val body = intent.getStringExtra(EXTRA_BODY)?.takeIf { it.isNotEmpty() } ?: return
-        KompozRuntime.ensureStarted(context)
-        TiniBridge.start(context)
-        TiniBridge.startPlayback(context)
-        TiniBridge.message(device, sender, body)
+        deliver(context, intent)
     }
 
-    private companion object {
+    companion object {
         const val ACTION_APP_MESSAGE = "com.plyg.airlink.action.APP_MESSAGE"
-        const val EXTRA_DEVICE = "com.plyg.airlink.extra.DEVICE"
-        const val EXTRA_APP = "com.plyg.airlink.extra.APP"
-        const val EXTRA_BODY = "com.plyg.airlink.extra.BODY"
+        private const val EXTRA_DEVICE = "com.plyg.airlink.extra.DEVICE"
+        private const val EXTRA_APP = "com.plyg.airlink.extra.APP"
+        private const val EXTRA_BODY = "com.plyg.airlink.extra.BODY"
+
+        /**
+         * Konrul's APP_MESSAGE `intent` (its broadcast, or its start of [PlaybackService]) handed to Rust: KompozR's
+         * runtime and the bridge started first, with no screen if there is none. False (nothing done) for another
+         * action or a missing extra. On the main thread.
+         */
+        fun deliver(context: Context, intent: Intent): Boolean {
+            if (intent.action != ACTION_APP_MESSAGE) return false
+            val device = intent.getStringExtra(EXTRA_DEVICE)?.takeIf { it.isNotEmpty() } ?: return false
+            val sender = intent.getStringExtra(EXTRA_APP)?.takeIf { it.isNotEmpty() } ?: return false
+            val body = intent.getStringExtra(EXTRA_BODY)?.takeIf { it.isNotEmpty() } ?: return false
+            KompozRuntime.ensureStarted(context)
+            TiniBridge.start(context)
+            TiniBridge.message(device, sender, body)
+            return true
+        }
     }
 }
