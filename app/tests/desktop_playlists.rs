@@ -14,12 +14,30 @@ use tini::platform::{Written, bridge, install_bridge};
 use tini::playlists::{self, Cover};
 use tini_library::{Library, Track};
 
+/// The test's root folder, removed when the process ends (its tests done, passed or not).
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+extern "C" fn remove_root() {
+    if let Some(root) = ROOT.get() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// `root` made the test's root folder, removed when the process ends.
+fn remove_at_exit(root: &Path) {
+    if ROOT.set(root.to_path_buf()).is_ok() {
+        // SAFETY: a plain function of no arguments registered once; it only removes the test's own folder.
+        unsafe { libc::atexit(remove_root) };
+    }
+}
+
 /// The test's home (made once, the environment pointed at it, the desktop's bridge installed).
 fn home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
         let root = std::env::temp_dir().join(format!("tini-desktop-playlists-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        remove_at_exit(&root);
         let home = root.join("home");
         std::fs::create_dir_all(home.join(".config")).unwrap();
         let home = home.canonicalize().unwrap();

@@ -18,12 +18,28 @@ use tini::platform::desktop::watch::Watcher;
 use tini::tags::{self, Edit};
 use tini_library::Track;
 
-/// A fresh folder of one test.
-fn folder(test: &str) -> PathBuf {
+/// A fresh folder of one test (its real path), removed when the test is done with it.
+fn folder(test: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("tini-scan-test-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    Scratch(dir.canonicalize().unwrap())
+}
+
+/// A test's folder, removed when dropped (passed or not).
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn data(name: &str) -> PathBuf {

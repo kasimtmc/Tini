@@ -347,12 +347,27 @@ mod tests {
         assert_eq!(trash_name(".hidden", 3), ".hidden (3)");
     }
 
-    /// A folder of one test.
-    fn folder(name: &str) -> PathBuf {
+    /// A folder of one test, removed when dropped (passed or not).
+    fn folder(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("tini-files-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        Scratch(dir)
+    }
+
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[cfg(unix)]
@@ -360,7 +375,8 @@ mod tests {
     fn a_file_on_another_disk_than_the_trash_stays() {
         // (a file on another file system than the trash: /dev/shm's memory one, where there is one apart)
         use std::os::unix::fs::MetadataExt;
-        let trash = folder("other-disk").join("Trash");
+        let dir = folder("other-disk");
+        let trash = dir.join("Trash");
         let shm = Path::new("/dev/shm");
         let apart = shm.is_dir()
             && std::fs::metadata(shm).map(|m| m.dev()).ok() != std::fs::metadata(trash.parent().unwrap()).map(|m| m.dev()).ok();
@@ -395,7 +411,8 @@ mod tests {
 
     #[test]
     fn writes_at_once_each_have_their_own_temporary_file() {
-        let file = folder("at-once").join("Yol.m3u8");
+        let dir = folder("at-once");
+        let file = dir.join("Yol.m3u8");
         std::fs::write(&file, "x").unwrap();
         let threads: Vec<_> = (0..8)
             .map(|i| {
