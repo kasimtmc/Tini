@@ -1,6 +1,7 @@
 //! Tını as a desktop program: one window showing the app (a development host in this version), the desktop's own
 //! title bar kept, its inside frosted glass (Yurt's design line: the system blurs what is behind the window, the app
-//! lays a tint over it).
+//! lays a tint over it). Space plays and pauses; the media keys and the system's player panel reach the player
+//! through MPRIS (`tini::media_keys`).
 //!
 //! ```text
 //! cargo run
@@ -37,7 +38,8 @@ fn main() -> ExitCode {
         WindowBackdrop::Blur,
         WindowFrameStyle::None,
         Rc::new(|_: &KeyEvent| false),
-        Rc::new(|_: &KeyEvent| false),
+        // (after the focused path: Space plays or pauses, unless a text field took it)
+        Rc::new(tini::ui::shell::window_key),
         Rc::new(|_: &SingleWindowApplicationScope| kompoz::kompozable_block!({ tini::App() })),
     ))
 }

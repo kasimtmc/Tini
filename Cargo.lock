@@ -559,9 +559,11 @@ dependencies = [
  "kompoz-media-codec-theora",
  "kompoz-media-codec-vorbis",
  "kompoz-media-codec-vpx",
+ "kompoz-media-control",
  "kompoz-media-effect",
  "kompoz-media-engine",
  "kompoz-media-player",
+ "kompoz-media-session",
  "kompoz-media-transformer",
  "kompoz-mime",
  "kompoz-navigationevent",
@@ -955,6 +957,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kompoz-media-control"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "kompoz-coroutines",
+ "kompoz-platform-sys",
+ "kompoz-runtime",
+ "objc2",
+ "objc2-foundation",
+ "windows",
+]
+
+[[package]]
 name = "kompoz-media-effect"
 version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
@@ -996,6 +1013,20 @@ dependencies = [
  "kompoz-text",
  "kompoz-ui",
  "kompoz-video",
+]
+
+[[package]]
+name = "kompoz-media-session"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?rev=e4a31d611cebc6fee3b192e7818970621e06d0dd#e4a31d611cebc6fee3b192e7818970621e06d0dd"
+dependencies = [
+ "kompoz-coroutines",
+ "kompoz-media-control",
+ "kompoz-media-engine",
+ "kompoz-platform",
+ "kompoz-platform-sys",
+ "kompoz-runtime",
+ "kompoz-web",
 ]
 
 [[package]]

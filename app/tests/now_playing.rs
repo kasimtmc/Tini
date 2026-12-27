@@ -13,7 +13,10 @@ use kompoz::ui::input::PointerType;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use kompoz::media_control::{
+    EventSink, MediaControlBackend, MediaControlEvent, MediaMetadata, MediaPlaybackStatus, set_media_control_backend,
+};
 use tini::Res;
 use tini::platform::{Bridge, Permission, install_bridge};
 use tini::player::{Backend, BackendState, Player, install_player, player};
@@ -526,5 +529,133 @@ fn now_playing_says_where_from() {
         player().play_list(vec![1], 0);
         wait_for_text(&rule, "Song 1");
         assert!(rule.on_all_nodes_with_text("From Laptop").is_empty());
+    });
+}
+
+/// A key pressed and let go, sent as the desktop's window sends it (its own key handlers around the focused path):
+/// the key down, its typed character (a KEY_TYPED event), the key up.
+fn press(rule: &KompozTestRule, key: kompoz::ui::input::Key) {
+    use kompoz::ui::input::{KeyEvent, KeyEventType, KeyModifiers};
+    rule.host().set_window_key_handlers(Some((Rc::new(|_: &KeyEvent| false), Rc::new(tini::ui::shell::window_key))));
+    let none = KeyModifiers::None;
+    let down = KeyEvent::new(key, KeyEventType::KeyDown, none);
+    rule.host().send_key_event(down);
+    rule.host().send_key_event(KeyEvent::with_code_point(key, KeyEventType::Unknown, down.utf16_code_point, none));
+    rule.host().send_key_event(KeyEvent::new(key, KeyEventType::KeyUp, none));
+    rule.wait_for_idle();
+}
+
+#[test]
+fn space_toggles_play_pause() {
+    use kompoz::ui::input::Key;
+    on_the_ui_thread(|| {
+        setup(true);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        assert!(player().is_playing());
+        press(&rule, Key::Spacebar);
+        assert!(!player().is_playing(), "Space pauses");
+        press(&rule, Key::Spacebar);
+        assert!(player().is_playing(), "Space plays");
+        // With the search field focused, Space is a space; playback stays as it was.
+        push(Screen::Search);
+        wait_for_tag(&rule, "search_field");
+        rule.on_node_with_tag("search_field").assert_is_focused();
+        press(&rule, Key::A);
+        press(&rule, Key::Spacebar);
+        press(&rule, Key::B);
+        rule.on_node_with_tag("search_field").assert_text_contains("a b");
+        assert!(player().is_playing(), "Space typed, not played");
+    });
+}
+
+/// The system's media center as a test's: what it was told, and its sink for the commands.
+#[derive(Default)]
+struct FakeCenter {
+    configured: Mutex<Option<(String, String)>>,
+    metadata: Mutex<Vec<MediaMetadata>>,
+    states: Mutex<Vec<(MediaPlaybackStatus, Option<i64>)>>,
+    sink: Mutex<Option<EventSink>>,
+}
+
+impl MediaControlBackend for FakeCenter {
+    fn configure(&self, bus_name: &str, display_name: &str) {
+        *self.configured.lock().unwrap() = Some((bus_name.into(), display_name.into()));
+    }
+    fn set_metadata(&self, metadata: &MediaMetadata) {
+        self.metadata.lock().unwrap().push(metadata.clone());
+    }
+    fn set_playback_state(&self, status: MediaPlaybackStatus, position_ms: Option<i64>) {
+        self.states.lock().unwrap().push((status, position_ms));
+    }
+    fn set_volume(&self, _: f64) {}
+    fn start(&self, events: EventSink) -> bool {
+        *self.sink.lock().unwrap() = Some(events);
+        true
+    }
+    fn stop(&self) {
+        *self.sink.lock().unwrap() = None;
+    }
+}
+
+impl FakeCenter {
+    fn last(&self) -> MediaMetadata {
+        self.metadata.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+    fn status(&self) -> Option<MediaPlaybackStatus> {
+        self.states.lock().unwrap().last().map(|s| s.0)
+    }
+    /// A command of the media center, told from its own thread as the real one's are.
+    fn send(&self, event: MediaControlEvent) {
+        let sink = self.sink.lock().unwrap().clone().expect("the app listens");
+        std::thread::spawn(move || sink(event)).join().unwrap();
+    }
+}
+
+#[test]
+fn media_control_hears_toggle() {
+    on_the_ui_thread(|| {
+        let center = Arc::new(FakeCenter::default());
+        set_media_control_backend(Some(center.clone()));
+        let fake = setup(true);
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Ayla");
+        // Tını's name on the bus and in the panel.
+        assert_eq!(
+            center.configured.lock().unwrap().clone(),
+            Some(("org.mpris.MediaPlayer2.com.plyg.tini".to_string(), "Tını".to_string()))
+        );
+        // What plays, told.
+        wait_for(&rule, "the metadata", || center.last().title.as_deref() == Some("Song 1"));
+        let m = center.last();
+        assert_eq!(m.artist.as_deref(), Some("Ayla"));
+        assert_eq!(m.album.as_deref(), Some("First Light"));
+        assert_eq!(m.duration, Some(LENGTH as i64));
+        assert_eq!(m.cover_url, None, "album 101 has no cover");
+        wait_for(&rule, "playing told", || center.status() == Some(MediaPlaybackStatus::PLAYING));
+        // Its commands move the player.
+        center.send(MediaControlEvent::Toggle);
+        wait_for(&rule, "toggled", || !player().is_playing());
+        wait_for(&rule, "paused told", || center.status() == Some(MediaPlaybackStatus::PAUSED));
+        center.send(MediaControlEvent::Play);
+        wait_for(&rule, "played", || player().is_playing());
+        center.send(MediaControlEvent::Pause);
+        wait_for(&rule, "paused", || !player().is_playing());
+        center.send(MediaControlEvent::Play);
+        wait_for(&rule, "played again", || player().is_playing());
+        center.send(MediaControlEvent::Next);
+        wait_for(&rule, "the next track told", || center.last().title.as_deref() == Some("Song 2"));
+        center.send(MediaControlEvent::SetPosition { position_ms: 30_000 });
+        wait_for(&rule, "the seek", || fake.seeks().contains(&30_000));
+        center.send(MediaControlEvent::Previous);
+        wait_for(&rule, "back at the start", || fake.seeks().contains(&0));
+        // A track with a cover: its cached file, as a file:// address.
+        player().play_list(vec![4], 0);
+        wait_for(&rule, "the cover told", || {
+            center.last().title.as_deref() == Some("Song 4")
+                && center.last().cover_url.is_some_and(|u| u.starts_with("file:///") && u.ends_with(".jpg"))
+        });
+        drop(rule);
+        set_media_control_backend(None);
     });
 }

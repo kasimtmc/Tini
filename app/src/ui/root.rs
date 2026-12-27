@@ -14,6 +14,7 @@ pub fn Root() {
     crate::player::PlayerTicker();
     crate::player::StreamResolver();
     crate::ui::send::ShownPublisher();
+    SystemControls();
     LifecycleEventEffect(LifecycleEvent::OnPause, on_event = crate::library::save_queue);
     let status = crate::library::status();
     if explains(status) {
@@ -28,3 +29,15 @@ pub fn Root() {
         Text(string_resource(Res::string::app_name()));
     });
 }
+
+/// The desktop's media keys and the system's player panel.
+#[cfg(not(target_os = "android"))]
+#[kompozable]
+fn SystemControls() {
+    crate::media_keys::MediaControls();
+}
+
+/// Android's media session is the player's own.
+#[cfg(target_os = "android")]
+#[kompozable]
+fn SystemControls() {}

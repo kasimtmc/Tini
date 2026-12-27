@@ -162,6 +162,11 @@ pub trait Bridge: Send + Sync {
     }
     /// Tells the system's media scanner the tracks' files changed (the library then reads them again).
     fn rescan(&self, _uris: &[String]) {}
+    /// Whether the library is being read now (the desktop's scan of its folders): an empty library may only be not
+    /// read yet.
+    fn scanning(&self) -> bool {
+        false
+    }
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).

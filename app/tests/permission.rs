@@ -9,7 +9,7 @@ use kompoz::resources::{
 };
 use kompoz::test::{KompozTestRule, on_the_ui_thread};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tini::Res;
 use tini::platform::{Bridge, Permission, install_bridge};
@@ -21,6 +21,7 @@ struct Fake {
     asked: AtomicUsize,
     settings_opened: AtomicUsize,
     covers: AtomicUsize,
+    scanning: AtomicBool,
     dir: PathBuf,
 }
 
@@ -47,6 +48,9 @@ impl Bridge for Fake {
     fn data_dir(&self) -> PathBuf {
         self.dir.join("data")
     }
+    fn scanning(&self) -> bool {
+        self.scanning.load(Ordering::SeqCst)
+    }
 }
 
 /// The fake, installed once for the process; each test sets what it plays.
@@ -61,6 +65,7 @@ fn fake(permission: Permission, tracks: usize) -> &'static Fake {
             asked: AtomicUsize::new(0),
             settings_opened: AtomicUsize::new(0),
             covers: AtomicUsize::new(0),
+            scanning: AtomicBool::new(false),
             dir,
         }));
         install_bridge(f);
@@ -167,6 +172,27 @@ fn folders_without_tracks_say_so() {
         rule.on_node_with_content_description(&text(Res::string::remove_folder())).perform_click();
         wait_for_text(&rule, &text(Res::string::add_sounds()));
         assert!(tini::settings::get().folders.is_empty());
+    });
+}
+
+#[test]
+fn first_scan_shows_progress_not_empty() {
+    on_the_ui_thread(|| {
+        let f = fake(Permission::Granted, 0);
+        f.scanning.store(true, Ordering::SeqCst);
+        tini::settings::change(|s| s.folders = vec![PathBuf::from("/nowhere/music")]);
+        let rule = KompozTestRule::new(tini::App);
+        named_args!(rule.wait_until(
+            condition_description = Some("the scan's ring"),
+            timeout_millis = 5_000,
+            condition = || !rule.on_all_nodes_with_tag("scan_progress").is_empty()
+        ));
+        rule.on_node_with_text(&text(Res::string::folders_empty())).assert_does_not_exist();
+        // The scan done without a song (nothing told): the gate says so.
+        f.scanning.store(false, Ordering::SeqCst);
+        wait_for_text(&rule, &text(Res::string::folders_empty()));
+        rule.on_node_with_tag("scan_progress").assert_does_not_exist();
+        tini::settings::change(|s| s.folders.clear());
     });
 }
 

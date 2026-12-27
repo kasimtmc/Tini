@@ -5,6 +5,8 @@
 
 pub mod konrul;
 pub mod library;
+#[cfg(not(target_os = "android"))]
+pub mod media_keys;
 pub mod picker;
 pub mod platform;
 pub mod playlists;

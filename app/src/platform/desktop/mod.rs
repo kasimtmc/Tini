@@ -126,6 +126,9 @@ impl Bridge for Desktop {
         let paths: Vec<PathBuf> = uris.iter().filter_map(|u| path_of_uri(u)).collect();
         scanner().rescan(&paths);
     }
+    fn scanning(&self) -> bool {
+        scanning()
+    }
 }
 
 pub fn bridge() -> &'static dyn Bridge {

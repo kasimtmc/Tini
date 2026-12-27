@@ -13,9 +13,10 @@ tini-library = { path = "../crates/tini-library" }
 tini-konrul = { path = "../crates/tini-konrul" }
 serde_json = "1"
 
-# The desktop's: one running Tını (a second launch goes to it); the system's folder picker (the user's folders).
+# The desktop's: one running Tını (a second launch goes to it); the system's folder picker (the user's folders); the
+# media keys and the system's player panel (MPRIS).
 [target.'cfg(not(target_os = "android"))'.dependencies]
-kompoz = { workspace = true, features = ["single-instance", "filekit"] }
+kompoz = { workspace = true, features = ["single-instance", "filekit", "media-control"] }
 
 # Linux's: the user's folders watched (inotify; KompozR's own is not public).
 [target.'cfg(target_os = "linux")'.dependencies]

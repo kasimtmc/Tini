@@ -7,7 +7,7 @@ use crate::library::Catalog;
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::icons;
-use crate::ui::lists::{BIG_COVER_PX, Cover, Tracks, artist_counts, folder_name, track_count};
+use crate::ui::lists::{BIG_COVER_PX, Cover, FolderLine, Tracks, artist_counts, folder_name, track_count};
 use crate::ui::glass::{menu_shape, overlay_glass};
 use crate::ui::shell::{BackBar, Screen, drain_notices};
 use kompoz::prelude::*;
@@ -44,6 +44,8 @@ struct Page {
     ids: Rc<Vec<i64>>,
     /// An album's: its id and a track's uri (its cover).
     cover: Option<(i64, String)>,
+    /// A desktop folder's sub-folders (each its library path and how many tracks it holds), over its tracks.
+    folders: Vec<(String, usize)>,
 }
 
 /// The page of `screen` (an artist, an album or a folder; a device's artist or album), from `cat`. One gone from the
@@ -66,6 +68,7 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             },
             ids: Rc::new(a.track_ids.clone()),
             cover: a.track_ids.first().and_then(|t| cat.lib.get(*t).map(|t| (a.id, t.uri.clone()))),
+            folders: Vec::new(),
         }),
         Screen::Artist(name) | Screen::DeviceArtist(_, name) => v.artists.iter().find(|a| a.name == *name).map(|a| Page {
             title: match &a.name {
@@ -75,12 +78,26 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
             subtitle: artist_counts(a),
             ids: Rc::new(a.track_ids.clone()),
             cover: None,
+            folders: Vec::new(),
         }),
+        // (the desktop's: browsed down from an added folder, its sub-folders over its own tracks)
+        Screen::Folder(path) if crate::ui::folders::browses_added() => {
+            let b = crate::ui::folders::browse(&v.folders, path);
+            let shown = format!("/{path}");
+            Some(Page {
+                title: folder_name(path),
+                subtitle: string_resource_formatted(Res::string::subtitle_pair(), &[&shown, &track_count(b.tracks.len())]),
+                ids: Rc::new(b.tracks),
+                cover: None,
+                folders: b.folders,
+            })
+        }
         Screen::Folder(path) => v.folders.iter().find(|f| f.path == *path).map(|f| Page {
             title: folder_name(&f.path),
             subtitle: string_resource_formatted(Res::string::subtitle_pair(), &[&f.path, &track_count(f.track_ids.len())]),
             ids: Rc::new(f.track_ids.clone()),
             cover: None,
+            folders: Vec::new(),
         }),
         _ => None,
     };
@@ -111,8 +128,17 @@ pub fn Detail(screen: Screen, cat: Catalog, wide: bool) {
         let ids = page.ids.clone();
         let (title, subtitle, cover, play_ids) = (page.title.clone(), page.subtitle.clone(), page.cover.clone(), ids.clone());
         let d = device.clone();
+        let folders = Rc::new(page.folders.clone());
         let header: Rc<dyn Fn()> = Rc::new(move || {
-            DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), wide)
+            let (title, subtitle, cover, play_ids, d, folders) =
+                (title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), folders.clone());
+            Column(modifier = Modifier.fill_max_width(), content = move || {
+                DetailHeader(title.clone(), subtitle.clone(), cover.clone(), play_ids.clone(), d.clone(), wide);
+                for (path, count) in folders.iter() {
+                    let (path, count) = (path.clone(), *count);
+                    key(&path.clone(), move || FolderLine(folder_name(&path), count, path.clone()));
+                }
+            });
         });
         Tracks(cat.clone(), state.clone(), ids, numbers, crate::ui::shell::page_bottom(), header);
     });

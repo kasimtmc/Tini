@@ -13,7 +13,7 @@ use kompoz::prelude::IntSize;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tini::Res;
 use tini::platform::{Bridge, Permission, install_bridge};
 use tini::player::{Backend, BackendState, Player, install_player};
@@ -23,9 +23,12 @@ struct FakeBridge {
     dir: PathBuf,
 }
 
+/// The library the fake gives in place of [`tracks`] (a test's own), none: those.
+static GIVEN: Mutex<Option<Vec<Track>>> = Mutex::new(None);
+
 impl Bridge for FakeBridge {
     fn query_audio(&self) -> Vec<Track> {
-        tracks()
+        GIVEN.lock().unwrap().clone().unwrap_or_else(tracks)
     }
     fn permission(&self) -> Permission {
         Permission::Granted
@@ -125,6 +128,11 @@ fn setup() -> Fake {
     install_player(p);
     while tini::ui::shell::pop() {}
     tini::ui::shell::set_tab(tini::ui::shell::Tab::Artists);
+    // (the desktop's: no added folders, the pill at every width)
+    *GIVEN.lock().unwrap() = None;
+    tini::settings::change(|s| s.folders.clear());
+    tini::ui::shell::set_rail_when_wide(false);
+    tini::library::reload();
     fake
 }
 
@@ -255,6 +263,8 @@ fn back_pops_detail() {
 fn wide_window_shows_rail() {
     on_the_ui_thread(|| {
         setup();
+        // (Android's: its rail on a wide screen)
+        tini::ui::shell::set_rail_when_wide(true);
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, "Ayla");
         rule.on_node_with_tag("tab_pill").assert_exists();
@@ -268,6 +278,79 @@ fn wide_window_shows_rail() {
         // The rail's tabs work as the pill's.
         open_tab(&wide, Res::string::tab_albums());
         wait_for_text(&wide, "First Light");
+    });
+}
+
+#[test]
+fn desktop_keeps_the_pill_when_wide() {
+    on_the_ui_thread(|| {
+        setup();
+        let wide = KompozTestRule::with_viewport(tini::App, IntSize::new(1_100, 760));
+        wait_for_text(&wide, "Ayla");
+        wide.on_node_with_tag("tab_pill").assert_exists();
+        wide.on_node_with_tag("rail").assert_does_not_exist();
+        open_tab(&wide, Res::string::tab_albums());
+        wait_for_text(&wide, "First Light");
+    });
+}
+
+/// A track of the desktop's: `folder` its folder's library path (absolute, without the leading `/`).
+fn desktop_track(id: i64, folder: &str, title: &str) -> Track {
+    Track {
+        id,
+        uri: uri(id),
+        path: format!("{folder}/{id}.flac"),
+        name: format!("{id}.flac"),
+        mime: "audio/flac".into(),
+        title: title.into(),
+        artist: Some("Deniz".into()),
+        album: Some("Kıyı".into()),
+        album_id: 301,
+        duration_ms: 180_000,
+        ..Track::default()
+    }
+}
+
+#[test]
+fn folders_tab_starts_at_added_folders() {
+    on_the_ui_thread(|| {
+        setup();
+        let base = dir().join("roots");
+        let (muzik, diger) = (base.join("x/Müzik"), base.join("y/Diğer"));
+        std::fs::create_dir_all(muzik.join("Caz")).unwrap();
+        std::fs::create_dir_all(&diger).unwrap();
+        let lib = |p: &Path| std::fs::canonicalize(p).unwrap().to_str().unwrap().trim_start_matches('/').to_string();
+        *GIVEN.lock().unwrap() = Some(vec![
+            desktop_track(21, &lib(&muzik), "Blue"),
+            desktop_track(22, &lib(&diger), "Green"),
+            desktop_track(23, &lib(&muzik.join("Caz")), "Bright"),
+        ]);
+        tini::settings::change(|s| s.folders = vec![muzik.clone(), diger.clone()]);
+        tini::library::reload();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Deniz");
+        open_tab(&rule, Res::string::tab_folders());
+        // The added folders by their own names, in the settings' order; not the disk's top folders.
+        wait_for_text(&rule, "Müzik");
+        rule.on_node_with_text("Diğer").assert_exists();
+        let tmp = base.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_string();
+        rule.on_node_with_text(&tmp).assert_does_not_exist();
+        rule.on_node_with_text("Caz").assert_does_not_exist();
+        let (first, second) = (rule.on_node_with_text("Müzik").get_bounds_in_root(), rule.on_node_with_text("Diğer").get_bounds_in_root());
+        assert!(first.top < second.top, "Müzik first");
+        // Opened: its sub-folder and its own track.
+        rule.on_node_with_text("Müzik").perform_click();
+        wait_for_text(&rule, "Caz");
+        rule.on_node_with_text("Blue").assert_exists();
+        rule.on_node_with_text("Green").assert_does_not_exist();
+        rule.on_node_with_text("Bright").assert_does_not_exist();
+        // Down into the sub-folder, and back.
+        rule.on_node_with_text("Caz").perform_click();
+        wait_for_text(&rule, "Bright");
+        rule.on_node_with_text("Blue").assert_does_not_exist();
+        rule.on_node_with_content_description(&text(Res::string::back())).perform_click();
+        wait_for_text(&rule, "Blue");
+        rule.on_node_with_text("Caz").assert_exists();
     });
 }
 

@@ -50,14 +50,29 @@ fn EmptyLibrary() {
     Text(string_resource(Res::string::library_empty()), text_align = TextAlign::Center);
 }
 
-/// An empty library: the computer's, with no folder added (a button to add one), or none of its folders has songs
-/// (its folders listed, to add or take out one).
+/// How often the gate looks whether the scan ended (one that found nothing new tells nothing), ms.
+#[cfg(not(target_os = "android"))]
+const SCAN_POLL_MS: u64 = 250;
+
+/// An empty library: the computer's, with no folder added (a button to add one), its folders being scanned (a
+/// ring), or none of its folders has songs (its folders listed, to add or take out one).
 #[cfg(not(target_os = "android"))]
 #[kompozable]
 fn EmptyLibrary() {
     let folders = crate::settings::get().folders;
+    // (a scan running: its songs may be coming, the ring shows until it ends)
+    let scanning = remember(|| mutable_state_of(bridge().scanning()));
+    let s = scanning.clone();
+    LaunchedEffect(scanning.get(), async move {
+        while s.peek() {
+            delay_ms(SCAN_POLL_MS).await;
+            s.set(bridge().scanning());
+        }
+    });
     if folders.is_empty() {
         crate::ui::folders::AddSoundsButton();
+    } else if scanning.get() {
+        IndeterminateCircularProgressIndicator(modifier = Modifier.test_tag("scan_progress"));
     } else {
         Text(string_resource(Res::string::folders_empty()), text_align = TextAlign::Center);
         // (the folders, to fix here: the settings are behind this screen)

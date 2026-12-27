@@ -263,9 +263,13 @@ pub fn folder_name(path: &str) -> String {
 
 #[kompozable]
 fn FolderRow(f: Folder) {
-    let name = folder_name(&f.path);
-    let subtitle = track_count(f.track_ids.len());
-    let path = f.path.clone();
+    FolderLine(folder_name(&f.path), f.track_ids.len(), f.path.clone());
+}
+
+/// A folder's row: `name`, how many tracks (`count`); a tap opens the page of the folder at library path `path`.
+#[kompozable]
+pub fn FolderLine(name: String, count: usize, path: String) {
+    let subtitle = track_count(count);
     Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::folder()));
     });
@@ -345,12 +349,48 @@ pub fn ArtistList(cat: Catalog, state: LazyListState, bottom: Dp) {
     );
 }
 
+/// The Folders tab: every folder with songs (Android's); the desktop's added folders, each by its own name in the
+/// settings' order, to browse down from.
 #[kompozable]
 pub fn FolderList(state: LazyListState, bottom: Dp) {
     let _ = status().revision;
     let v = views();
     let title = string_resource(Res::string::tab_folders());
     let subtitle = track_count(v.tracks.len());
+    if crate::ui::folders::browses_added() {
+        let folders = crate::settings::get().folders;
+        let names = crate::ui::folders::root_names(&folders);
+        let roots: Rc<Vec<(String, String, usize)>> = Rc::new(
+            folders
+                .iter()
+                .zip(names)
+                .map(|(f, name)| {
+                    let path = crate::ui::folders::library_path(f);
+                    let count = crate::ui::folders::count_under(&v.folders, &path);
+                    (name, path, count)
+                })
+                .collect(),
+        );
+        LazyColumn(
+            modifier = Modifier.fill_max_size(),
+            state = Some(state),
+            content_padding = PaddingValues::new(0.dp(), 0.dp(), 0.dp(), bottom),
+            content = move |this: &mut LazyListScope| {
+                let (title, subtitle) = (title.clone(), subtitle.clone());
+                this.item(content = move || ListHeader(title.clone(), subtitle.clone(), 24.dp()));
+                let (keys, rows) = (roots.clone(), roots.clone());
+                this.items(
+                    roots.len() as i32,
+                    key = Some(Rc::new(move |i: i32| LazyKey::from(format!("r{i}/{}", keys[i as usize].1)))),
+                    item_content = move |i: i32| {
+                        let (name, path, count) = rows[i as usize].clone();
+                        FolderLine(name, count, path)
+                    },
+                );
+            },
+        );
+        return;
+    }
     LazyColumn(
         modifier = Modifier.fill_max_size(),
         state = Some(state),

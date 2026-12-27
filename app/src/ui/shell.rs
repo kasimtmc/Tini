@@ -1,5 +1,6 @@
 //! The screens and how they lead to one another: the tabs (artists, albums, tracks, folders, devices) in a pill
-//! floating over the bottom, or a rail at the side of a wide window (600 dp and more); an artist's, an album's or a
+//! floating over the bottom (the desktop's at every width; a phone's or a tablet's a rail at the side of a wide
+//! window, 600 dp and more); an artist's, an album's or a
 //! folder's page over them (a device's page, and its artists' and albums'); back goes back. Search, settings, Now playing and the queue are pushed the same way.
 //!
 //! The stack and the tab are the app's (states outside the composition): a page pushed stays while the activity is
@@ -261,6 +262,49 @@ pub fn window_width_dp() -> f32 {
 /// The width (dp) from which the tabs are a rail (Material's medium window).
 pub const WIDE_FROM_DP: f32 = 600.0;
 
+static RAIL_WHEN_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "android"));
+
+/// Whether a wide window shows the tabs as a rail: Android's (a tablet, a phone turned); the desktop keeps the pill
+/// at every width (Yurt's design line).
+pub fn rail_when_wide() -> bool {
+    RAIL_WHEN_WIDE.load(Ordering::Relaxed)
+}
+
+/// Turns the rail of a wide window on or off (the test host's: Android's layout on it).
+#[doc(hidden)]
+pub fn set_rail_when_wide(on: bool) {
+    RAIL_WHEN_WIDE.store(on, Ordering::Relaxed);
+}
+
+thread_local! {
+    /// The shell's window's text input (its focused editor's session), as the shell last saw it.
+    static TEXT_INPUT: std::cell::RefCell<Option<TextInputService>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether a text field has the focus (its input session is open): its keys are its own.
+fn typing() -> bool {
+    TEXT_INPUT.with(|t| t.borrow().as_ref().is_some_and(|s| s.has_session()))
+}
+
+/// The window's key handler after the focused path left a key (main.rs's `on_key_event`): on the desktop, Space
+/// plays or pauses, unless a text field has the focus (a field types its space from the key's typed event; the key
+/// going down comes here even then).
+pub fn window_key(event: &kompoz::ui::input::KeyEvent) -> bool {
+    use kompoz::ui::input::{Key, KeyEventType, KeyModifiers};
+    if cfg!(target_os = "android") || event.key != Key::Spacebar || event.modifiers != KeyModifiers::None || typing() {
+        return false;
+    }
+    let p = player();
+    if !p.has_queue() {
+        return false;
+    }
+    if event.r#type == KeyEventType::KeyDown {
+        p.toggle();
+        drain_notices();
+    }
+    true
+}
+
 /// The screens over the library.
 #[kompozable]
 pub fn Shell() {
@@ -269,6 +313,9 @@ pub fn Shell() {
         pop();
     });
     NoticeDrain();
+    // (whether a text field has the focus, for the window's keys)
+    let input = LocalTextInputService.current();
+    SideEffect(move || TEXT_INPUT.with(|t| *t.borrow_mut() = Some(input)));
     crate::transfers::TransferWatcher();
     crate::ui::send::SendPicker();
     crate::ui::add_to_playlist::PlaylistPicker();
@@ -337,7 +384,8 @@ pub fn Shell() {
         // (over the pill on a phone and over the mini player; on Now playing under its top bar, over the cover, as
         // its buttons fill the bottom)
         let mini = if (top == Screen::Tabs || page) && queued.get() { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
-        let bottom = if wide || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
+        let rail = wide && rail_when_wide();
+        let bottom = if rail || top != Screen::Tabs { 16.dp() } else { 88.dp() } + mini;
         let place = move |m: Modifier| match top {
             Screen::NowPlaying => m
                 .align(Alignment::TopCenter)
@@ -391,19 +439,21 @@ pub struct Places {
     pub playlists: LazyListState,
 }
 
-/// The home screen: the tab's list, search and settings at the top, the tabs in a pill (a rail when wide), the mini
-/// player over them while something is `queued`.
+/// The home screen: the tab's list, search and settings at the top, the tabs in a pill (Android's a rail when wide),
+/// the mini player over them while something is `queued`.
 #[kompozable]
 fn Home(wide: bool, places: Places, queued: bool) {
     let now = tab();
+    // (the desktop's pill at every width: the bottom's room as a narrow window's)
+    let rail = wide && rail_when_wide();
     Row(modifier = Modifier.fill_max_size(), content = move || {
-        if wide {
+        if rail {
             crate::ui::rail::Rail(now);
         }
         let places = places.clone();
         Box(modifier = Modifier.weight(1.0).fill_max_height(), content = move || {
             let mini = if queued { (MINI_PLAYER_HEIGHT_DP + 8.0).dp() } else { 0.dp() };
-            let bottom = if wide { 16.dp() } else { 112.dp() } + mini;
+            let bottom = if rail { 16.dp() } else { 112.dp() } + mini;
             // (each tab's list its own)
             let places = places.clone();
             key(&format!("{now:?}"), move || match now {
@@ -425,7 +475,7 @@ fn Home(wide: bool, places: Places, queued: bool) {
                     if queued {
                         MiniPlayer(Modifier.width_in(max = 560.dp()).fill_max_width());
                     }
-                    if !wide {
+                    if !rail {
                         TabPill(now);
                     }
                 },
