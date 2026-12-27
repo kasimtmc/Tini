@@ -1,13 +1,19 @@
 //! The desktop's questions by notification ([`Bridge::ask`](super::super::Bridge::ask)): KompozR's notifications
 //! (`org.freedesktop.Notifications`, the portal's inside Flatpak), with Allow and Refuse buttons, shown under the
 //! question's id. They are asked from the relay's thread and shown on the UI thread (KompozR's notifications are
-//! its): queued here, shown by [`QuestionNotifications`]; a button pressed comes back to it, as the trust's answer.
+//! its): queued here, shown by [`QuestionNotifications`]; a button pressed comes back to it, as the trust's answer
+//! with the question's id and device (kept here by the notification's id: a notification of an earlier run, which
+//! the portal may still hand over, answers nothing).
+//!
+//! An earlier run's notifications can't be taken away as Tını starts: KompozR knows the server's ids of this run's
+//! alone (the portal's are not listed either); their buttons are ignored.
 
 use crate::remote::trust;
 use kompoz::notifications::{
     NotificationAction, NotificationActionEvent, NotificationActionHandler, NotificationManager, NotificationType,
 };
 use kompoz::prelude::*;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// The buttons' ids.
@@ -21,6 +27,17 @@ enum Job {
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
+/// The questions shown, by their notification's id: the question's id and device.
+fn shown() -> std::sync::MutexGuard<'static, HashMap<i32, (u64, String)>> {
+    static SHOWN: OnceLock<Mutex<HashMap<i32, (u64, String)>>> = OnceLock::new();
+    SHOWN.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The notification id of question `id` (KompozR's are `i32`).
+fn notification_id(id: u64) -> i32 {
+    ((id ^ (id >> 32)) & i32::MAX as u64) as i32
+}
+
 /// One more each time a job is queued.
 fn queued() -> &'static MutableState<u64> {
     static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
@@ -33,25 +50,30 @@ fn push(job: Job) {
     q.set(q.peek().wrapping_add(1));
 }
 
-/// Question `id` shown by a notification (from any thread).
-pub fn ask(id: u64, question: &str, allow: &str, refuse: &str) {
-    let Ok(id) = i32::try_from(id) else { return };
-    push(Job::Ask { id, question: question.into(), allow: allow.into(), refuse: refuse.into() });
+/// Question `id`, about `device`, shown by a notification (from any thread).
+pub fn ask(id: u64, device: &str, question: &str, allow: &str, refuse: &str) {
+    let n = notification_id(id);
+    shown().insert(n, (id, device.to_string()));
+    push(Job::Ask { id: n, question: question.into(), allow: allow.into(), refuse: refuse.into() });
 }
 
 /// Question `id`'s notification taken away (from any thread).
 pub fn unask(id: u64) {
-    if let Ok(id) = i32::try_from(id) {
-        push(Job::Unask(id));
+    let n = notification_id(id);
+    let mut s = shown();
+    if s.get(&n).is_some_and(|(q, _)| *q == id) {
+        s.remove(&n);
+        drop(s);
+        push(Job::Unask(n));
     }
 }
 
-/// A button of a question's notification pressed: the trust's answer.
+/// A button of a question's notification pressed: the trust's answer, for the question and device it showed.
 fn on_action(e: NotificationActionEvent) {
-    let Ok(id) = u64::try_from(e.notification_id) else { return };
+    let Some((id, device)) = shown().get(&e.notification_id).cloned() else { return };
     match e.action_id.as_str() {
-        ALLOW => trust::answered(id, true),
-        REFUSE => trust::answered(id, false),
+        ALLOW => trust::answered(id, &device, true),
+        REFUSE => trust::answered(id, &device, false),
         // (the notification itself clicked: the app's dialog asks it as the window comes forward)
         _ => {}
     }

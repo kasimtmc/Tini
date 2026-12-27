@@ -9,6 +9,11 @@
 //! `play` held meanwhile is handled again when it came within 60 s; a later answer is only kept (the controller has
 //! given up by then). One question per device at a time.
 //!
+//! An answer names its question and the question's device ([`answered`]): it counts only when that question is still
+//! asked and is that device's. Question ids are new in each run (seeded from the clock and the process), so a
+//! notification left from an earlier run (Android keeps them; its leftovers are taken away as Tını starts) can't
+//! answer a question of this one, and an answer can't let in a device it didn't name.
+//!
 //! [`decide`] runs on the relay's thread: the question's words are read there, in the app's language. The logs never
 //! say a device's name or id.
 //!
@@ -51,6 +56,7 @@ pub struct Question {
 
 #[derive(Default)]
 struct Asking {
+    /// The last id given; 0: none yet in this run (seeded at the first question).
     next: u64,
     /// The questions not answered yet, the oldest first, with when each was asked.
     questions: Vec<(Question, Instant)>,
@@ -127,8 +133,9 @@ fn ask(device: &str) {
     let name = device_name(device);
     let id = {
         let mut a = asking();
-        a.next += 1;
-        let id = a.next;
+        a.next = if a.next == 0 { seed() } else { (a.next + 1) & ID_MASK };
+        let id = a.next.max(1);
+        a.next = id;
         a.questions.push((Question { id, device: device.to_string(), name: name.clone() }, Instant::now()));
         publish(&a);
         id
@@ -139,17 +146,18 @@ fn ask(device: &str) {
         let env = environment();
         let question = run_blocking(get_string_formatted_in(&env, &Res::string::control_question(), &[&name]))
             .unwrap_or_default();
-        bridge().ask(id, &question, &text(&env, Res::string::allow()), &text(&env, Res::string::refuse()));
+        bridge().ask(id, device, &question, &text(&env, Res::string::allow()), &text(&env, Res::string::refuse()));
     }
 }
 
-/// The user's answer to question `id` (the dialog's, or the notification's: from any thread): kept for its device,
-/// the notification taken away, and the device's held `play` handled when the answer came within 60 s. An answer to
-/// a question already answered is ignored.
-pub fn answered(id: u64, allow: bool) {
+/// The user's answer to question `id`, asked about `device` (the dialog's, or the notification's: from any thread):
+/// kept for the device, the notification taken away, and the device's held `play` handled when the answer came
+/// within 60 s. Ignored unless question `id` is still asked and is `device`'s (answered already, from an earlier run,
+/// or another device's).
+pub fn answered(id: u64, device: &str, allow: bool) {
     let found = {
         let mut a = asking();
-        let i = a.questions.iter().position(|(q, _)| q.id == id);
+        let i = a.questions.iter().position(|(q, _)| q.id == id && q.device == device);
         let found = i.map(|i| a.questions.remove(i));
         if found.is_some() {
             publish(&a);
@@ -199,6 +207,29 @@ pub fn reset() {
         s.allowed.clear();
         s.refused.clear();
     });
+}
+
+/// As a new run: no question, the ids seeded anew (a test's restart; the settings stay).
+#[doc(hidden)]
+pub fn restart() {
+    let mut a = asking();
+    a.questions.clear();
+    a.next = 0;
+    publish(&a);
+}
+
+/// Question ids fit in 62 bits (Java's `long` takes them, positive).
+const ID_MASK: u64 = (1 << 62) - 1;
+
+/// A run's first question id: the clock and the process mixed (splitmix64), so another run's ids are not this one's.
+fn seed() -> u64 {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut z = nanos ^ (u64::from(std::process::id()) << 32) ^ RUNS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) & ID_MASK).max(1)
 }
 
 /// The questions as if asked `by` earlier (a test's clock).

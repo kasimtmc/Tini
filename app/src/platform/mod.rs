@@ -173,8 +173,9 @@ pub trait Bridge: Send + Sync {
         false
     }
     /// Asks the user `question` by a notification with two buttons, `allow` and `refuse` (Tını not in front: another
-    /// device wants to control it); the answer comes as `crate::remote::trust::answered(id, allow)`. From any thread.
-    fn ask(&self, _id: u64, _question: &str, _allow: &str, _refuse: &str) {}
+    /// device, `device`, wants to control it); the answer comes as `crate::remote::trust::answered(id, device,
+    /// allow)`, the notification carrying both. From any thread.
+    fn ask(&self, _id: u64, _device: &str, _question: &str, _allow: &str, _refuse: &str) {}
     /// Takes away the notification of question `id` (answered otherwise: in the app's dialog).
     fn unask(&self, _id: u64) {}
 }

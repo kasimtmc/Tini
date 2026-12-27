@@ -176,7 +176,7 @@ fn first_play_asks_and_acks_pending() {
     receiver::handle("a", play());
     assert_eq!(trust::questions().len(), 1);
 
-    trust::answered(id, true);
+    trust::answered(id, "a", true);
     let s = wait_sent(fake, 3);
     assert_eq!(s.last(), Some(&("a".to_string(), ok())));
     assert!(trust::questions().is_empty());
@@ -194,7 +194,7 @@ fn refuse_acks_refused_and_is_remembered() {
     let (fake, p) = setup("refuse");
     receiver::handle("a", play());
     let id = the_question();
-    trust::answered(id, false);
+    trust::answered(id, "a", false);
     let s = wait_sent(fake, 2);
     assert_eq!(s, vec![("a".to_string(), pending()), ("a".to_string(), refused())]);
     assert_eq!(trust::refused(), vec!["a".to_string()]);
@@ -230,7 +230,7 @@ fn late_allow_is_remembered_only() {
     let id = the_question();
     // (61 s later: the controller has given up)
     trust::age(Duration::from_secs(61));
-    trust::answered(id, true);
+    trust::answered(id, "a", true);
     assert_eq!(trust::allowed(), vec!["a".to_string()]);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sent(fake), vec![("a".to_string(), pending())]);
@@ -278,11 +278,11 @@ fn background_asks_by_notification() {
     let asks = fake.world().asks.clone();
     assert_eq!(
         asks,
-        vec![(id, "Kasım's phone wants to control Tını on this device.".to_string(), "Allow".to_string(), "Refuse".to_string())]
+        vec![(id, "a".to_string(), "Kasım's phone wants to control Tını on this device.".to_string(), "Allow".to_string(), "Refuse".to_string())]
     );
 
     // (the notification's Allow: played, the notification gone)
-    trust::answered(id, true);
+    trust::answered(id, "a", true);
     let s = wait_sent(fake, 2);
     assert_eq!(s.last(), Some(&("a".to_string(), ok())));
     assert_eq!(fake.world().unasks, vec![id]);
@@ -290,7 +290,44 @@ fn background_asks_by_notification() {
     assert_eq!(p.queue_ids(), vec![1, 2]);
 
     // (an answer to a question already answered: nothing)
-    trust::answered(id, false);
+    trust::answered(id, "a", false);
     assert_eq!(trust::allowed(), vec!["a".to_string()]);
     assert!(trust::refused().is_empty());
+}
+
+#[test]
+fn an_old_or_mismatched_answer_changes_nothing() {
+    let _one = one();
+    let (fake, p) = setup("stale");
+    trust::set_in_front(false);
+    // (device c asks while Tını is away: its notification stays after the process goes)
+    receiver::handle("c", play());
+    let stale = trust::questions()[0].id;
+    // (a new run: a's question is a new one, its id not the old one's)
+    trust::restart();
+    receiver::reset();
+    receiver::handle("a", play());
+    let id = the_question();
+    assert_ne!(id, stale);
+    let asks = fake.world().asks.clone();
+    assert_eq!(asks.last().map(|a| (a.0, a.1.clone())), Some((id, "a".to_string())));
+
+    // (the old notification's Allow, with its own device or with a's: nothing)
+    trust::answered(stale, "c", true);
+    trust::answered(stale, "a", true);
+    // (the right id with another device: nothing)
+    trust::answered(id, "c", true);
+    assert!(trust::allowed().is_empty());
+    assert!(trust::refused().is_empty());
+    assert_eq!(trust::questions().len(), 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(receiver::controller(), None);
+
+    // (the right one still answers)
+    trust::answered(id, "a", true);
+    let s = wait_sent(fake, 3);
+    assert_eq!(s.last(), Some(&("a".to_string(), ok())));
+    assert_eq!(trust::allowed(), vec!["a".to_string()]);
+    receiver::send_all(receiver::apply(&p));
+    assert_eq!(p.queue_ids(), vec![1, 2]);
 }

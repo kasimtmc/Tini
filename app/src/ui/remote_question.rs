@@ -25,16 +25,18 @@ pub fn RemoteQuestion() {
 
 #[kompozable]
 fn QuestionDialog(q: Question) {
-    let (allow_id, refuse_id) = (q.id, q.id);
+    let (id, allow_device, refuse_device) = (q.id, q.device.clone(), q.device.clone());
     AlertDialog(
         container_color = Color::Transparent, tonal_elevation = 0.dp(), modifier = overlay_glass(Modifier.test_tag(QUESTION_TAG), dialog_shape()), shape = Arc::new(dialog_shape()),
         // (an answer is needed: a tap beside it leaves it up)
         on_dismiss_request = || {},
         confirm_button = move || {
-            TextButton(on_click = move || trust::answered(allow_id, true), content = || Text(string_resource(Res::string::allow())));
+            let device = allow_device.clone();
+            TextButton(on_click = move || trust::answered(id, &device, true), content = || Text(string_resource(Res::string::allow())));
         },
         dismiss_button = Some(Rc::new(move || {
-            TextButton(on_click = move || trust::answered(refuse_id, false), content = || Text(string_resource(Res::string::refuse())));
+            let device = refuse_device.clone();
+            TextButton(on_click = move || trust::answered(id, &device, false), content = || Text(string_resource(Res::string::refuse())));
         }) as Rc<dyn Fn()>),
         text = Some(Rc::new(move || {
             Text(string_resource_formatted(Res::string::control_question(), &[&q.name]));

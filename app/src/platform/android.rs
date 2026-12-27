@@ -302,10 +302,10 @@ impl Bridge for Android {
         });
     }
 
-    fn ask(&self, id: u64, question: &str, allow: &str, refuse: &str) {
+    fn ask(&self, id: u64, device: &str, question: &str, allow: &str, refuse: &str) {
         let id = id.min(i64::MAX as u64) as i64;
-        let asked = self.call(c"ask", c"(J[B[B[B)V", |env, obj, m| {
-            let texts = [question, allow, refuse].iter().map(|t| env.new_bytes(t.as_bytes())).collect::<Option<Vec<_>>>()?;
+        let asked = self.call(c"ask", c"(J[B[B[B[B)V", |env, obj, m| {
+            let texts = [device, question, allow, refuse].iter().map(|t| env.new_bytes(t.as_bytes())).collect::<Option<Vec<_>>>()?;
             let mut values = vec![jvalue::from(id)];
             values.extend(texts.iter().map(|t| jvalue::from(t.object())));
             env.call_void(obj, m, &values).then_some(())
@@ -415,11 +415,12 @@ pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeInFront(_: *mut JNIEn
     crate::remote::trust::set_in_front(front != 0);
 }
 
-/// A button of a question's notification (QuestionAnswerReceiver's, on the main thread): whether another device may
-/// control Tını.
+/// A button of a question's notification (QuestionAnswerReceiver's, on the main thread): whether `device` (UTF-8, as
+/// the notification carried it with the question's id) may control Tını.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeAnswered(_: *mut JNIEnv, _: jclass, id: i64, allow: u8) {
-    if let Ok(id) = u64::try_from(id) {
-        crate::remote::trust::answered(id, allow != 0);
-    }
+pub extern "system" fn Java_com_plyg_tini_TiniBridge_nativeAnswered(env: *mut JNIEnv, _: jclass, id: i64, device: JObject, allow: u8) {
+    // SAFETY: the env of this native call.
+    let env = unsafe { Env::from_raw(env) };
+    let (Ok(id), Some(device)) = (u64::try_from(id), env.utf8(device).filter(|d| !d.is_empty())) else { return };
+    crate::remote::trust::answered(id, &device, allow != 0);
 }

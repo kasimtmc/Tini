@@ -137,8 +137,8 @@ impl Bridge for Desktop {
         let paths: Vec<PathBuf> = uris.iter().filter_map(|u| path_of_uri(u)).collect();
         scanner().rescan(&paths);
     }
-    fn ask(&self, id: u64, question: &str, allow: &str, refuse: &str) {
-        notify::ask(id, question, allow, refuse);
+    fn ask(&self, id: u64, device: &str, question: &str, allow: &str, refuse: &str) {
+        notify::ask(id, device, question, allow, refuse);
     }
     fn unask(&self, id: u64) {
         notify::unask(id);

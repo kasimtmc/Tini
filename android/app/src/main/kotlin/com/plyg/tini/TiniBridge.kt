@@ -41,6 +41,7 @@ object TiniBridge {
 
     fun init(activity: Activity) {
         this.activity = activity
+        cancelOldQuestions()
         nativeInit(this)
         observer?.let { activity.contentResolver.unregisterContentObserver(it) }
         val o = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -82,17 +83,40 @@ object TiniBridge {
     private const val NOTIFICATIONS_REQUEST = 2
     const val EXTRA_QUESTION = "com.plyg.tini.extra.QUESTION"
     const val EXTRA_ALLOW = "com.plyg.tini.extra.ALLOW"
+    const val EXTRA_DEVICE = "com.plyg.tini.extra.DEVICE"
+
+    private var oldQuestionsCancelled = false
 
     /** A question needed the notifications' permission while Tını was away: asked as it comes to the front. */
     @Volatile private var notificationsWanted = false
 
+    /** The notification id of question `id` (Rust's ids are 62-bit, new in each run). */
+    private fun notificationId(id: Long): Int = (id xor (id ushr 32)).toInt()
+
     /**
-     * Question `id` (`question`, its buttons `allow` and `refuse`: UTF-8) as a notification on its own channel; its
-     * buttons answer through QuestionAnswerReceiver, a tap on it opens Tını (whose dialog asks it too). Without the
-     * permission (Android 13+), nothing is shown: the permission is asked as Tını next comes to the front, and its
-     * dialog asks the question then. From any thread.
+     * The questions' notifications of an earlier run taken away as Tını starts: their questions are gone (Rust
+     * ignores their buttons anyway, their ids and devices not this run's questions').
      */
-    fun ask(id: Long, question: ByteArray, allow: ByteArray, refuse: ByteArray) {
+    private fun cancelOldQuestions() {
+        // (once a process: an activity made again in it keeps this run's questions)
+        if (oldQuestionsCancelled) return
+        oldQuestionsCancelled = true
+        val manager = activity.getSystemService(NotificationManager::class.java) ?: return
+        try {
+            manager.activeNotifications.filter { it.tag == QUESTION_TAG }.forEach { manager.cancel(QUESTION_TAG, it.id) }
+        } catch (e: Exception) {
+            android.util.Log.i("tini", "trust: old questions not taken away (${e.javaClass.simpleName})")
+        }
+    }
+
+    /**
+     * Question `id` about `device` (`device`, `question`, its buttons `allow` and `refuse`: UTF-8) as a notification
+     * on its own channel; its buttons answer through QuestionAnswerReceiver with the question's id and device (in
+     * explicit, immutable intents), a tap on it opens Tını (whose dialog asks it too). Without the permission
+     * (Android 13+), nothing is shown: the permission is asked as Tını next comes to the front, and its dialog asks the
+     * question then. From any thread.
+     */
+    fun ask(id: Long, device: ByteArray, question: ByteArray, allow: ByteArray, refuse: ByteArray) {
         if (!::activity.isInitialized) return
         val context = activity.applicationContext
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -117,35 +141,39 @@ object TiniBridge {
             .setCategory(Notification.CATEGORY_RECOMMENDATION)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .addAction(Notification.Action.Builder(null as Icon?, String(allow), answer(context, id, true)).build())
-            .addAction(Notification.Action.Builder(null as Icon?, String(refuse), answer(context, id, false)).build())
+            .addAction(Notification.Action.Builder(null as Icon?, String(allow), answer(context, id, device, true)).build())
+            .addAction(Notification.Action.Builder(null as Icon?, String(refuse), answer(context, id, device, false)).build())
             .build()
-        manager.notify(QUESTION_TAG, id.toInt(), notification)
+        manager.notify(QUESTION_TAG, notificationId(id), notification)
     }
 
-    /** A button of question `id`'s notification. */
-    private fun answer(context: Context, id: Long, allow: Boolean): PendingIntent {
+    /**
+     * A button of question `id`'s notification: an explicit, immutable intent carrying the question's id and device;
+     * its data names the question and the button, so no two buttons' intents are the same one.
+     */
+    private fun answer(context: Context, id: Long, device: ByteArray, allow: Boolean): PendingIntent {
         val intent = Intent(context, QuestionAnswerReceiver::class.java)
+            .setData(Uri.parse("tini-question://$id/${if (allow) "allow" else "refuse"}"))
             .putExtra(EXTRA_QUESTION, id)
+            .putExtra(EXTRA_DEVICE, device)
             .putExtra(EXTRA_ALLOW, allow)
-        val code = (id * 2 + if (allow) 1 else 0).toInt()
-        return PendingIntent.getBroadcast(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     /** Question `id`'s notification taken away (answered in the dialog, or by its button). */
     fun unask(id: Long) {
         val context = if (::activity.isInitialized) activity.applicationContext else return
-        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, id.toInt())
+        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, notificationId(id))
     }
 
     /**
-     * A button of question `id`'s notification pressed (on the main thread): the notification taken away, Rust told.
-     * Tını's process started anew for the button has no question to answer (Rust not loaded): only the notification
-     * goes.
+     * A button of question `id`'s notification, about `device` (UTF-8), pressed (on the main thread): the
+     * notification taken away, Rust told (which takes it only if that question of that device is still asked). Tını's
+     * process started anew for the button has no question to answer (Rust not loaded): only the notification goes.
      */
-    fun answered(context: Context, id: Long, allow: Boolean) {
-        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, id.toInt())
-        if (::activity.isInitialized) nativeAnswered(id, allow)
+    fun answered(context: Context, id: Long, device: ByteArray, allow: Boolean) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(QUESTION_TAG, notificationId(id))
+        if (::activity.isInitialized) nativeAnswered(id, device, allow)
     }
 
     fun permissionsResult() {
@@ -894,5 +922,5 @@ object TiniBridge {
     @JvmStatic private external fun nativeTagsConsentLost()
     @JvmStatic private external fun nativeTagsConsentFailed()
     @JvmStatic private external fun nativeInFront(front: Boolean)
-    @JvmStatic private external fun nativeAnswered(id: Long, allow: Boolean)
+    @JvmStatic private external fun nativeAnswered(id: Long, device: ByteArray, allow: Boolean)
 }
