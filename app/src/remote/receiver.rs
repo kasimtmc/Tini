@@ -507,10 +507,15 @@ fn now_ms() -> u64 {
 
 /// The player's state as the controller is told it; none without a current track.
 fn state_of(p: &Player, r: &Receiver) -> Option<State> {
+    state_for(p, r, r.controller.as_deref())
+}
+
+/// [`state_of`] as `controller` is told it (the one taking the music back, already let go).
+fn state_for(p: &Player, r: &Receiver, controller: Option<&str>) -> Option<State> {
     let t = p.current()?;
     // (another device's file: who has it, the controller or a third device; else this one's)
     let (owner, path) = match p.remote_track(t.id) {
-        Some(rt) if r.controller.as_deref() == Some(rt.device.as_str()) => (CONTROLLER.to_string(), rt.path),
+        Some(rt) if controller == Some(rt.device.as_str()) => (CONTROLLER.to_string(), rt.path),
         Some(rt) => (rt.device, rt.path),
         None => (String::new(), r.sent_paths.get(&t.id).cloned().unwrap_or_else(|| konrul_path(&r.absolute, t.id, &t.path))),
     };
@@ -575,7 +580,8 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
                 Action::Volume => p.set_volume(c.volume.unwrap_or(1.0)),
             },
             Command::TakeBack(device) => {
-                let s = state_of(p, &receiver());
+                let s = state_for(p, &receiver(), Some(&device));
+                bridge().log(&format!("remote: taken back (playing={}, a state={})", p.is_playing(), s.is_some()));
                 if let Some(s) = s {
                     out.push((device, Message::State(s)));
                 }
@@ -587,6 +593,7 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
                 // (this Tını steering another device now: what it handed on stays, not its old queue)
                 let away = super::controller::away();
                 let session = receiver().session.take();
+                bridge().log(&format!("remote: session over (lent={}, away={away}, playing={})", session.is_some(), p.is_playing()));
                 if let Some(s) = session {
                     p.set_volume(s.volume);
                     if away { p.keep_lent() } else { p.end_lending() }

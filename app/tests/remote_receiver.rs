@@ -210,6 +210,28 @@ fn files_of_other_devices_are_streamed_from_them() {
 }
 
 #[test]
+fn a_streamed_song_taken_back_says_it_is_the_controllers_and_stops() {
+    let _one = one();
+    let (fake, p, _) = setup("streamed-back");
+    let theirs = "/home/u/Music/far.flac";
+    let item = Item { owner: "controller".into(), title: "Far".into(), duration_ms: LENGTH, ..Default::default() };
+    receiver::handle("a", Message::Play(Play { paths: vec![theirs.into()], playing: true, repeat: "off".into(), tracks: vec![item], ..Default::default() }));
+    apply(&p);
+    if let Some(r) = p.pending_stream() {
+        p.stream_ready(r.generation, Ok("http://127.0.0.1/stream".into()));
+    }
+    assert!(p.is_playing());
+    let n = sent(fake).len();
+    receiver::handle("a", Message::TakeBack);
+    apply(&p);
+    let s = sent(fake);
+    let last = s[n..].iter().find_map(|(d, m)| match m { Message::State(st) if d == "a" => Some(st.clone()), _ => None }).expect("its last state");
+    assert_eq!((last.owner.as_str(), last.path.as_str()), ("controller", theirs));
+    assert!(!p.is_playing(), "it stops here");
+    assert_eq!(receiver::controller(), None);
+}
+
+#[test]
 fn desktop_paths_resolve_too() {
     let _one = one();
     let (fake, p, _) = setup("desktop");
