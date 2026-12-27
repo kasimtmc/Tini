@@ -442,6 +442,7 @@ fn watcher(folders: &[PathBuf]) -> (Watcher, Arc<AtomicUsize>) {
             told.fetch_add(1, Ordering::SeqCst);
         }),
     );
+    w.wait_watching();
     (w, changes)
 }
 
@@ -507,6 +508,7 @@ fn own_tag_save_rereads_once() {
             }),
         )
     };
+    w.wait_watching();
     // (a save as the tags' is: the file written, then rescanned through the bridge)
     edit(&x, &Edit { title: Some(Some("Yeni".into())), ..Edit::default() });
     s.rescan(&[x.clone()]);
@@ -518,4 +520,33 @@ fn own_tag_save_rereads_once() {
     s.query(&[dir.join("m")]);
     s.settle();
     assert_eq!(reads.load(Ordering::SeqCst), 0, "a second scan reads nothing");
+}
+
+#[test]
+fn watching_starts_off_the_callers_path() {
+    let dir = folder("watch-off-path");
+    for i in 0..3000 {
+        std::fs::create_dir_all(dir.join(format!("t/{}/{i}", i % 30))).unwrap();
+    }
+    let start = Instant::now();
+    let w = Watcher::new(&[dir.join("t")], Box::new(|| {}));
+    let returned = start.elapsed();
+    assert!(!w.is_watching(), "the folders are walked on the watcher's thread");
+    w.wait_watching();
+    assert!(w.is_watching());
+    assert!(returned < start.elapsed());
+}
+
+#[test]
+fn folders_made_while_events_were_lost_are_watched() {
+    let dir = folder("watch-overflow");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    let (w, changes) = watcher(&[dir.join("a")]);
+    // (the queue overflows: what happened meanwhile never read, a sub-folder among it)
+    w.lose_events(|| std::fs::create_dir_all(dir.join("a/lost/deep")).unwrap());
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &dir.join("a/lost/deep/x.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
 }

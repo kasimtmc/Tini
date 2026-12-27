@@ -1,6 +1,7 @@
 //! The user's folders watched: every sub-folder (new ones as they appear, symlinks not followed), what changes in them
 //! told once its burst is over (500 ms quiet, at most 5 s after its first event). Linux's inotify, on a thread of its
-//! own that only tells: what is told asks for a scan, never touches the UI. Elsewhere nothing is watched.
+//! own that walks the folders first (never on its caller's path) and only tells: what is told asks for a scan, never
+//! touches the UI. Events lost (the queue overflowed) walk the folders again. Elsewhere nothing is watched.
 
 use std::path::PathBuf;
 
@@ -20,8 +21,8 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// Watches `folders` and their sub-folders (set up before it returns), calling `on_change` once for each burst of
-    /// changes in them, on its thread.
+    /// Watches `folders` and their sub-folders (walked on its thread: it returns at once), calling `on_change` once for
+    /// each burst of changes in them, on its thread.
     pub fn new(folders: &[PathBuf], on_change: OnChange) -> Watcher {
         #[cfg(target_os = "linux")]
         {
@@ -32,6 +33,34 @@ impl Watcher {
             let _ = (folders, on_change);
             Watcher {}
         }
+    }
+
+    /// Whether its first walk is over (a test's look inside; elsewhere than Linux, always).
+    #[doc(hidden)]
+    pub fn is_watching(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self._running.as_ref().is_none_or(|r| r.is_watching());
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    /// Waits until its first walk is over (a test's).
+    #[doc(hidden)]
+    pub fn wait_watching(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &self._running {
+            r.wait_watching();
+        }
+    }
+
+    /// The events of what `during` does lost, as when the queue overflows (a test's).
+    #[doc(hidden)]
+    pub fn lose_events(&self, during: impl FnOnce()) {
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &self._running {
+            return r.lose_events(during);
+        }
+        during();
     }
 }
 
@@ -44,6 +73,7 @@ mod linux {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::thread::JoinHandle;
     use std::time::Instant;
 
@@ -59,9 +89,38 @@ mod linux {
         | libc::IN_ONLYDIR
         | libc::IN_DONT_FOLLOW;
 
+    /// What the thread is asked, and what it says back.
+    #[derive(Default)]
+    struct Ctl {
+        stop: bool,
+        /// Its first walk is over.
+        watching: bool,
+        /// (a test's) Stop reading events until let go; `held` once it has.
+        hold: bool,
+        held: bool,
+        /// (a test's) The events waiting thrown away, as an overflow.
+        overflow: bool,
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        ctl: Mutex<Ctl>,
+        cv: Condvar,
+    }
+
+    impl Shared {
+        fn ctl(&self) -> MutexGuard<'_, Ctl> {
+            self.ctl.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        fn wait<'a>(&self, g: MutexGuard<'a, Ctl>) -> MutexGuard<'a, Ctl> {
+            self.cv.wait(g).unwrap_or_else(|e| e.into_inner())
+        }
+    }
+
     pub struct Running {
-        /// Written to stop the thread.
-        stop: OwnedFd,
+        /// Written to wake the thread (to stop, or a test's ask).
+        wake: OwnedFd,
+        shared: Arc<Shared>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -74,32 +133,63 @@ mod linux {
                 return None;
             }
             let ino = unsafe { OwnedFd::from_raw_fd(ino) };
-            let stop = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-            if stop < 0 {
+            let wake = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            if wake < 0 {
                 log("watch: no eventfd");
                 return None;
             }
-            let stop = unsafe { OwnedFd::from_raw_fd(stop) };
-            let mut w = Watches { ino, by_wd: HashMap::new(), full: false };
-            for f in folders {
-                if let Ok(f) = std::fs::canonicalize(f) {
-                    w.add_tree(&f);
-                }
-            }
-            let stop_fd = stop.as_raw_fd();
+            let wake = unsafe { OwnedFd::from_raw_fd(wake) };
+            let shared = Arc::new(Shared::default());
+            let w = Watches { ino, roots: folders.to_vec(), by_wd: HashMap::new(), unwatched: 0, told_full: false };
+            let (wake_fd, sh) = (wake.as_raw_fd(), shared.clone());
             let thread = std::thread::Builder::new()
                 .name("tini-watch".into())
-                .spawn(move || w.run(stop_fd, on_change))
+                .spawn(move || w.run(wake_fd, &sh, on_change))
                 .ok()?;
-            Some(Running { stop, thread: Some(thread) })
+            Some(Running { wake, shared, thread: Some(thread) })
+        }
+
+        fn poke(&self) {
+            let one: u64 = 1;
+            // SAFETY: an eventfd we own, eight bytes written from a live u64.
+            unsafe { libc::write(self.wake.as_raw_fd(), (&one as *const u64).cast(), 8) };
+        }
+
+        pub fn is_watching(&self) -> bool {
+            self.shared.ctl().watching
+        }
+
+        pub fn wait_watching(&self) {
+            let mut c = self.shared.ctl();
+            while !c.watching && self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                let (g, _) = self.shared.cv.wait_timeout(c, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner());
+                c = g;
+            }
+        }
+
+        pub fn lose_events(&self, during: impl FnOnce()) {
+            {
+                let mut c = self.shared.ctl();
+                c.hold = true;
+                self.poke();
+                while !c.held && self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                    let (g, _) = self.shared.cv.wait_timeout(c, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner());
+                    c = g;
+                }
+            }
+            during();
+            let mut c = self.shared.ctl();
+            c.overflow = true;
+            c.hold = false;
+            self.shared.cv.notify_all();
         }
     }
 
     impl Drop for Running {
         fn drop(&mut self) {
-            let one: u64 = 1;
-            // SAFETY: an eventfd we own, eight bytes written from a live u64.
-            unsafe { libc::write(self.stop.as_raw_fd(), (&one as *const u64).cast(), 8) };
+            self.shared.ctl().stop = true;
+            self.shared.cv.notify_all();
+            self.poke();
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
@@ -108,13 +198,31 @@ mod linux {
 
     struct Watches {
         ino: OwnedFd,
+        /// The folders asked (walked again after an overflow).
+        roots: Vec<PathBuf>,
         /// Each watch's folder.
         by_wd: HashMap<i32, PathBuf>,
-        /// The system's limit of watches reached (told once).
-        full: bool,
+        /// Folders the last walk could not watch (the system's limit of watches reached).
+        unwatched: usize,
+        /// That limit was told (once, with a count only).
+        told_full: bool,
     }
 
     impl Watches {
+        /// Every folder asked and those under it watched (again: a watched folder keeps its watch).
+        fn walk_roots(&mut self) {
+            self.unwatched = 0;
+            for r in self.roots.clone() {
+                if let Ok(r) = std::fs::canonicalize(&r) {
+                    self.add_tree(&r);
+                }
+            }
+            if self.unwatched > 0 && !self.told_full {
+                self.told_full = true;
+                log(&format!("watch: the system's limit of watches reached, {} folders unwatched", self.unwatched));
+            }
+        }
+
         /// `dir` and the folders under it watched (symlinks not followed: no loops).
         fn add_tree(&mut self, dir: &Path) {
             let mut todo = vec![dir.to_path_buf()];
@@ -131,17 +239,15 @@ mod linux {
             }
         }
 
+        /// Whether `dir` is watched (or could not be only for the limit: its sub-folders are counted too).
         fn add(&mut self, dir: &Path) -> bool {
-            if self.full {
-                return false;
-            }
             let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return false };
             // SAFETY: an open inotify fd and a valid C string.
             let wd = unsafe { libc::inotify_add_watch(self.ino.as_raw_fd(), c.as_ptr(), MASK) };
             if wd < 0 {
                 if io::Error::last_os_error().raw_os_error() == Some(libc::ENOSPC) {
-                    self.full = true;
-                    log("watch: the system's limit of watches reached");
+                    self.unwatched += 1;
+                    return true;
                 }
                 return false;
             }
@@ -159,11 +265,39 @@ mod linux {
             }
         }
 
-        fn run(mut self, stop: i32, on_change: OnChange) {
+        fn run(mut self, wake: i32, shared: &Shared, on_change: OnChange) {
+            self.walk_roots();
+            shared.ctl().watching = true;
+            shared.cv.notify_all();
             // (first event, last event) of the burst not told yet
             let mut pending: Option<(Instant, Instant)> = None;
             let mut buf = vec![0u8; 64 * 1024];
             loop {
+                let mut lost = false;
+                {
+                    let mut c = shared.ctl();
+                    if c.hold && !c.stop {
+                        c.held = true;
+                        shared.cv.notify_all();
+                        while c.hold && !c.stop {
+                            c = shared.wait(c);
+                        }
+                        c.held = false;
+                    }
+                    if c.stop {
+                        return;
+                    }
+                    if std::mem::take(&mut c.overflow) {
+                        lost = true;
+                    }
+                }
+                if lost {
+                    self.drain(&mut buf);
+                    if self.event(-1, libc::IN_Q_OVERFLOW, &[]) {
+                        let now = Instant::now();
+                        pending = Some((pending.map_or(now, |(first, _)| first), now));
+                    }
+                }
                 let timeout = match pending {
                     None => -1,
                     Some((first, last)) => {
@@ -173,7 +307,7 @@ mod linux {
                 };
                 let mut fds = [
                     libc::pollfd { fd: self.ino.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-                    libc::pollfd { fd: stop, events: libc::POLLIN, revents: 0 },
+                    libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 },
                 ];
                 // SAFETY: two live pollfds.
                 let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
@@ -182,7 +316,10 @@ mod linux {
                     return;
                 }
                 if fds[1].revents != 0 {
-                    return;
+                    let mut v: u64 = 0;
+                    // SAFETY: an eventfd, eight bytes read into a live u64 (its count reset).
+                    unsafe { libc::read(wake, (&mut v as *mut u64).cast(), 8) };
+                    continue;
                 }
                 if fds[0].revents != 0 && self.read(&mut buf) {
                     let now = Instant::now();
@@ -196,6 +333,12 @@ mod linux {
                     }
                 }
             }
+        }
+
+        /// The events waiting thrown away (a test's lost events).
+        fn drain(&mut self, buf: &mut [u8]) {
+            // SAFETY: an open inotify fd, read into a live buffer of its length.
+            while unsafe { libc::read(self.ino.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
         }
 
         /// The events waiting read (new folders watched, moved-away ones dropped); whether any changed the folders.
@@ -223,6 +366,8 @@ mod linux {
 
         fn event(&mut self, wd: i32, mask: u32, name: &[u8]) -> bool {
             if mask & libc::IN_Q_OVERFLOW != 0 {
+                // (what happened meanwhile is not known: new folders among it watched; the scan reads the rest)
+                self.walk_roots();
                 return true;
             }
             if mask & libc::IN_IGNORED != 0 {
