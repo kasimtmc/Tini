@@ -42,6 +42,8 @@ pub struct Settings {
     /// The system's colours (made from the wallpaper), else the app's own.
     pub system_colors: bool,
     pub language: Language,
+    /// Now Playing's bar: Tını's own (a record and the sound's strings) instead of the plain one.
+    pub spectrum_bar: bool,
     /// The folders whose music the desktop reads, in the order they were added (Android's are the system's).
     pub folders: Vec<PathBuf>,
     /// The devices (Konrul device ids) let to control this Tını, in the order they were allowed.
@@ -56,6 +58,7 @@ impl Default for Settings {
             theme: Theme::Auto,
             system_colors: true,
             language: Language::System,
+            spectrum_bar: false,
             folders: Vec::new(),
             allowed: Vec::new(),
             refused: Vec::new(),
@@ -86,6 +89,8 @@ impl Settings {
                 ("theme", "dark") => s.theme = Theme::Dark,
                 ("system_colors", "1") => s.system_colors = true,
                 ("system_colors", "0") => s.system_colors = false,
+                ("spectrum_bar", "1") => s.spectrum_bar = true,
+                ("spectrum_bar", "0") => s.spectrum_bar = false,
                 ("language", "system") => s.language = Language::System,
                 ("language", "tr") => s.language = Language::Turkish,
                 ("language", "en") => s.language = Language::English,
@@ -104,7 +109,10 @@ impl Settings {
             Theme::Dark => "dark",
         };
         let language = self.language.tag().unwrap_or("system");
-        let mut text = format!("theme={theme}\nsystem_colors={}\nlanguage={language}\n", self.system_colors as u8);
+        let mut text = format!(
+            "theme={theme}\nsystem_colors={}\nlanguage={language}\nspectrum_bar={}\n",
+            self.system_colors as u8, self.spectrum_bar as u8
+        );
         for folder in &self.folders {
             // (only paths a line can hold: see `add_folder`)
             if let Some(path) = folder.to_str() {
@@ -244,6 +252,7 @@ mod tests {
             theme: Theme::Dark,
             system_colors: false,
             language: Language::English,
+            spectrum_bar: true,
             folders: vec![PathBuf::from("/home/u/Müzik"), PathBuf::from("/mnt/x y/a=b ")],
             allowed: vec!["dev-1".into(), "dev-2".into()],
             refused: vec!["dev-3".into()],
@@ -257,6 +266,15 @@ mod tests {
         let s = Settings::parse("theme=purple\nsystem_colors=maybe\nvolume=11\nno equals sign\n");
         assert_eq!(s, Settings::default());
         assert_eq!(Settings::parse("theme=light").theme, Theme::Light);
+    }
+
+    #[test]
+    fn spectrum_bar_round_trips() {
+        assert!(!Settings::default().spectrum_bar);
+        assert!(Settings::parse("spectrum_bar=1\n").spectrum_bar);
+        let s = Settings { spectrum_bar: true, ..Settings::default() };
+        assert!(Settings::parse(&s.text()).spectrum_bar);
+        assert!(!Settings::parse("spectrum_bar=yes\n").spectrum_bar);
     }
 
     #[test]

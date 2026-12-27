@@ -64,6 +64,8 @@
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_system_colors">System colours</string>
+    <string name="settings_spectrum_bar">Show the Tını progress bar</string>
+    <string name="settings_spectrum_bar_info">Shows the bar as a record and sound strings</string>
     <string name="settings_system_colors_info">The colours your wallpaper gives the system</string>
     <string name="language">Language</string>
     <string name="language_system">System language</string>

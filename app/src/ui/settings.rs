@@ -52,6 +52,12 @@ pub fn SettingsScreen() {
                     s.system_colors,
                     Rc::new(|v| settings::change(|s| s.system_colors = v)),
                 );
+                Toggle(
+                    string_resource(Res::string::settings_spectrum_bar()),
+                    string_resource(Res::string::settings_spectrum_bar_info()),
+                    s.spectrum_bar,
+                    Rc::new(|v| settings::change(|s| s.spectrum_bar = v)),
+                );
                 LanguageChoice(s.language);
                 if !s.allowed.is_empty() || !s.refused.is_empty() {
                     ControllingDevices(s.allowed.clone(), s.refused.clone());

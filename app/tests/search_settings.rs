@@ -298,6 +298,23 @@ fn theme_setting_persists() {
 }
 
 #[test]
+fn spectrum_bar_switch_in_settings() {
+    on_the_ui_thread(|| {
+        setup();
+        let rule = KompozTestRule::new(tini::App);
+        wait_for_text(&rule, "Sezen Aksu");
+        rule.on_node_with_content_description(&text(Res::string::settings())).perform_click();
+        wait_for_text(&rule, &text(Res::string::settings_spectrum_bar()));
+        assert!(!tini::settings::get().spectrum_bar, "off at first");
+        rule.on_node_with_text(&text(Res::string::settings_spectrum_bar())).perform_click();
+        rule.wait_for_idle();
+        assert!(tini::settings::get().spectrum_bar);
+        assert_eq!(text_in("en", Res::string::settings_spectrum_bar()), "Show the Tını progress bar");
+        assert_eq!(text_in("tr", Res::string::settings_spectrum_bar()), "Tını ilerleme çubuğunu göster");
+    });
+}
+
+#[test]
 fn language_setting_overrides_the_systems() {
     on_the_ui_thread(|| {
         setup();

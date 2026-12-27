@@ -64,6 +64,8 @@
     <string name="settings_theme_light">Açık</string>
     <string name="settings_theme_dark">Koyu</string>
     <string name="settings_system_colors">Sistem renkleri</string>
+    <string name="settings_spectrum_bar">Tını ilerleme çubuğunu göster</string>
+    <string name="settings_spectrum_bar_info">Çubuğu plak ve ses telleriyle gösterir</string>
     <string name="settings_system_colors_info">Duvar kâğıdından gelen sistem renkleri</string>
     <string name="language">Dil</string>
     <string name="language_system">Sistem dili</string>
