@@ -461,8 +461,12 @@ mod linux {
             }
             let Some(dir) = self.by_wd.get(&wd).cloned() else { return false };
             if name.is_empty() {
-                // (the folder itself went: moved away, its watch no longer its path's; deleted or unmounted)
-                if mask & libc::IN_MOVE_SELF != 0 {
+                // (the folder itself went: deleted or unmounted; or moved away, an added folder's watch then no longer
+                // its path's: dropped, looked for again. A sub-folder moved went with its parent's IN_MOVED_FROM, and
+                // one moved within is watched anew at its IN_MOVED_TO: never dropped here)
+                let added = mask & libc::IN_MOVE_SELF != 0
+                    && self.roots.iter().any(|r| std::fs::canonicalize(r).map_or(*r == dir, |real| real == dir));
+                if added {
                     self.remove_tree(&dir);
                 }
                 return true;

@@ -369,6 +369,12 @@ fn a_folder_of_folders_plays_everything_under_it() {
         tini::library::reload();
         let rule = KompozTestRule::new(tini::App);
         wait_for_text(&rule, "Deniz");
+        // (an earlier test's library may show "Deniz" already: this one's read done first)
+        named_args!(rule.wait_until(
+            condition_description = Some("the library read"),
+            timeout_millis = 5_000,
+            condition = || !tini::library::reading()
+        ));
         open_tab(&rule, Res::string::tab_folders());
         wait_for_text(&rule, "Kök");
         // The row and the page agree: two tracks under it.

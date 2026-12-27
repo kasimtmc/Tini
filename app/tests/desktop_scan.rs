@@ -768,3 +768,20 @@ fn a_watch_dropped_mid_walk_stops_at_once() {
     drop(w);
     assert!(start.elapsed() < whole / 2, "dropped in {:?}, a walk takes {whole:?}", start.elapsed());
 }
+
+#[test]
+fn a_renamed_folder_inside_a_watched_one_stays_watched() {
+    let dir = folder("watch-renamed-sub");
+    std::fs::create_dir_all(dir.join("w/a/deep")).unwrap();
+    let (_w, changes) = watcher(&[dir.join("w")]);
+    std::fs::rename(dir.join("w/a"), dir.join("w/b")).unwrap();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &dir.join("w/b/x.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &dir.join("w/b/deep/y.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+}
