@@ -137,15 +137,18 @@ fn change_if(f: impl FnOnce(&mut Settings) -> bool) -> bool {
     true
 }
 
-/// Adds a folder whose music the desktop reads (kept at once, the library told); false if it is there already, or
-/// its path can't be kept (not UTF-8, or with a line break).
+/// Adds a folder whose music the desktop reads, as it was picked (kept at once, the library told); false if it is
+/// there already (by this path or another one to the same folder: a link, a `..`), or its path can't be kept (not
+/// UTF-8, or with a line break).
 pub fn add_folder(path: PathBuf) -> bool {
     let keepable = path.to_str().is_some_and(|p| !p.is_empty() && !p.contains(['\n', '\r']));
     if !keepable {
         return false;
     }
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let added = change_if(|s| {
-        if s.folders.contains(&path) {
+        let new = real(&path);
+        if s.folders.iter().any(|f| *f == path || real(f) == new) {
             return false;
         }
         s.folders.push(path);

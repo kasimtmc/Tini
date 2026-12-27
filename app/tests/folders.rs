@@ -101,6 +101,22 @@ fn adding_twice_is_refused() {
 }
 
 #[test]
+fn the_same_folder_by_another_path_is_refused() {
+    on_the_ui_thread(|| {
+        let dir = setup();
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(settings::add_folder(real.clone()));
+        assert!(!settings::add_folder(link.clone()));
+        assert!(!settings::add_folder(dir.join("real/../real")));
+        assert_eq!(settings::get().folders, vec![real]);
+    });
+}
+
+#[test]
 fn removing_keeps_files() {
     on_the_ui_thread(|| {
         let dir = setup();
