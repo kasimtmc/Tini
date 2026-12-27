@@ -43,13 +43,27 @@ pub fn side() -> u32 {
     }
 }
 
-/// The platform's answer, handed to the owner the picker was shown for (none: nothing asked, it is dropped). On the
-/// main thread, as the asks are: the slot is read here and taken by its owner.
+/// What the picker is up for now (none: nothing asked, or its owner took it back).
+pub fn current() -> Option<PickFor> {
+    lock().clone()
+}
+
+/// The platform's answer, handed to the owner the picker was shown for (none: nothing asked, it is dropped). From
+/// Android's main thread, or the desktop's picker thread (what it touches is shared safely: the slot behind its
+/// lock, the owners' states): the slot is read here and taken by its owner.
 pub fn picked(answer: Picked) {
     let what = lock().clone();
     match what {
         Some(PickFor::PlaylistCover(_)) => crate::playlists::picked(answer),
         Some(PickFor::TrackCover) => crate::tags::picked(answer),
         None => {}
+    }
+}
+
+/// The answer of a picker shown for `owner`: handed on only if the picker is still up for it (an owner that took it
+/// back, or another that asked since, gets nothing of it).
+pub fn picked_for(owner: Option<PickFor>, answer: Picked) {
+    if owner.is_some() && current() == owner {
+        picked(answer);
     }
 }

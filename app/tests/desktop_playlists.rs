@@ -295,3 +295,51 @@ fn pictures_are_written_only_in_tinis_folder() {
         assert_eq!(b.read_image(&other).as_deref(), Some(&b"other"[..]));
     });
 }
+
+#[test]
+fn edits_at_once_are_made_one_at_a_time() {
+    on_the_ui_thread(|| {
+        let home = setup();
+        let id = playlists::create("Yol", &[]).unwrap();
+        // (as a picture's link is made off the UI thread while the user edits the list)
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let id = id.clone();
+                std::thread::spawn(move || (0..15).all(|_| playlists::add(&id, &[1]).is_ok()))
+            })
+            .collect();
+        assert!(threads.into_iter().all(|t| t.join().unwrap()));
+        assert_eq!(text(&lists(home).join("Yol.m3u8")).matches("../A/1.flac").count(), 60);
+    });
+}
+
+#[test]
+fn a_second_picture_request_waits_for_the_open_one() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    on_the_ui_thread(|| {
+        let home = setup();
+        let yol = playlists::create("Yol", &[1]).unwrap();
+        let gece = playlists::create("Gece", &[2]).unwrap();
+        let png = picture(home, "a.png", 64, 64);
+        let path = png.to_str().unwrap().to_string();
+        RELEASED.store(false, Ordering::SeqCst);
+        set_image_picker(move || {
+            while !RELEASED.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Some(path.clone())
+        });
+        playlists::choose_cover(&yol);
+        assert!(image_picker_open());
+        // (asked again while the dialog is open: for another list, then for the tags editor)
+        playlists::choose_cover(&gece);
+        tini::tags::choose_cover();
+        RELEASED.store(true, Ordering::SeqCst);
+        wait("the picker closed", || !image_picker_open());
+        assert!(text(&lists(home).join("Yol.m3u8")).contains("#EXTIMG:../../Pictures/Tını/Listeler/Yol.jpg"));
+        assert!(!text(&lists(home).join("Gece.m3u8")).contains("#EXTIMG"));
+        assert!(tini::tags::picked_cover().is_none());
+        assert!(!home.join("Pictures/Tını/Listeler/Gece.jpg").exists());
+    });
+}

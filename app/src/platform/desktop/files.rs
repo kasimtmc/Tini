@@ -9,7 +9,7 @@
 use super::{cover, xdg, xdg_base};
 use crate::platform::{PlaylistFile, Written};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -66,11 +66,15 @@ fn done(p: &Path) -> Written {
     Written::Done(p.to_string_lossy().into_owned())
 }
 
-/// `bytes` written whole at `file` (a file there replaced, its permissions kept): through a temporary file beside it
-/// and a rename.
+/// `bytes` written whole at `file` (a file there replaced, its permissions kept; one behind a link written where it
+/// is, the link kept): through a temporary file of this write's own beside it and a rename.
 fn write_whole(file: &Path, bytes: &[u8]) -> bool {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let real = std::fs::canonicalize(file).ok();
+    let file = real.as_deref().unwrap_or(file);
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return false };
-    let tmp = dir.join(format!(".{}.{}.tini-tmp", name.to_string_lossy(), std::process::id()));
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.{}-{n}.tini-tmp", name.to_string_lossy(), std::process::id()));
     let written = std::fs::write(&tmp, bytes).is_ok()
         && std::fs::metadata(file).map_or(true, |m| std::fs::set_permissions(&tmp, m.permissions()).is_ok())
         && std::fs::rename(&tmp, file).is_ok();
@@ -305,6 +309,9 @@ static IMAGE_PICKER: RwLock<Option<ImagePicker>> = RwLock::new(None);
 /// Whether a picker is open (one at a time).
 static PICKING: AtomicBool = AtomicBool::new(false);
 
+/// What the open picker was asked for: its answer goes to it alone.
+static OWNER: Mutex<Option<crate::picker::PickFor>> = Mutex::new(None);
+
 /// The portal's name of the app's window, the picker's parent ([`set_parent_window`]); empty: none.
 static PARENT: Mutex<String> = Mutex::new(String::new());
 
@@ -335,14 +342,20 @@ impl Drop for Closed {
     }
 }
 
-/// Shows the photo picker (a second ask while it is open is dropped), waited for on a thread of its own; the
-/// picture chosen, scaled to `crate::picker::side()` pixels as a JPEG (what is transparent over white), is told to
-/// `crate::picker::picked`, as a cancel and a picture that can't be read are.
+/// Shows the photo picker, waited for on a thread of its own; the picture chosen, scaled to `crate::picker::side()`
+/// pixels as a JPEG (what is transparent over white), is told to what the picker was asked for (through
+/// `crate::picker::picked_for`), as a cancel and a picture that can't be read are. A second ask while it is open is
+/// refused: the picker stays the first asker's (its owner put back), and its answer goes to it alone.
 pub fn pick_image() {
     use crate::picker::Picked;
+    let what = crate::picker::current();
     if PICKING.swap(true, Ordering::SeqCst) {
+        if let Some(first) = OWNER.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            crate::picker::set(first);
+        }
         return;
     }
+    *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = what.clone();
     let side = crate::picker::side();
     let picker = IMAGE_PICKER.read().unwrap_or_else(|e| e.into_inner()).clone();
     let picker = picker.unwrap_or_else(|| system_picker(PARENT.lock().unwrap_or_else(|e| e.into_inner()).clone()));
@@ -359,7 +372,7 @@ pub fn pick_image() {
                 }
             }
         };
-        crate::picker::picked(answer);
+        crate::picker::picked_for(what, answer);
     });
     if spawned.is_err() {
         PICKING.store(false, Ordering::SeqCst);
@@ -456,5 +469,32 @@ mod tests {
         let info = std::fs::read_to_string(trash.join("info/Yol (2).m3u8.trashinfo")).unwrap();
         assert!(info.contains(&format!("Path={}\n", percent_encode(file.to_str().unwrap()))), "{info}");
         assert!(!trash.join("info/Yol.m3u8.trashinfo").exists());
+    }
+
+    #[test]
+    fn writes_at_once_each_have_their_own_temporary_file() {
+        let file = folder("at-once").join("Yol.m3u8");
+        std::fs::write(&file, "x").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let file = file.clone();
+                std::thread::spawn(move || (0..100).all(|_| write_whole(&file, format!("{i}").as_bytes())))
+            })
+            .collect();
+        assert!(threads.into_iter().all(|t| t.join().unwrap()));
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_behind_a_link_is_written_where_it_is() {
+        let dir = folder("link");
+        let real = dir.join("real.m3u8");
+        std::fs::write(&real, "old").unwrap();
+        let link = dir.join("Yol.m3u8");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(write_whole(&link, b"new"));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
     }
 }

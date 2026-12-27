@@ -322,8 +322,15 @@ fn needs_consent(id: &str, op: Op, retry: bool, picture: Option<String>) -> Resu
     Err(Refusal::Pending)
 }
 
-/// Makes the edit on the list's file as it is now: read fresh, checked, changed, written, the lists read again.
+/// Makes the edit on the list's file as it is now: read fresh, checked, changed, written, the lists read again. One
+/// edit at a time (a chosen picture is linked off the UI thread): none overwrites another's write.
 fn apply(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
+    static EDITING: Mutex<()> = Mutex::new(());
+    let _one = lock(&EDITING);
+    apply_now(id, op, retry)
+}
+
+fn apply_now(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
     let b = bridge();
     let at = Places::now();
     if lock(refused()).contains(id) {
