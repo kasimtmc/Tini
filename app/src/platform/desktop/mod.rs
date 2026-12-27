@@ -5,6 +5,8 @@
 pub mod cover;
 pub mod files;
 pub mod index;
+#[cfg(unix)]
+pub mod konrul;
 pub mod scan;
 pub mod watch;
 pub mod xdg;
@@ -129,6 +131,37 @@ impl Bridge for Desktop {
     fn scanning(&self) -> bool {
         scanning()
     }
+    /// Through Konrul's local socket ([`konrul`]).
+    #[cfg(unix)]
+    fn konrul_call(&self, line: &str) -> Option<String> {
+        konrul::call(line)
+    }
+    /// Files a download put on the disk: `<XDG Music>/Tını` added to the folders when one of them landed there and no
+    /// added folder covers it, then the library read again.
+    fn scan_files(&self, paths: &[String]) {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let folders = crate::settings::get().folders;
+        if let Some(dir) = self.music_dir()
+            && let Some(add) = download_folder_to_add(&dir, &paths, &folders)
+            && crate::settings::add_folder(add)
+        {
+            // (the scan of the folders as they are now, the new one with them)
+            let folders = crate::settings::get().folders;
+            watch(&folders);
+            scanner().query(&folders);
+        }
+        scanner().rescan(&paths);
+    }
+}
+
+/// The download folder `dir`, if one of `paths` is in it and none of `folders` is it or holds it (their real paths
+/// compared).
+fn download_folder_to_add(dir: &Path, paths: &[PathBuf], folders: &[PathBuf]) -> Option<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real_dir = real(dir);
+    let landed = paths.iter().any(|p| real(p).starts_with(&real_dir));
+    let covered = folders.iter().any(|f| real_dir.starts_with(real(f)));
+    (landed && !covered).then(|| dir.to_path_buf())
 }
 
 pub fn bridge() -> &'static dyn Bridge {
@@ -148,6 +181,24 @@ pub(crate) fn xdg_base(name: &str, fallback: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_folder_is_added_only_when_uncovered() {
+        let root = std::env::temp_dir().join(format!("tini-download-folder-{}", std::process::id()));
+        let tini = root.join("Music/Tını");
+        std::fs::create_dir_all(&tini).unwrap();
+        std::fs::create_dir_all(root.join("Other")).unwrap();
+        let song = vec![tini.join("a.flac")];
+        assert_eq!(download_folder_to_add(&tini, &song, &[]), Some(tini.clone()));
+        assert_eq!(download_folder_to_add(&tini, &song, &[root.join("Other")]), Some(tini.clone()));
+        assert_eq!(download_folder_to_add(&tini, &song, &[root.join("Music")]), None);
+        assert_eq!(download_folder_to_add(&tini, &song, &[tini.clone()]), None);
+        // (the same folder by another path: covered)
+        assert_eq!(download_folder_to_add(&tini, &song, &[root.join("Other/../Music")]), None);
+        // (nothing landed there: Konrul kept it in its own folder)
+        assert_eq!(download_folder_to_add(&tini, &[root.join("Other/a.flac")], &[]), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_desktop_has_its_own_folders() {
