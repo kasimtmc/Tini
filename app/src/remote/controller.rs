@@ -125,6 +125,8 @@ struct Controller {
     was_playing: bool,
     /// The local queue as the remote was last sent it: a change goes as a new `play` ([`queue_changed`]).
     sent: Option<Sent>,
+    /// The song (the device's path) the remote was last sent to start at: its song until a state says.
+    start: Option<String>,
     commands: VecDeque<Command>,
     /// Whether a device has Tını, and when that was asked ([`choices`]); the devices being asked now.
     has: HashMap<String, (bool, Instant)>,
@@ -145,6 +147,17 @@ fn output_state() -> &'static MutableState<Output> {
 fn revision_state() -> &'static MutableState<u64> {
     static STATE: OnceLock<MutableState<u64>> = OnceLock::new();
     STATE.get_or_init(|| mutable_state_of(0))
+}
+
+/// Whether this Tını steers a remote now: the device took the music (not while asking, nor while taking it back).
+/// Read in a composition, that composition runs again when it changes.
+pub fn steering() -> bool {
+    steering_state().get()
+}
+
+fn steering_state() -> &'static MutableState<bool> {
+    static STATE: OnceLock<MutableState<bool>> = OnceLock::new();
+    STATE.get_or_init(|| mutable_state_of(false))
 }
 
 /// Where the music plays now. Read in a composition, that composition runs again when it changes.
@@ -176,6 +189,10 @@ fn publish(c: &Controller) {
     };
     if output_state().peek() != out {
         output_state().set(out);
+    }
+    let steering = c.phase == Phase::Remote;
+    if steering_state().peek() != steering {
+        steering_state().set(steering);
     }
     bump();
 }
@@ -261,6 +278,7 @@ fn end(c: &mut Controller) {
     c.lost = false;
     c.taking_back = None;
     c.sent = None;
+    c.start = None;
 }
 
 /// The handoff failed: the music stays here, the user told why; `bye` tells the device not to start it after all.
@@ -313,12 +331,16 @@ fn handoff(p: &Player, device: &str, index: Option<usize>, position_ms: u64) -> 
         }
     }
     let (paths, index) = fit(paths, start?);
-    let repeat = match p.repeat() {
+    Some(Play { paths, index, position_ms, playing: true, shuffle: p.shuffle(), repeat: repeat_name(p.repeat()).into() })
+}
+
+/// `r` as the protocol names it.
+fn repeat_name(r: Repeat) -> &'static str {
+    match r {
         Repeat::Off => "off",
         Repeat::All => "all",
         Repeat::One => "one",
-    };
-    Some(Play { paths, index, position_ms, playing: true, shuffle: p.shuffle(), repeat: repeat.into() })
+    }
 }
 
 /// `paths` cut down around `index` to what one message carries (the ones after it first), and `index` in them.
@@ -408,6 +430,7 @@ pub fn choose(device: Option<String>) {
     c.phase = Phase::Asking;
     c.device = device.clone();
     c.sent = Some(sent_of(p));
+    c.start = Some(play.paths[play.index].clone());
     let play = Play { playing, ..play };
     let epoch = c.epoch;
     publish(&c);
@@ -798,7 +821,11 @@ pub fn jump(index: usize) {
     if let Some(device) = device
         && let Some(play) = handoff(p, &device, Some(index), 0)
     {
-        controller().sent = Some(sent_of(p));
+        {
+            let mut c = controller();
+            c.sent = Some(sent_of(p));
+            c.start = Some(play.paths[play.index].clone());
+        }
         send_later(&device, Message::Play(play));
         return;
     }
@@ -807,10 +834,15 @@ pub fn jump(index: usize) {
 }
 
 /// The local queue changed while remote (an entry removed, moved or added, shuffle or repeat turned): the device's
-/// entries go to it again as a new `play`, from the song it plays now (found in the queue) at its position, playing
-/// as it does; that song no longer here: the device's next entry from the local current one, from its start. None
-/// of the device's entries left: the remote is paused and let go. Nothing while the queue is as last sent. On the
-/// UI thread, a moment after the last change ([`RemoteController`]).
+/// entries go to it again as a new `play`. Where it goes on is the remote's own song (its last state's path, else the
+/// one it was last sent to start at), never the local current entry, which stays where the music left it:
+/// - still in the queue: from it, at the remote's position, playing as it does;
+/// - removed here: from the device's next entry after it (as the queue was last sent) still here, from its start;
+///   nothing after it: from the device's first entry, paused;
+/// - never in the queue (a song picked on the device): kept, first, at its position, the device's entries after it.
+///
+/// None of the device's entries left (and no song of its own): the remote is paused and let go. Nothing while the
+/// queue is as last sent. On the UI thread, a moment after the last change ([`RemoteController`]).
 pub fn queue_changed(p: &Player) {
     let now = Instant::now();
     let mut c = controller();
@@ -823,21 +855,43 @@ pub fn queue_changed(p: &Player) {
     }
     let device = c.device.clone();
     let ids = &sent.0;
-    let theirs = |i: &usize| p.remote_track(ids[*i]).is_some_and(|r| r.device == device);
+    let old: Vec<i64> = c.sent.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    let theirs = |id: &i64| p.remote_track(*id).is_some_and(|r| r.device == device);
     let playing = c.state.as_ref().is_none_or(|(s, _)| s.playing);
-    let here = c.state.as_ref().and_then(|(s, at)| {
-        let id = remote_id(&device, &s.path);
-        ids.iter().position(|i| *i == id).map(|i| (i, moved_on(s, *at, now)))
-    });
-    let from = p.current_index().unwrap_or(0);
-    let at = here.or_else(|| (from..ids.len()).find(theirs).or_else(|| (0..ids.len()).find(theirs)).map(|i| (i, 0)));
-    let Some(play) = at.and_then(|(i, position)| handoff(p, &device, Some(i), position)) else {
+    // (the remote's song and its position now)
+    let (song, position) = match &c.state {
+        Some((s, at)) => (Some(s.path.clone()), moved_on(s, *at, now)),
+        None => (c.start.clone(), 0),
+    };
+    let song_id = song.as_deref().map(|path| remote_id(&device, path));
+    let in_queue = song_id.and_then(|id| ids.iter().position(|i| *i == id));
+    let was_at = song_id.and_then(|id| old.iter().position(|i| *i == id));
+    let first = || ids.iter().position(theirs);
+    let play = match (in_queue, was_at, song) {
+        (Some(i), _, _) => handoff(p, &device, Some(i), position).map(|play| Play { playing, ..play }),
+        (None, Some(k), _) => {
+            let next = old[k + 1..].iter().filter(|id| theirs(id)).find_map(|id| ids.iter().position(|i| i == id));
+            match next {
+                Some(j) => handoff(p, &device, Some(j), 0).map(|play| Play { playing, ..play }),
+                None => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|play| Play { playing: false, ..play }),
+            }
+        }
+        (None, None, Some(own)) => {
+            let mut paths = vec![own];
+            paths.extend(ids.iter().filter_map(|id| p.remote_track(*id).filter(|r| r.device == device)).map(|r| r.path));
+            let (paths, index) = fit(paths, 0);
+            Some(Play { paths, index, position_ms: position, playing, shuffle: p.shuffle(), repeat: repeat_name(p.repeat()).into() })
+        }
+        (None, None, None) => first().and_then(|j| handoff(p, &device, Some(j), 0)).map(|play| Play { playing: false, ..play }),
+    };
+    let Some(play) = play else {
         drop(c);
         return play_here();
     };
     c.sent = Some(sent);
+    c.start = Some(play.paths[play.index].clone());
     drop(c);
-    send_later(&device, Message::Play(Play { playing, ..play }));
+    send_later(&device, Message::Play(play));
 }
 
 // ---- the picker's choices ----
@@ -887,7 +941,7 @@ pub fn RemoteController() {
     let playing = player().is_playing();
     LaunchedEffect(playing, async move { local_started(player()) });
     // (the queue edited while remote: sent again a moment after the last change)
-    let edited = (player().revision(), output_state().get() != Output::Here);
+    let edited = (player().revision(), steering());
     LaunchedEffect(edited, async move {
         if !edited.1 {
             return;

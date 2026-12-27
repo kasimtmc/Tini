@@ -673,6 +673,88 @@ fn queue_edits_while_remote_go_as_a_new_play() {
     assert!(remote_output(false, false)(&controller::output()));
 }
 
+/// A queue of `b`'s songs 0 to 9 (and a local one first), `b`'s 3 handed to `b`, accepted.
+fn long_session(fake: &fake_relay::FakeRelay) -> usize {
+    let p = player();
+    let songs: Vec<RemoteTrack> = (0..10).map(|i| remote("b", &song(i))).collect();
+    let mut ids = vec![1];
+    ids.extend(songs.iter().map(|r| remote_id("b", &r.path)));
+    p.know(songs);
+    p.play_list(ids, 4);
+    if let Some(r) = p.pending_stream() {
+        p.stream_ready(r.generation, Ok("http://127.0.0.1/stream".into()));
+    }
+    controller::choose(Some("b".into()));
+    from("b", ack_ok());
+    sent(fake).len()
+}
+
+fn song(i: usize) -> String {
+    format!("/storage/emulated/0/Music/{i}.flac")
+}
+
+fn position_of(path: &str) -> usize {
+    player().queue_ids().iter().position(|id| *id == remote_id("b", path)).unwrap()
+}
+
+#[test]
+fn removing_the_remotes_song_sends_the_next_one() {
+    let _one = one();
+    let (fake, _) = setup("remove-playing");
+    let mut n = long_session(fake);
+    // (b played on by itself to song 8)
+    from("b", state(&song(8), 30_000, true));
+    player().remove(position_of(&song(8)));
+    controller::queue_changed(player());
+    let plays = plays_since(fake, n);
+    assert_eq!(plays.len(), 1);
+    let p = &plays[0];
+    assert_eq!((p.paths[p.index].as_str(), p.position_ms, p.playing), (song(9).as_str(), 0, true));
+    assert_eq!(p.paths.len(), 9);
+    n += 1;
+    // (the last one removed while it plays: nothing follows, the first song, paused)
+    from("b", state(&song(9), 1_000, true));
+    player().remove(position_of(&song(9)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!((p.paths[p.index].as_str(), p.position_ms, p.playing), (song(0).as_str(), 0, false));
+}
+
+#[test]
+fn an_edit_keeps_a_song_the_remote_picked_itself() {
+    let _one = one();
+    let (fake, _) = setup("own-pick");
+    let n = long_session(fake);
+    let own = "/storage/emulated/0/Other/own.flac";
+    from("b", state(own, 12_000, true));
+    player().remove(position_of(&song(5)));
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!((p.paths[p.index].as_str(), p.playing), (own, true));
+    assert!((12_000..12_500).contains(&p.position_ms), "{}", p.position_ms);
+    assert!(!p.paths.contains(&song(5)));
+    assert_eq!(p.paths.len(), 10);
+}
+
+#[test]
+fn an_edit_while_asking_goes_once_accepted() {
+    let _one = one();
+    let (fake, _) = setup("edit-asking");
+    mixed_queue(3, 42_000);
+    controller::choose(Some("b".into()));
+    let n = sent(fake).len();
+    player().remove(1);
+    controller::queue_changed(player());
+    assert!(plays_since(fake, n).is_empty(), "not before it is accepted");
+    // (the controller's watch keys on this: it turns true with the ack)
+    assert!(!controller::steering());
+    from("b", ack_ok());
+    assert!(controller::steering());
+    controller::queue_changed(player());
+    let p = &plays_since(fake, n)[0];
+    assert_eq!((p.paths.clone(), p.index), (vec![Z.to_string()], 0));
+}
+
 #[test]
 fn shuffle_and_repeat_while_remote_go_too() {
     let _one = one();

@@ -33,9 +33,10 @@
         </intent>
     </queries>
 
-    <!-- No background playback: Tını has no foreground service. `:kompoz-media` (v0.4.0, there for KompozR's own
-         MediaCodec engine) brings Media3's playback service, its media-button receiver and their permissions; they
-         are taken out of the merged manifest. -->
+    <!-- No background playback and no media session: Tını has no foreground service. KompozR's media session
+         module (`:kompoz-media-session`, not included) would bring Media3's playback service, its media-button
+         receiver, its artwork provider and their permissions; they are taken out of the merged manifest should it
+         ever come in (nothing else declares them today). -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
         tools:node="remove" />
@@ -92,7 +93,7 @@
             android:exported="false" />
 
         <service
-            android:name="dev.kompozr.media.KompozPlaybackService"
+            android:name="dev.kompozr.media.session.KompozPlaybackService"
             tools:node="remove" />
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"
@@ -100,7 +101,7 @@
         <!-- Removed: the exported provider of artwork for a media session's notification and controllers; Tını has
              no media session. -->
         <provider
-            android:name="dev.kompozr.media.KompozArtworkProvider"
+            android:name="dev.kompozr.media.session.KompozArtworkProvider"
             android:authorities="${applicationId}.kompozr.artwork"
             tools:node="remove" />
         <!-- Removed: Media3's exported activity answering Bluetooth's probe for media apps; Tını has no media
