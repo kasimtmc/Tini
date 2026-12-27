@@ -1,7 +1,7 @@
 //! Tını without its screen: the work Root's effects do — the receiver's commands applied to the player, its states
 //! sent to the controller, the player moved on at a track's end, the library read once — done when no composition
 //! does it: Android's Tını started by Konrul's broadcast with no activity, or its screen locked while it plays for
-//! another device. The screen beats each second while its coroutines run ([`UiBeat`], in the root); while it beats,
+//! another device, or behind another app. The screen beats each second while it draws ([`UiBeat`], in the root); while it beats,
 //! this does nothing ([`step`]).
 //!
 //! On Android a thread wakes the main thread four times a second while there is work ([`pump_wanted`]: a controller
@@ -52,12 +52,15 @@ pub fn screen_alive() -> bool {
     last != 0 && since_origin_ms().saturating_sub(last) < ALIVE.as_millis() as u64
 }
 
-/// Beats each second while the screen's coroutines run. In the root, always composed.
+/// Beats each second while the screen draws frames. In the root, always composed. A frame, not only a coroutine:
+/// Android's screen in the background (the app behind another, not closed) keeps running its coroutines but draws and
+/// composes nothing, so the receiver's commands the composition would apply wait; with no frame the beat stops and
+/// the work is done here instead.
 #[kompozable]
 pub fn UiBeat() {
     LaunchedEffect((), async {
         loop {
-            beat();
+            with_frame_nanos(|_| beat()).await;
             delay_ms(BEAT_MS).await;
         }
     });
