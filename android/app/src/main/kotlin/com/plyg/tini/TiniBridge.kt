@@ -953,15 +953,27 @@ object TiniBridge {
         serving = on
         if (!::app.isInitialized) return
         // (on the main thread, in order: a stop never overtakes the start before it)
-        Handler(Looper.getMainLooper()).post {
+        main.post {
+            main.removeCallbacks(linger)
             if (on) {
                 PlaybackService.started()
                 startPlayback(app)
             } else if (!serving) {
-                PlaybackService.stop()
+                // (kept a while: a controller coming back soon finds it in the foreground, which Tını in the
+                // background couldn't start again, and Android mutes what plays without it)
+                PlaybackService.keep()
+                main.postDelayed(linger, LINGER_MS)
             }
         }
     }
+
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+
+    /** The service stopped, the controllers gone for [LINGER_MS]. */
+    private val linger = Runnable { if (!serving) PlaybackService.stop() }
+
+    /** How long the service stays after the last controller left. */
+    private const val LINGER_MS = 10 * 60 * 1000L
 
     /** The foreground service started, if Android lets Tını start it now (its refusal logged, by its class only). */
     private fun startPlayback(context: Context) {

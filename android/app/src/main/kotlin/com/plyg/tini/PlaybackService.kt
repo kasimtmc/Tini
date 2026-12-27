@@ -104,6 +104,12 @@ class PlaybackService : KompozService() {
             }
         }
 
+        /** Its own let-go after a start called off: Rust stops it when it is done (main thread). */
+        fun keep() {
+            val service = running ?: return
+            service.handler.removeCallbacks(service.idle)
+        }
+
         /** A start asked again (Rust plays for a controller): an earlier stop no longer counts. On the main thread. */
         fun started() {
             stopAsked = false

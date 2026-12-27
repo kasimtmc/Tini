@@ -270,6 +270,28 @@ fn later(job: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// `job` done on a thread of its own, not behind the sends (a device that doesn't answer Konrul's question makes it
+/// wait up to Konrul's timeout, and a `play` mustn't wait for that). [`settle`] waits for it too.
+fn aside(job: impl FnOnce() + Send + 'static) {
+    *busy().0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    let done = || {
+        let (count, idle) = busy();
+        let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        idle.notify_all();
+    };
+    let spawned = std::thread::Builder::new().name("tini-remote-ask".into()).spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+            bridge().log("remote: a question failed");
+        }
+        done();
+    });
+    if spawned.is_err() {
+        done();
+        bridge().log("remote: no thread for a question");
+    }
+}
+
 /// `message` sent to `device` later, its answer let go (a failure is the relay's to log).
 fn send_later(device: &str, message: Message) {
     let device = device.to_string();
@@ -1095,7 +1117,7 @@ pub fn device_name(id: &str) -> String {
 }
 
 /// The devices the music can go to, as (Konrul device id, name): the paired devices online that have Tını (asked
-/// of Konrul on the controller's thread, believed 30 s: the list fills as the answers come), whatever plays. On the
+/// of Konrul on threads of their own, believed 30 s: the list fills as the answers come), whatever plays. On the
 /// UI thread; read in a composition, that composition runs again when it changes.
 pub fn choices() -> Vec<(String, String)> {
     use crate::konrul::{KonrulState, konrul_state};
@@ -1108,7 +1130,7 @@ pub fn choices() -> Vec<(String, String)> {
         let fresh = known.is_some_and(|(_, at)| at.elapsed() < CHOICES_FOR);
         if !fresh && c.checking.insert(d.id.clone()) {
             let id = d.id.clone();
-            later(move || {
+            aside(move || {
                 let has = relay::has_tini(&id);
                 let mut c = controller();
                 c.checking.remove(&id);
