@@ -1,5 +1,5 @@
-//! The desktop's music: the user's folders walked (sub-folders too, each file once however the folders overlap or
-//! symlinks lead, a symlink loop not followed), each music file's tags read through KompozR's audio tags unless the
+//! The desktop's music: the user's folders walked (sub-folders too, but hidden ones; each file once however the
+//! folders overlap or symlinks lead, a symlink loop not followed), each music file's tags read through KompozR's audio tags unless the
 //! index has it at the same size and time; and the [`Scanner`] the bridge asks, which answers with what it knows at
 //! once and scans again in the background (on KompozR's workers), a newer scan cancelling a running one.
 
@@ -42,8 +42,10 @@ pub fn read_tags(path: &Path) -> Option<Tags> {
     })
 }
 
-/// The music files under `folders` as tracks. A file is read (`read`) only if `index` doesn't have it at its size
-/// and modification time; what is read goes into the index, and (a whole scan) the files no longer found leave it.
+/// The music files under `folders` as tracks (what is hidden under them skipped: a name starting with `.`). A file is
+/// read (`read`) only if `index` doesn't have it at its size and modification time; what is read goes into the index,
+/// and (a whole scan) the files no longer found leave it, but those of a folder that can't be reached now (a disk
+/// unplugged): they wait for it, not shown, not read again when it is back.
 /// `cancel` says yes: the scan stops, with no tracks (the index keeps what was read, and drops nothing).
 pub fn scan(
     folders: &[PathBuf],
@@ -75,8 +77,12 @@ fn scan_found(
     let mut found = Vec::new();
     let mut reads = 0usize;
     let mut told = Instant::now();
+    let mut unreachable: HashSet<&Path> = HashSet::new();
     for root in folders {
-        let Ok(top) = std::fs::canonicalize(root) else { continue };
+        let Ok(top) = std::fs::canonicalize(root) else {
+            unreachable.insert(root);
+            continue;
+        };
         let mut stack = vec![top];
         while let Some(dir) = stack.pop() {
             if cancel() {
@@ -86,7 +92,8 @@ fn scan_found(
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            let mut children: Vec<PathBuf> =
+                entries.flatten().filter(|e| !super::hidden(&e.file_name())).map(|e| e.path()).collect();
             children.sort();
             // (sub-folders after the files, in order)
             let mut subdirs = Vec::new();
@@ -145,11 +152,12 @@ fn scan_found(
     if cancel() {
         return None;
     }
-    index.retain(|k| files_seen.contains(k));
+    index.retain(|k, e| files_seen.contains(k) || unreachable.contains(e.root.as_path()));
     Some(found)
 }
 
-fn is_music(path: &Path) -> bool {
+/// Whether `path` names a music file (by its extension).
+pub(crate) fn is_music(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
@@ -215,10 +223,14 @@ fn stable_id(text: &str) -> i64 {
     (h & i64::MAX as u64) as i64
 }
 
-/// `file://` and the path, percent-encoded (all but unreserved characters and `/`).
+/// `file://` and the path, percent-encoded ([`percent_encode`]).
 pub fn uri_of(path: &str) -> String {
+    format!("file://{}", percent_encode(path))
+}
+
+/// A path's bytes percent-encoded, but for the unreserved ones and `/` (a `file://` uri's, a trash info's `Path`).
+pub fn percent_encode(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 16);
-    out.push_str("file://");
     for &b in path.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
             out.push(b as char);
@@ -263,6 +275,9 @@ struct State {
     folders: Vec<PathBuf>,
     /// The folders of the scan running now (its generation is [`Scanner::generation`]).
     running: Option<Vec<PathBuf>>,
+    /// The folders of the last scan that ran to its end (asked again, they aren't walked again: a watch or a rescan
+    /// says when they changed).
+    scanned: Option<Vec<PathBuf>>,
     /// Files to read again on the next scan (a tags save).
     stale: HashSet<String>,
 }
@@ -293,7 +308,13 @@ impl Scanner {
             read,
             told,
             index: Mutex::new(None),
-            state: Mutex::new(State { found: Arc::new(Vec::new()), folders: Vec::new(), running: None, stale: HashSet::new() }),
+            state: Mutex::new(State {
+                found: Arc::new(Vec::new()),
+                folders: Vec::new(),
+                running: None,
+                scanned: None,
+                stale: HashSet::new(),
+            }),
             idle: Condvar::new(),
             generation: AtomicU64::new(0),
             loaded: AtomicBool::new(false),
@@ -306,12 +327,17 @@ impl Scanner {
     }
 
     /// The tracks of `folders` known now (the index's, on the first ask), at once; a scan of them starts in the
-    /// background unless one of the same folders runs already (another one's is cancelled).
+    /// background unless one of the same folders runs already (another one's is cancelled), or (none running) the
+    /// last one was of them.
     pub fn query(self: &Arc<Self>, folders: &[PathBuf]) -> Vec<Track> {
         self.load();
         let mut st = self.state();
         st.folders = folders.to_vec();
-        if st.running.as_deref() != Some(folders) {
+        let current = match &st.running {
+            Some(running) => running == folders,
+            None => st.scanned.as_deref() == Some(folders),
+        };
+        if !current {
             self.start(&mut st);
         }
         st.found.iter().filter(|f| folders.contains(&f.root)).map(|f| f.track.clone()).collect()
@@ -337,6 +363,12 @@ impl Scanner {
         self.state().found.iter().map(|f| f.track.clone()).collect()
     }
 
+    /// How many scans were started (a test's look inside).
+    #[doc(hidden)]
+    pub fn scans(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// Whether a scan runs.
     pub fn is_scanning(&self) -> bool {
         self.state().running.is_some()
@@ -360,8 +392,13 @@ impl Scanner {
             return;
         }
         let index = Index::load(&self.path);
-        let mut found: Vec<Found> =
-            index.iter().map(|(path, e)| Found { root: e.root.clone(), track: track_of(path, e) }).collect();
+        // (a folder that can't be reached now shows nothing: its entries wait for it)
+        let mut reachable: std::collections::HashMap<&Path, bool> = std::collections::HashMap::new();
+        let mut found: Vec<Found> = index
+            .iter()
+            .filter(|(_, e)| *reachable.entry(e.root.as_path()).or_insert_with(|| e.root.is_dir()))
+            .map(|(path, e)| Found { root: e.root.clone(), track: track_of(path, e) })
+            .collect();
         found.sort_by(|a, b| a.track.path.cmp(&b.track.path));
         self.state().found = Arc::new(found);
         *ix = Some(index);
@@ -388,10 +425,17 @@ impl Scanner {
 
     fn run(&self, generation: u64, folders: &[PathBuf]) {
         let current = || self.generation.load(Ordering::SeqCst) == generation;
-        let mut guard = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        if !current() {
-            return;
-        }
+        // (the running scan lets the index go once it sees it is cancelled; one cancelled meanwhile doesn't wait)
+        let mut guard = loop {
+            if !current() {
+                return;
+            }
+            match self.index.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
         let index = guard.get_or_insert_with(Index::default);
         let (before, stale) = {
             let mut st = self.state();
@@ -446,6 +490,7 @@ impl Scanner {
             let changed = *st.found != found;
             st.found = Arc::new(found);
             st.running = None;
+            st.scanned = Some(folders.to_vec());
             changed
         };
         if dirty || changed {

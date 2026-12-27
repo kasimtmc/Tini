@@ -31,8 +31,9 @@ fn scanner() -> &'static Arc<Scanner> {
     })
 }
 
-/// `folders` watched (the watch rebuilt when they changed, none when there are none): a change in them asks the
-/// library for a scan on one of KompozR's workers, which tells the app if what it holds changed.
+/// `folders` watched (the watch rebuilt when they changed, none when there are none; Tını's own data and cache folders
+/// not, whatever folder holds them): a change in them asks the library for a scan on one of KompozR's workers, which
+/// tells the app if what it holds changed.
 fn watch(folders: &[PathBuf]) {
     static WATCHED: Mutex<Option<(Vec<PathBuf>, watch::Watcher)>> = Mutex::new(None);
     let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
@@ -45,7 +46,8 @@ fn watch(folders: &[PathBuf]) {
         return;
     }
     let on_change = Box::new(|| kompoz::coroutines::run_in_background(|| scanner().rescan(&[])));
-    *watched = Some((folders.to_vec(), watch::Watcher::new(folders, on_change)));
+    let own = [bridge().data_dir(), bridge().cache_dir()];
+    *watched = Some((folders.to_vec(), watch::Watcher::new(folders, &own, on_change)));
 }
 
 /// Whether the desktop's library is being scanned now.
@@ -54,6 +56,10 @@ pub fn scanning() -> bool {
 }
 
 impl Bridge for Desktop {
+    /// On the standard error (the texts are fixed ones and counts: no names nor paths).
+    fn log(&self, text: &str) {
+        eprintln!("tini: {text}");
+    }
     fn query_audio(&self) -> Vec<tini_library::Track> {
         let folders = crate::settings::get().folders;
         watch(&folders);
@@ -162,6 +168,12 @@ fn download_folder_to_add(dir: &Path, paths: &[PathBuf], folders: &[PathBuf]) ->
     let landed = paths.iter().any(|p| real(p).starts_with(&real_dir));
     let covered = folders.iter().any(|f| real_dir.starts_with(real(f)));
     (landed && !covered).then(|| dir.to_path_buf())
+}
+
+/// Whether a file or folder of that name is hidden (its name starts with `.`): neither scanned nor watched under an
+/// added folder (a disk's `.Trash-1000`, `~/.cache`, Tını's own writes there).
+pub(crate) fn hidden(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().first() == Some(&b'.')
 }
 
 pub fn bridge() -> &'static dyn Bridge {

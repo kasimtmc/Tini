@@ -413,6 +413,112 @@ fn missing_folder_contributes_nothing() {
 }
 
 #[test]
+fn hidden_folders_under_an_added_one_are_skipped() {
+    let dir = folder("hidden");
+    put("tone.flac", &dir.join("a/x.flac"));
+    // (a disk's trash, a program's cache, a hidden file beside the songs)
+    put("tone.flac", &dir.join("a/.Trash-1000/files/deleted.flac"));
+    put("tone-v24.mp3", &dir.join("a/b/.cache/game.mp3"));
+    put("tone.flac", &dir.join("a/._x.flac"));
+    let tracks = scan(&[dir.join("a")], &mut Index::default(), &read_tags, &never);
+    assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["x.flac"]);
+    // (a hidden folder the user added itself still counts; only what is hidden under it doesn't)
+    put("tone.flac", &dir.join(".music/y.flac"));
+    put("tone.flac", &dir.join(".music/.old/z.flac"));
+    let tracks = scan(&[dir.join(".music")], &mut Index::default(), &read_tags, &never);
+    assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["y.flac"]);
+}
+
+#[test]
+fn a_folder_out_of_reach_keeps_its_index() {
+    let dir = folder("out-of-reach");
+    put("tone.flac", &dir.join("disk/x.flac"));
+    put("tone-v24.mp3", &dir.join("disk/y.mp3"));
+    put("tone.flac", &dir.join("here/z.flac"));
+    let folders = [dir.join("disk"), dir.join("here")];
+    let mut ix = Index::default();
+    let n = AtomicUsize::new(0);
+    assert_eq!(scan(&folders, &mut ix, &counting(&n), &never).len(), 3);
+    // (the disk unplugged: its songs not shown, but what was read of them kept)
+    std::fs::rename(dir.join("disk"), dir.join("away")).unwrap();
+    let tracks = scan(&folders, &mut ix, &counting(&n), &never);
+    assert_eq!(titles(&tracks).len(), 1);
+    assert_eq!(ix.len(), 3);
+    // (plugged in again: back, nothing read again)
+    std::fs::rename(dir.join("away"), dir.join("disk")).unwrap();
+    n.store(0, Ordering::SeqCst);
+    assert_eq!(scan(&folders, &mut ix, &counting(&n), &never).len(), 3);
+    assert_eq!(n.load(Ordering::SeqCst), 0);
+    // (a folder taken out of the list: its entries go, reachable or not)
+    std::fs::rename(dir.join("disk"), dir.join("away")).unwrap();
+    scan(&[dir.join("here")], &mut ix, &counting(&n), &never);
+    assert_eq!(ix.len(), 1);
+}
+
+#[test]
+fn a_folder_out_of_reach_shows_nothing_until_it_returns() {
+    let dir = folder("out-of-reach-scanner");
+    put("tone.flac", &dir.join("disk/x.flac"));
+    put("tone-v24.mp3", &dir.join("disk/y.mp3"));
+    let disk = [dir.join("disk")];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (s, _) = scanner(&dir, slow(0, reads.clone()));
+    s.query(&disk);
+    s.settle();
+    assert_eq!(s.query(&disk).len(), 2);
+    std::fs::rename(dir.join("disk"), dir.join("away")).unwrap();
+    s.rescan(&[]);
+    s.settle();
+    assert!(s.query(&disk).is_empty());
+    assert_eq!(Index::load(&dir.join("library-index")).len(), 2, "kept on the disk too");
+    // (the next start: not shown from the index either)
+    let (again, _) = scanner(&dir, slow(0, reads.clone()));
+    assert!(again.query(&disk).is_empty());
+    again.settle();
+    std::fs::rename(dir.join("away"), dir.join("disk")).unwrap();
+    reads.store(0, Ordering::SeqCst);
+    again.rescan(&[]);
+    again.settle();
+    assert_eq!(again.query(&disk).len(), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "unchanged files not read again");
+}
+
+#[test]
+fn a_changed_scan_is_walked_once() {
+    // (a change told makes the app ask again, as the bridge's library does: no second walk for that)
+    let dir = folder("walked-once");
+    put("tone.flac", &dir.join("m/x.flac"));
+    let me: Arc<Mutex<Option<std::sync::Weak<Scanner>>>> = Arc::new(Mutex::new(None));
+    let asked = Arc::new(Mutex::new(vec![dir.join("m")]));
+    let s = {
+        let (me, asked) = (me.clone(), asked.clone());
+        Scanner::new(
+            dir.join("library-index"),
+            Box::new(read_tags),
+            Box::new(move || {
+                if let Some(s) = me.lock().unwrap().as_ref().and_then(|w| w.upgrade()) {
+                    let folders = asked.lock().unwrap().clone();
+                    s.query(&folders);
+                }
+            }),
+        )
+    };
+    *me.lock().unwrap() = Some(Arc::downgrade(&s));
+    s.query(&[dir.join("m")]);
+    s.settle();
+    assert_eq!(s.scans(), 1);
+    // (other folders asked: scanned; asked again: not)
+    put("tone.flac", &dir.join("n/y.flac"));
+    let both = [dir.join("m"), dir.join("n")];
+    *asked.lock().unwrap() = both.to_vec();
+    s.query(&both);
+    s.settle();
+    s.query(&both);
+    s.settle();
+    assert_eq!(s.scans(), 2);
+}
+
+#[test]
 fn the_desktop_downloads_into_music_tini() {
     // (the XDG Music folder of a test's own home: never the user's)
     let dir = folder("music-dir");
@@ -421,9 +527,13 @@ fn the_desktop_downloads_into_music_tini() {
     std::fs::write(config.join("user-dirs.dirs"), format!("XDG_MUSIC_DIR=\"{}/Muzik\"\n", dir.display())).unwrap();
     let _env = ENV.lock().unwrap();
     // SAFETY: the one test of this process that changes the environment, under its lock.
+    let before = std::env::var_os("XDG_CONFIG_HOME");
     unsafe { std::env::set_var("XDG_CONFIG_HOME", &config) };
     let music = bridge().music_dir();
-    unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+    match before {
+        Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
     assert_eq!(music, Some(dir.join("Muzik/Tını")));
     assert!(dir.join("Muzik/Tını").is_dir());
 }
@@ -434,10 +544,16 @@ static ENV: Mutex<()> = Mutex::new(());
 
 /// A watcher of `folders` counting its changes.
 fn watcher(folders: &[PathBuf]) -> (Watcher, Arc<AtomicUsize>) {
+    watcher_skipping(folders, &[])
+}
+
+/// A watcher of `folders` but `skip` (Tını's own folders) counting its changes.
+fn watcher_skipping(folders: &[PathBuf], skip: &[PathBuf]) -> (Watcher, Arc<AtomicUsize>) {
     let changes = Arc::new(AtomicUsize::new(0));
     let told = changes.clone();
     let w = Watcher::new(
         folders,
+        skip,
         Box::new(move || {
             told.fetch_add(1, Ordering::SeqCst);
         }),
@@ -502,6 +618,7 @@ fn own_tag_save_rereads_once() {
         let (s, fired) = (s.clone(), fired.clone());
         Watcher::new(
             &[dir.join("m")],
+            &[],
             Box::new(move || {
                 s.rescan(&[]);
                 fired.fetch_add(1, Ordering::SeqCst);
@@ -529,7 +646,7 @@ fn watching_starts_off_the_callers_path() {
         std::fs::create_dir_all(dir.join(format!("t/{}/{i}", i % 30))).unwrap();
     }
     let start = Instant::now();
-    let w = Watcher::new(&[dir.join("t")], Box::new(|| {}));
+    let w = Watcher::new(&[dir.join("t")], &[], Box::new(|| {}));
     let returned = start.elapsed();
     assert!(!w.is_watching(), "the folders are walked on the watcher's thread");
     w.wait_watching();
@@ -549,4 +666,89 @@ fn folders_made_while_events_were_lost_are_watched() {
     changes.store(0, Ordering::SeqCst);
     put("tone.flac", &dir.join("a/lost/deep/x.flac"));
     wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn hidden_folders_and_other_files_are_not_watched() {
+    let dir = folder("watch-hidden");
+    std::fs::create_dir_all(dir.join("w/.Trash-1000/files")).unwrap();
+    let (_w, changes) = watcher(&[dir.join("w")]);
+    put("tone.flac", &dir.join("w/.Trash-1000/files/x.flac"));
+    std::fs::create_dir_all(dir.join("w/.cache/deep")).unwrap();
+    put("tone-v24.mp3", &dir.join("w/.cache/deep/y.mp3"));
+    // (a playlist saved, a download's hidden part file)
+    std::fs::write(dir.join("w/Yol.m3u8"), "#EXTM3U\n").unwrap();
+    std::fs::write(dir.join("w/.z.flac.part"), "part").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(changes.load(Ordering::SeqCst), 0);
+    put("tone.flac", &dir.join("w/z.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) == 1);
+    // (a hidden folder added itself is watched)
+    std::fs::create_dir_all(dir.join(".music")).unwrap();
+    let (_h, changes) = watcher(&[dir.join(".music")]);
+    put("tone.flac", &dir.join(".music/x.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn tinis_own_folders_are_not_watched() {
+    let dir = folder("watch-own-folders");
+    std::fs::create_dir_all(dir.join("w/data/tini")).unwrap();
+    std::fs::create_dir_all(dir.join("w/cache/tini/covers")).unwrap();
+    let (_w, changes) = watcher_skipping(&[dir.join("w")], &[dir.join("w/data/tini"), dir.join("w/cache/tini")]);
+    put("tone.flac", &dir.join("w/data/tini/x.flac"));
+    std::fs::write(dir.join("w/data/tini/library-index"), "x").unwrap();
+    std::fs::create_dir_all(dir.join("w/cache/tini/covers/new")).unwrap();
+    put("tone.flac", &dir.join("w/cache/tini/covers/new/y.flac"));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(changes.load(Ordering::SeqCst), 0);
+    put("tone.flac", &dir.join("w/z.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn a_folder_that_comes_back_is_watched() {
+    let dir = folder("watch-comes-back");
+    let disk = dir.join("disk");
+    let (w, changes) = watcher(&[disk.clone()]);
+    // (plugged in: seen at the next look, every 30 s; a test's look now)
+    put("tone.flac", &disk.join("x.flac"));
+    w.recheck();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &disk.join("sub/y.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    // (gone, then back)
+    std::thread::sleep(Duration::from_millis(700));
+    std::fs::remove_dir_all(&disk).unwrap();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 2);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &disk.join("z.flac"));
+    w.recheck();
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+    std::thread::sleep(Duration::from_millis(700));
+    changes.store(0, Ordering::SeqCst);
+    put("tone.flac", &disk.join("w.flac"));
+    wait_for(|| changes.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn a_watch_dropped_mid_walk_stops_at_once() {
+    let dir = folder("watch-drop-mid-walk");
+    for i in 0..20000 {
+        std::fs::create_dir_all(dir.join(format!("t/{}/{i}", i % 100))).unwrap();
+    }
+    let t = [dir.join("t")];
+    let start = Instant::now();
+    let w = Watcher::new(&t, &[], Box::new(|| {}));
+    w.wait_watching();
+    let whole = start.elapsed();
+    drop(w);
+    let w = Watcher::new(&t, &[], Box::new(|| {}));
+    std::thread::sleep(whole / 10);
+    let start = Instant::now();
+    drop(w);
+    assert!(start.elapsed() < whole / 2, "dropped in {:?}, a walk takes {whole:?}", start.elapsed());
 }

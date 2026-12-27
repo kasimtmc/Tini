@@ -83,8 +83,8 @@ impl Index {
     }
 
     /// Keeps the files `keep` says yes to.
-    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.entries.retain(|k, _| keep(k));
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, &Entry) -> bool) {
+        self.entries.retain(|k, e| keep(k, e));
     }
 
     pub fn len(&self) -> usize {

@@ -6,6 +6,7 @@
 //! user's own here: no consent is asked. The photo picker is filekit's ([`pick_image`]), its picture scaled as the
 //! covers are.
 
+use super::scan::percent_encode;
 use super::{cover, xdg, xdg_base};
 use crate::platform::{PlaylistFile, Written};
 use std::path::{Path, PathBuf};
@@ -245,18 +246,6 @@ fn make_private_dir(dir: &Path) -> bool {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir).is_ok()
-}
-
-/// A path as the trash info's `Path` holds it: its bytes percent-encoded, but for the unreserved ones and `/`.
-fn percent_encode(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for b in path.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// `now` as the trash info's `DeletionDate` holds it: the local time, `YYYY-MM-DDThh:mm:ss`.
