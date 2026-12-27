@@ -11,6 +11,7 @@ use crate::konrul::call;
 use crate::platform::bridge;
 use kompoz::prelude::*;
 use serde_json::{Value, json};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tini_konrul::{Message, decode, encode};
@@ -168,8 +169,19 @@ fn installed(answer: &Value) -> bool {
     }
 }
 
-/// What a message from another device is given to: its device id, and the message.
-type Handler = Arc<Mutex<Box<dyn Fn(String, Message) + Send>>>;
+/// A message from another device's Tını, as the handler gets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Incoming {
+    /// The Konrul device id it came from.
+    pub device: String,
+    pub message: Message,
+    /// When Konrul's events gave it here: one that waited long (Konrul keeps a message while nobody asks) can be
+    /// told from a fresh one.
+    pub received: Instant,
+}
+
+/// What the messages from other devices are given to.
+type Handler = Arc<Mutex<Box<dyn Fn(Incoming) + Send>>>;
 
 static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 
@@ -183,15 +195,40 @@ fn listening() -> &'static MutableState<bool> {
     STATE.get_or_init(|| mutable_state_of(false))
 }
 
-/// Gives the messages that come from another device's Tını to `f` (instead of the one given before), from the
-/// thread that asked Konrul's events. `f` must not call `on_message`.
-pub fn on_message(f: Box<dyn Fn(String, Message) + Send>) {
+/// Gives the messages that come from another device's Tını to `f` (instead of the one given before). They are
+/// handled one at a time, in the order they came, on the relay's own thread (`tini-relay`, living as long as the
+/// app): `f` may block (send an answer, start playback) without holding up Konrul's events or a download. `f` must
+/// not call `on_message`.
+pub fn on_message(f: Box<dyn Fn(Incoming) + Send>) {
     *HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Mutex::new(f)));
     listening().set(true);
 }
 
-/// An `apps.message` event, its body read and checked ([`decode`]), given to the handler. Another app's, one
-/// without its device, and a body that isn't a message of this protocol are dropped.
+/// The relay's thread's queue: the messages read, handled there in order.
+fn queue() -> Option<&'static Sender<Incoming>> {
+    static QUEUE: OnceLock<Option<Sender<Incoming>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (tx, rx) = channel::<Incoming>();
+            let spawned = std::thread::Builder::new().name("tini-relay".into()).spawn(move || {
+                for incoming in rx {
+                    if let Some(h) = handler() {
+                        let f = h.lock().unwrap_or_else(|e| e.into_inner());
+                        // (a handler's panic loses that message, not the thread)
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(incoming))).is_err() {
+                            bridge().log("relay: a message's handling failed");
+                        }
+                    }
+                }
+            });
+            spawned.ok().map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// An `apps.message` event, its body read and checked ([`decode`]), stamped with now, and queued for the relay's
+/// thread (never handled on the caller's). Another app's, one without its device, and a body that isn't a message
+/// of this protocol are dropped.
 pub(crate) fn deliver(event: &Value) {
     if event.get("app").is_some_and(|a| a != APP) {
         return;
@@ -209,9 +246,9 @@ pub(crate) fn deliver(event: &Value) {
         bridge().log("relay: a message dropped");
         return;
     };
-    if let Some(h) = handler() {
-        let f = h.lock().unwrap_or_else(|e| e.into_inner());
-        f(device.to_string(), message);
+    let incoming = Incoming { device: device.to_string(), message, received: Instant::now() };
+    if queue().is_none_or(|q| q.send(incoming).is_err()) {
+        bridge().log("relay: no thread for messages");
     }
 }
 

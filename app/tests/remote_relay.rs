@@ -1,14 +1,16 @@
 //! Tını to Tını through Konrul's app-message relay, against a fake Konrul (`support/fake_relay.rs`): a message sent
 //! reaches the other device's handler, Konrul's refusals become `RelayError`s, a Konrul before API 6 is never used,
-//! and one `events` answer feeds both the relay and a transfer's `files.got`. The tests share the process's relay and
-//! fake: they run one at a time.
+//! and one `events` answer feeds both the relay and a transfer's `files.got`, a slow handler never holding up the
+//! transfer (messages are handled on the relay's own thread, in order). The tests share the process's relay and fake:
+//! they run one at a time.
 
 #[path = "support/fake_relay.rs"]
 mod fake_relay;
 
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tini::remote::relay::{self, RelayError};
+use std::time::{Duration, Instant};
+use tini::remote::relay::{self, Incoming, RelayError};
 use tini_konrul::{Action, Control, Message, encode};
 
 /// One test at a time.
@@ -17,17 +19,35 @@ fn one() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What the handler got: each message with its device.
-type Got = Arc<Mutex<Vec<(String, Message)>>>;
+/// What the handler got, and on which thread.
+type Got = Arc<Mutex<Vec<(Incoming, String)>>>;
 
 /// The fake fresh, the relay's knowledge of Konrul forgotten, and a handler recording what comes.
 fn setup() -> (&'static fake_relay::FakeRelay, Got) {
     let fake = fake_relay::install();
     relay::forget();
-    let got = Arc::new(Mutex::new(Vec::new()));
+    let got: Got = Arc::new(Mutex::new(Vec::new()));
     let mine = got.clone();
-    relay::on_message(Box::new(move |device, message| mine.lock().unwrap().push((device, message))));
+    relay::on_message(Box::new(move |incoming| {
+        let thread = std::thread::current().name().unwrap_or_default().to_string();
+        mine.lock().unwrap().push((incoming, thread));
+    }));
     (fake, got)
+}
+
+/// The messages handled so far, with their devices, once there are `n` (they are handled on the relay's thread);
+/// fails after 3 s.
+fn handled(got: &Got, n: usize) -> Vec<(String, Message)> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let now: Vec<(String, Message)> =
+            got.lock().unwrap().iter().map(|(i, _)| (i.device.clone(), i.message.clone())).collect();
+        if now.len() >= n {
+            return now;
+        }
+        assert!(Instant::now() < until, "{} of {n} messages handled", now.len());
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn pause() -> Message {
@@ -45,17 +65,22 @@ fn send_reaches_the_other_device() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["params"], json!({ "device": "b", "app": "tini", "body": encode(&pause()), "open": true }));
     // (a's own events: nothing for a)
+    let before = Instant::now();
     assert!(relay::listen_once());
-    assert!(got.lock().unwrap().is_empty());
-    // (now the process is b: its events carry a's message)
+    // (now the process is b: its events carry a's message, stamped with when it came, handled on the relay's thread)
     fake.as_device("b");
     assert!(relay::listen_once());
-    assert_eq!(*got.lock().unwrap(), vec![("a".to_string(), pause())]);
+    assert_eq!(handled(&got, 1), vec![("a".to_string(), pause())]);
+    {
+        let got = got.lock().unwrap();
+        assert!(got[0].0.received >= before && got[0].0.received <= Instant::now());
+        assert_eq!(got[0].1, "tini-relay");
+    }
     // (and b answers a)
     assert_eq!(relay::send("a", &Message::Bye, false), Ok(()));
     fake.as_device("a");
     assert!(relay::listen_once());
-    assert_eq!(got.lock().unwrap().last(), Some(&("b".to_string(), Message::Bye)));
+    assert_eq!(handled(&got, 2)[1], ("b".to_string(), Message::Bye));
 }
 
 #[test]
@@ -133,14 +158,14 @@ fn transfers_still_get_their_events() {
     fake.queue("a", files_got.clone());
     fake.queue("a", message.clone());
     assert_eq!(tini::transfers::wait_for_got("t1"), Some(vec!["/music/a.flac".to_string()]));
-    assert_eq!(*got.lock().unwrap(), vec![("b".to_string(), Message::TakeBack)]);
+    assert_eq!(handled(&got, 1), vec![("b".to_string(), Message::TakeBack)]);
     assert_eq!(fake.calls("events").len(), 1);
     // (the relay asks: the files.got in the same answer waits for its transfer)
     got.lock().unwrap().clear();
     fake.queue("a", message);
     fake.queue("a", json!({ "event": "files.got", "transfer_id": "t2", "paths": ["/music/b.flac"] }));
     assert!(relay::listen_once());
-    assert_eq!(*got.lock().unwrap(), vec![("b".to_string(), Message::TakeBack)]);
+    assert_eq!(handled(&got, 1), vec![("b".to_string(), Message::TakeBack)]);
     assert_eq!(tini::transfers::wait_for_got("t2"), Some(vec!["/music/b.flac".to_string()]));
     assert_eq!(fake.calls("events").len(), 2);
 }
@@ -161,9 +186,61 @@ fn bad_messages_are_dropped() {
     // (another app's message, and one with no device)
     fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "sergi", "body": encode(&Message::Bye) }));
     fake.queue("a", json!({ "event": "apps.message", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "c", "body": encode(&Message::TakeBack) }));
     assert!(relay::listen_once());
-    // (a body given as a JSON string is read like an object)
-    assert_eq!(*got.lock().unwrap(), vec![("b".to_string(), Message::Bye)]);
+    // (a body given as a JSON string is read like an object; the last one handled after it, in order)
+    let want = vec![("b".to_string(), Message::Bye), ("c".to_string(), Message::TakeBack)];
+    assert_eq!(handled(&got, 2), want);
+}
+
+#[test]
+fn slow_handler_does_not_hold_up_a_transfer() {
+    let _one = one();
+    let (fake, got) = setup();
+    let slow = got.clone();
+    relay::on_message(Box::new(move |incoming| {
+        std::thread::sleep(Duration::from_secs(5));
+        slow.lock().unwrap().push((incoming, String::new()));
+    }));
+    let message = json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) });
+    // (the transfer's own ask: the message goes to the relay's thread, the files.got comes back at once)
+    fake.queue("a", message.clone());
+    fake.queue("a", json!({ "event": "files.got", "transfer_id": "t1", "paths": ["/music/a.flac"] }));
+    let start = Instant::now();
+    assert_eq!(tini::transfers::wait_for_got("t1"), Some(vec!["/music/a.flac".to_string()]));
+    // (the listener's ask: likewise, while the handler still sleeps on the first)
+    fake.queue("a", message);
+    fake.queue("a", json!({ "event": "files.got", "transfer_id": "t2", "paths": ["/music/b.flac"] }));
+    assert!(relay::listen_once());
+    assert_eq!(tini::transfers::wait_for_got("t2"), Some(vec!["/music/b.flac".to_string()]));
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert!(got.lock().unwrap().is_empty());
+    // (both handled in the end, one after the other: the next test starts with the relay's thread free)
+    let until = Instant::now() + Duration::from_secs(15);
+    while got.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn transfer_waits_for_the_listeners_ask() {
+    let _one = one();
+    let (fake, _) = setup();
+    // (the listener's ask is under way: Konrul answers it in 300 ms, with the files.got)
+    fake.world().events_delay = Some(Duration::from_millis(300));
+    fake.queue("a", json!({ "event": "files.got", "transfer_id": "t3", "paths": ["/music/c.flac"] }));
+    let listener = std::thread::spawn(relay::listen_once);
+    while fake.calls("events").is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // (the transfer doesn't ask too: it is told when that ask ends)
+    let start = Instant::now();
+    assert_eq!(tini::transfers::wait_for_got("t3"), Some(vec!["/music/c.flac".to_string()]));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(listener.join().unwrap());
+    assert_eq!(fake.calls("events").len(), 1);
+    fake.world().events_delay = None;
 }
 
 #[test]

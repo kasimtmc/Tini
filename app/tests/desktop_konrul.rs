@@ -340,10 +340,12 @@ fn relay_messages_come_through_the_socket() {
         });
         let got = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mine = got.clone();
-        tini::remote::relay::on_message(Box::new(move |device, message| mine.lock().unwrap().push((device, message))));
+        tini::remote::relay::on_message(Box::new(move |i| mine.lock().unwrap().push((i.device, i.message))));
         assert!(tini::remote::relay::available());
         let start = Instant::now();
         assert!(tini::remote::relay::listen_once());
+        // (handled on the relay's own thread)
+        wait("the message", || !got.lock().unwrap().is_empty());
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(*got.lock().unwrap(), vec![("p1".to_string(), tini_konrul::Message::Bye)]);
         tini::remote::relay::forget();

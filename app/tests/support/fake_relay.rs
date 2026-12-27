@@ -33,6 +33,8 @@ pub struct World {
     pub send_error: Option<String>,
     /// Every request line, as sent.
     pub calls: Vec<Value>,
+    /// How long `events` takes to answer (its queue read at the end).
+    pub events_delay: Option<std::time::Duration>,
 }
 
 /// The largest body the fake relays (Konrul's cap).
@@ -75,6 +77,12 @@ impl FakeRelay {
     fn answer(&self, request: &Value) -> Result<Value, String> {
         let mut w = self.world();
         w.calls.push(request.clone());
+        if let Some(delay) = w.events_delay.filter(|_| request["method"] == "events") {
+            // (the world free meanwhile)
+            drop(w);
+            std::thread::sleep(delay);
+            w = self.world();
+        }
         let p = &request["params"];
         match request["method"].as_str().unwrap_or_default() {
             "status" => Ok(json!({ "api_version": w.api, "ready": true, "device_id": w.me })),
