@@ -5,10 +5,13 @@
 //! While a controller is attached, this Tını's `state` goes to it on every change of the player, and every 5 s while
 //! it plays (15 s paused); `take_back` is answered by a last `state`, and the music stops here.
 //!
-//! A *session* lasts from the first controller's `play` until the last one leaves (`bye`, `take_back`, or its Tını
-//! gone: a state refused `not_running`, `app_missing` or `not_paired`; a device only offline stays). Meanwhile the
-//! player is lent ([`Player::lend`]): this device's own queue stays saved, and it comes back, paused, as the session
-//! ends, with this device's own volume (also when another controller takes over: it starts from that volume).
+//! A *session* lasts from the first controller's `play` until the last one leaves (`bye`, `take_back`, or a state
+//! refused `not_paired`). A state refused otherwise (`not_running`: a locked Android phone stops asking Konrul and
+//! looks so within 45 s; offline, a timeout) ends nothing: the music plays on, and the states are only tried every
+//! 15 s until one gets through or the controller speaks again. Meanwhile the player is lent ([`Player::lend`]): this
+//! device's own queue stays saved, and it comes back, paused, as the session ends, with this device's own volume
+//! (also when another controller takes over: it starts from that volume). What the user does here meanwhile
+//! (another song) is not kept: the session's end brings back the queue from before it.
 //!
 //! The messages come on the relay's thread ([`receive`], given to [`relay::on_message`]): what they need of the
 //! library and the answers are done there, and what they ask of the player is queued for the UI thread, where the
@@ -33,6 +36,8 @@ const STALE: Duration = Duration::from_secs(30);
 /// How often the state is sent while it plays, and while it is paused (it is sent at once on a change).
 const EVERY_PLAYING: Duration = Duration::from_secs(5);
 const EVERY_PAUSED: Duration = Duration::from_secs(15);
+/// How often a state is tried while the controller can't be reached.
+const EVERY_FAILING: Duration = Duration::from_secs(15);
 /// How often [`RemoteReceiver`] looks whether a state is due, while a controller is attached.
 const TICK_MS: u64 = 1_000;
 
@@ -61,6 +66,8 @@ struct Receiver {
     sent_paths: HashMap<i64, String>,
     /// When the last state was sent, and the player's revision then.
     last: Option<(Instant, u64)>,
+    /// The last state couldn't reach the controller: tried again every 15 s, changes or not.
+    failing: bool,
     /// The session the player is lent to (applied on the UI thread).
     session: Option<Session>,
     /// This library's absolute paths by id, as the platform gave them at the last `play` (Android's; empty on the
@@ -95,6 +102,7 @@ pub fn controller() -> Option<String> {
 fn set_controller(r: &mut Receiver, device: Option<String>) {
     r.controller = device.clone();
     r.last = None;
+    r.failing = false;
     attached().set(device);
 }
 
@@ -124,6 +132,14 @@ pub fn receive(incoming: Incoming) {
 /// What `device`'s Tını sent this one. Answers are sent from here (blocking); what the player has to do is queued
 /// for the UI thread ([`apply`]). `state` and `ack` are a controller's to read, not the receiver's.
 pub fn handle(device: &str, message: Message) {
+    {
+        // (the controller speaks: it can be reached again, a state at once)
+        let mut r = receiver();
+        if r.failing && r.controller.as_deref() == Some(device) {
+            r.failing = false;
+            r.last = None;
+        }
+    }
     match message {
         Message::Play(p) => play(device, p),
         Message::Control(c) => {
@@ -352,8 +368,14 @@ pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
     let mut r = receiver();
     let device = r.controller.clone()?;
     let revision = p.revision();
-    let every = if p.is_playing() { EVERY_PLAYING } else { EVERY_PAUSED };
-    let due = r.last.is_none_or(|(at, seen)| seen != revision || now.saturating_duration_since(at) >= every);
+    let every = match (r.failing, p.is_playing()) {
+        (true, _) => EVERY_FAILING,
+        (false, true) => EVERY_PLAYING,
+        (false, false) => EVERY_PAUSED,
+    };
+    let due = r.last.is_none_or(|(at, seen)| {
+        (seen != revision && !r.failing) || now.saturating_duration_since(at) >= every
+    });
     if !due {
         return None;
     }
@@ -362,14 +384,23 @@ pub fn tick(p: &Player, now: Instant) -> Option<(String, Message)> {
     Some((device, Message::State(state)))
 }
 
-/// Sends `out` (blocking: on a worker); a failure is the relay's to log. A state refused because the controller's
-/// Tını is gone (not running, not there, not paired) ends its session; one only offline doesn't.
+/// Sends `out` (blocking: on a worker); a failure is the relay's to log. A state refused `not_paired` ends the
+/// controller's session; refused otherwise, the states are tried every 15 s until one gets through.
 pub fn send_all(out: Vec<(String, Message)>) {
     for (device, message) in out {
         let state = matches!(message, Message::State(_));
         let sent = relay::send(&device, &message, false);
-        if state && matches!(sent, Err(RelayError::NotRunning | RelayError::AppMissing | RelayError::NotPaired)) {
-            leave(&device);
+        if !state {
+            continue;
+        }
+        match sent {
+            Err(RelayError::NotPaired) => leave(&device),
+            other => {
+                let mut r = receiver();
+                if r.controller.as_deref() == Some(device.as_str()) {
+                    r.failing = other.is_err();
+                }
+            }
         }
     }
 }

@@ -140,8 +140,8 @@ pub struct Incoming {
     /// The Konrul device id it came from.
     pub device: String,
     pub message: Message,
-    /// When Konrul's events gave it here: one that waited long (Konrul keeps a message while nobody asks) can be
-    /// told from a fresh one.
+    /// When this Tını read it from Konrul's events: one held up here (behind others on the relay's thread) can be
+    /// told from a fresh one. How long Konrul kept it before is not known.
     pub received: Instant,
 }
 
@@ -192,10 +192,10 @@ fn queue() -> Option<&'static Sender<Incoming>> {
 }
 
 /// An `apps.message` event, its body read and checked ([`decode`]), stamped with now, and queued for the relay's
-/// thread (never handled on the caller's). Another app's, one without its device, and a body that isn't a message
+/// thread (never handled on the caller's). Another app's (or one naming no app), one without its device, and a body that isn't a message
 /// of this protocol are dropped.
 pub(crate) fn deliver(event: &Value) {
-    if event.get("app").is_some_and(|a| a != APP) {
+    if event.get("app").and_then(Value::as_str) != Some(APP) {
         return;
     }
     let Some(device) = event.get("device").and_then(Value::as_str).filter(|d| !d.is_empty()) else {

@@ -135,7 +135,7 @@ fn konrul_without_the_feature_is_unavailable() {
     let _one = one();
     let (fake, got) = setup();
     fake.world().relay = false;
-    fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye) }));
     assert!(!relay::available());
     assert_eq!(relay::send("b", &Message::Bye, false), Err(RelayError::Konrul));
     assert!(!relay::has_tini("b"));
@@ -165,7 +165,7 @@ fn transfers_still_get_their_events() {
     let _one = one();
     let (fake, got) = setup();
     let files_got = json!({ "event": "files.got", "transfer_id": "t1", "paths": ["/music/a.flac"] });
-    let message = json!({ "event": "apps.message", "device": "b", "body": encode(&Message::TakeBack) });
+    let message = json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::TakeBack) });
     // (a transfer asks: the message in the same answer goes to the relay)
     fake.queue("a", files_got.clone());
     fake.queue("a", message.clone());
@@ -193,12 +193,13 @@ fn bad_messages_are_dropped() {
         json!({ "tini": 1, "type": "nonsense" }),
     ];
     for body in bodies {
-        fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": body }));
+        fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "tini", "body": body }));
     }
-    // (another app's message, and one with no device)
+    // (another app's message, one with no device, one with no app)
     fake.queue("a", json!({ "event": "apps.message", "device": "b", "app": "sergi", "body": encode(&Message::Bye) }));
-    fake.queue("a", json!({ "event": "apps.message", "body": encode(&Message::Bye) }));
-    fake.queue("a", json!({ "event": "apps.message", "device": "c", "body": encode(&Message::TakeBack) }));
+    fake.queue("a", json!({ "event": "apps.message", "app": "tini", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) }));
+    fake.queue("a", json!({ "event": "apps.message", "device": "c", "app": "tini", "body": encode(&Message::TakeBack) }));
     assert!(relay::listen_once());
     // (a body given as a JSON string is read like an object; the last one handled after it, in order)
     let want = vec![("b".to_string(), Message::Bye), ("c".to_string(), Message::TakeBack)];
@@ -214,7 +215,7 @@ fn slow_handler_does_not_hold_up_a_transfer() {
         std::thread::sleep(Duration::from_secs(5));
         slow.lock().unwrap().push((incoming, String::new()));
     }));
-    let message = json!({ "event": "apps.message", "device": "b", "body": encode(&Message::Bye) });
+    let message = json!({ "event": "apps.message", "device": "b", "app": "tini", "body": encode(&Message::Bye) });
     // (the transfer's own ask: the message goes to the relay's thread, the files.got comes back at once)
     fake.queue("a", message.clone());
     fake.queue("a", json!({ "event": "files.got", "transfer_id": "t1", "paths": ["/music/a.flac"] }));

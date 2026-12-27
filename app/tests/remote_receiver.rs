@@ -447,32 +447,88 @@ fn nothing_of_its_own_ends_with_nothing() {
 }
 
 #[test]
-fn controller_gone_ends_the_session() {
+fn unpaired_controller_ends_the_session() {
     let _one = one();
-    let (fake, p, _) = setup("gone");
+    let (fake, p, _) = setup("unpaired");
     p.set_volume(0.7);
     p.play_list(vec![2], 0);
     receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
     apply(&p);
     receiver::handle("a", control(Action::Volume, None, Some(0.1)));
     apply(&p);
-    // (offline for a while: still its controller)
-    fake.world().devices.get_mut("a").unwrap().online = false;
+    fake.world().devices.get_mut("a").unwrap().paired = false;
     receiver::send_all(receiver::tick(&p, Instant::now()).into_iter().collect());
-    assert_eq!(receiver::controller().as_deref(), Some("a"));
-    // (its Tını gone: the session ends)
-    {
-        let mut w = fake.world();
-        let a = w.devices.get_mut("a").unwrap();
-        a.online = true;
-        a.running = false;
-    }
-    receiver::send_all(receiver::tick(&p, Instant::now() + Duration::from_secs(6)).into_iter().collect());
     assert_eq!(receiver::controller(), None);
     apply(&p);
     assert_eq!(p.volume(), 0.7);
     assert_eq!(p.queue_ids(), vec![2]);
     assert!(!p.is_playing());
+}
+
+/// The states this device tried to send so far.
+fn state_sends(fake: &fake_relay::FakeRelay) -> usize {
+    fake.calls("apps.send").iter().filter(|c| c["params"]["body"]["type"] == "state").count()
+}
+
+#[test]
+fn locked_controller_keeps_the_music_playing() {
+    let _one = one();
+    let (fake, p, _) = setup("locked");
+    p.play_list(vec![2], 0);
+    receiver::handle("a", play(&["Music/A/1.flac", "Music/A/2.flac"], 0, 0));
+    apply(&p);
+    // (a's phone locked: Konrul says its Tını isn't running, for 2 minutes; offline and timeouts alike)
+    fake.world().devices.get_mut("a").unwrap().running = false;
+    let t0 = Instant::now();
+    for s in 0..120 {
+        if s == 60 {
+            fake.world().send_error = Some("timeout".into());
+        }
+        if s == 90 {
+            fake.world().send_error = None;
+            fake.world().devices.get_mut("a").unwrap().online = false;
+        }
+        if s == 35 {
+            // (a change here doesn't hurry the next try)
+            p.next();
+        }
+        receiver::send_all(receiver::tick(&p, t0 + Duration::from_secs(s)).into_iter().collect());
+        apply(&p);
+    }
+    // (tried every 15 s, not every 5 s or on each change)
+    assert_eq!(state_sends(fake), 8);
+    assert_eq!(receiver::controller().as_deref(), Some("a"));
+    assert!(p.is_playing());
+    assert_eq!(p.queue_ids(), vec![1, 2]);
+    assert!(p.is_lent());
+    // (back: the next try gets through, and the states come as before)
+    {
+        let mut w = fake.world();
+        let a = w.devices.get_mut("a").unwrap();
+        a.online = true;
+        a.running = true;
+    }
+    assert!(receiver::tick(&p, t0 + Duration::from_secs(119)).is_none());
+    receiver::send_all(receiver::tick(&p, t0 + Duration::from_secs(120)).into_iter().collect());
+    assert_eq!(state_sends(fake), 9);
+    assert!(receiver::tick(&p, t0 + Duration::from_secs(125)).is_some());
+}
+
+#[test]
+fn a_message_from_the_controller_ends_the_backing_off() {
+    let _one = one();
+    let (fake, p, _) = setup("backoff");
+    receiver::handle("a", play(&["Music/A/1.flac"], 0, 0));
+    apply(&p);
+    fake.world().devices.get_mut("a").unwrap().running = false;
+    let t0 = Instant::now();
+    receiver::send_all(receiver::tick(&p, t0).into_iter().collect());
+    assert!(receiver::tick(&p, t0 + Duration::from_secs(6)).is_none());
+    fake.world().devices.get_mut("a").unwrap().running = true;
+    // (it speaks: a state at once)
+    receiver::handle("a", control(Action::Seek, Some(1_000), None));
+    apply(&p);
+    assert!(receiver::tick(&p, t0 + Duration::from_secs(7)).is_some());
 }
 
 #[test]
