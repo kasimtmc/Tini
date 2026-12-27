@@ -125,7 +125,7 @@ fn strings(clock: MutableState<f32>, spectrum: Option<AudioSpectrumState>) -> Rc
             let (w, h) = (s.size().width, s.size().height);
             let px = s.density().density.max(1.0);
             let d = RECORD_DP * px;
-            let centre = thumb_x((f * 1_000_000.0) as u64, 1_000_000, w, d);
+            let centre = thumb_x((f * 1_000_000.0) as u64, 1_000_000, w);
             let y = h / 2.0;
             let line = 2.5 * px;
             let (back, front) = ((centre - 2.0 * d).max(0.0), (centre + d / 2.0).min(w));
@@ -189,14 +189,13 @@ pub fn string_offset(band: usize, bands: usize, energy: f32, x: f32, centre: f32
     -slot * diameter / 2.0 * open + vibration
 }
 
-/// The record's centre on a bar `width` wide.
-pub fn thumb_x(position: u64, duration: u64, width: f32, diameter: f32) -> f32 {
-    let half = (diameter / 2.0).min(width / 2.0).max(0.0);
+/// The record's centre on the slider's track `width` wide (KompozR's slider lays the track half a thumb in from each
+/// end, so the thumb's centre runs the track's whole width).
+pub fn thumb_x(position: u64, duration: u64, width: f32) -> f32 {
     if duration == 0 {
-        return half;
+        return 0.0;
     }
-    let f = (position as f32 / duration as f32).clamp(0.0, 1.0);
-    half + f * (width - 2.0 * half).max(0.0)
+    (position as f32 / duration as f32).clamp(0.0, 1.0) * width.max(0.0)
 }
 
 #[cfg(test)]
@@ -233,12 +232,12 @@ mod tests {
 
     #[test]
     fn thumb_bounds() {
-        assert_eq!(thumb_x(5, 0, 400.0, D), D / 2.0);
-        assert_eq!(thumb_x(0, 1000, 400.0, D), D / 2.0);
-        assert_eq!(thumb_x(1000, 1000, 400.0, D), 400.0 - D / 2.0);
-        assert_eq!(thumb_x(5000, 1000, 400.0, D), 400.0 - D / 2.0);
-        let narrow = thumb_x(500, 1000, 20.0, D);
-        assert!(narrow.is_finite() && narrow == 10.0, "{narrow}");
+        // (the slider's track already lies half a thumb in from each end: the record's centre runs the track's width)
+        assert_eq!(thumb_x(5, 0, 400.0), 0.0);
+        assert_eq!(thumb_x(0, 1000, 400.0), 0.0);
+        assert_eq!(thumb_x(500, 1000, 400.0), 200.0);
+        assert_eq!(thumb_x(1000, 1000, 400.0), 400.0);
+        assert_eq!(thumb_x(5000, 1000, 400.0), 400.0);
     }
 
     #[test]
