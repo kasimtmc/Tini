@@ -77,6 +77,11 @@ pub trait Backend {
     fn duration_ms(&self) -> u64;
     /// The output gain, `0..=1` (not the system's volume). A backend without one ignores it.
     fn set_volume(&self, _volume: f32) {}
+    /// The engine's playback state (what KompozR's spectrum listens to); none before the engine is made, and for a
+    /// backend without one.
+    fn playback(&self) -> Option<kompoz::media_engine::MediaPlaybackState> {
+        None
+    }
 }
 
 /// What the UI tells the user (as its own strings): data only.
@@ -622,6 +627,12 @@ impl Player {
     }
 
     /// The stream URL [`StreamResolver`] has to ask for, if any (a state: what reads it follows the player).
+    /// The engine's playback state, for KompozR's spectrum (a state: what reads it follows the engine being made).
+    pub fn playback(&self) -> Option<kompoz::media_engine::MediaPlaybackState> {
+        self.revision.get();
+        self.backend.playback()
+    }
+
     pub fn pending_stream(&self) -> Option<StreamRequest> {
         self.revision.get();
         self.inner.borrow().asking.clone()
@@ -1145,6 +1156,10 @@ impl Default for KompozBackend {
 }
 
 impl Backend for KompozBackend {
+    fn playback(&self) -> Option<kompoz::media_engine::MediaPlaybackState> {
+        self.player.get().map(AudioPlayer::playback)
+    }
+
     fn open(&self, uri: &str) {
         self.player().play_url(uri);
     }

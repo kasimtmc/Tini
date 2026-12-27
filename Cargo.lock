@@ -537,6 +537,7 @@ dependencies = [
  "kompoz-animation-graphics",
  "kompoz-audio",
  "kompoz-audio-player",
+ "kompoz-audio-spectrum",
  "kompoz-audio-tags",
  "kompoz-coil",
  "kompoz-coroutines",
@@ -624,6 +625,16 @@ name = "kompoz-audio-player"
 version = "0.4.0"
 source = "git+https://github.com/kasimtmc/KompozR?rev=8f91a72b54cc6699f0911c9a1716e6e47ad2ce20#8f91a72b54cc6699f0911c9a1716e6e47ad2ce20"
 dependencies = [
+ "kompoz-media-engine",
+ "kompoz-runtime",
+]
+
+[[package]]
+name = "kompoz-audio-spectrum"
+version = "0.4.0"
+source = "git+https://github.com/kasimtmc/KompozR?rev=8f91a72b54cc6699f0911c9a1716e6e47ad2ce20#8f91a72b54cc6699f0911c9a1716e6e47ad2ce20"
+dependencies = [
+ "kompoz-coroutines",
  "kompoz-media-engine",
  "kompoz-runtime",
 ]

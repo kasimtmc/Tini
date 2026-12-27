@@ -130,6 +130,15 @@ fn ticks(p: &Player, n: usize) {
 }
 
 #[test]
+fn no_engine_no_playback() {
+    let (p, _, _, _) = player_with("no-playback", vec![flac(1), flac(2)]);
+    assert!(p.playback().is_none());
+    p.play_list(vec![1, 2], 0);
+    // (a test's fake: no engine, so no spectrum to draw)
+    assert!(p.playback().is_none());
+}
+
+#[test]
 fn play_list_opens_start_track() {
     let (p, fake, _, _) = player_with("opens", vec![flac(1), flac(2), flac(3)]);
     p.play_list(vec![1, 2, 3], 1);
