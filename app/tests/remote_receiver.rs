@@ -185,7 +185,7 @@ fn files_of_other_devices_are_streamed_from_them() {
     let mine = "/storage/emulated/0/Music/A/1.flac";
     let theirs = "/home/u/Music/far.flac";
     let third = "/storage/emulated/0/Music/third.flac";
-    let item = |owner: &str, title: &str| Item { owner: owner.into(), title: title.into(), duration_ms: LENGTH, ..Default::default() };
+    let item = |owner: &str, title: &str| Item { owner: owner.into(), title: title.into(), duration_ms: LENGTH, sample_rate: 44_100, bits_per_sample: 16, bitrate: 842, ..Default::default() };
     // (its own song, the controller's, a third device's: the last two streamed through Konrul)
     receiver::handle("a", Message::Play(Play {
         paths: vec![mine.into(), theirs.into(), third.into()],
@@ -199,6 +199,8 @@ fn files_of_other_devices_are_streamed_from_them() {
     apply(&p);
     assert_eq!(p.queue_ids(), vec![1, remote_id("a", theirs), remote_id("c", third)]);
     assert_eq!(p.current().map(|t| t.title), Some("Far".to_string()));
+    // (its sound shown as the controller's library tells it)
+    assert_eq!(p.current().map(|t| (t.sample_rate, t.bits_per_sample, t.bitrate)), Some((44_100, 16, 842)));
     let asked = p.pending_stream().expect("a stream asked for");
     assert_eq!((asked.device.as_str(), asked.path.as_str()), ("a", theirs));
     // (its state says whose file plays, the controller's by that name)

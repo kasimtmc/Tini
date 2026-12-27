@@ -391,6 +391,9 @@ fn entry_of(p: &Player, device: &str, own: &HashMap<i64, String>, id: i64) -> Op
         artist: t.artist.clone().unwrap_or_default(),
         album: t.album.clone().unwrap_or_default(),
         duration_ms: t.duration_ms,
+        sample_rate: t.sample_rate,
+        bits_per_sample: t.bits_per_sample,
+        bitrate: t.bitrate,
     };
     Some((key, item))
 }
@@ -1205,7 +1208,7 @@ mod tests {
     // (a mixed queue carries what to show for each, and still fits)
     #[test]
     fn a_mixed_queue_fits_with_what_it_shows() {
-        let item = Item { owner: CONTROLLER.into(), name: "x".repeat(60), title: "t".repeat(60), artist: "a".repeat(30), album: "b".repeat(30), size: 9, duration_ms: 9 };
+        let item = Item { owner: CONTROLLER.into(), name: "x".repeat(60), title: "t".repeat(60), artist: "a".repeat(30), album: "b".repeat(30), size: 9, duration_ms: 9, ..Default::default() };
         let all: Vec<_> = (0..3000).map(|i| (((CONTROLLER.to_string(), format!("/home/someone/Music/Artist/Album/{i:04}.flac")), item.clone()), i)).collect();
         let (cut, index) = fit(all, 10);
         let (paths, tracks): (Vec<String>, Vec<Item>) = cut.into_iter().map(|((k, it), _)| (k.1, it)).unzip();

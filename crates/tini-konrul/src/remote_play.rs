@@ -92,6 +92,17 @@ pub struct Item {
     pub album: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub duration_ms: u64,
+    /// The file's sound, as its library tells it (0: not known).
+    #[serde(skip_serializing_if = "is_zero32")]
+    pub sample_rate: u32,
+    #[serde(skip_serializing_if = "is_zero32")]
+    pub bits_per_sample: u32,
+    #[serde(skip_serializing_if = "is_zero32")]
+    pub bitrate: u32,
+}
+
+fn is_zero32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -263,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_play_says_who_has_each_file() {
-        let item = |owner: &str| Item { owner: owner.into(), title: "T".into(), duration_ms: 9, ..Default::default() };
+        let item = |owner: &str| Item { owner: owner.into(), title: "T".into(), duration_ms: 9, sample_rate: 44_100, bits_per_sample: 16, bitrate: 842, ..Default::default() };
         let play = Play {
             paths: vec!["/m/a.flac".into(), "/m/b.flac".into(), "/m/c.flac".into()],
             repeat: "off".into(),

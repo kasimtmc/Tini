@@ -440,6 +440,9 @@ pub fn streamed_tracks(controller: &str, p: &Play) -> Vec<Option<RemoteTrack>> {
                 artist: item.artist.clone(),
                 album: item.album.clone(),
                 duration_ms: item.duration_ms,
+                sample_rate: item.sample_rate,
+                bits_per_sample: item.bits_per_sample,
+                bitrate: item.bitrate,
                 ..Default::default()
             })
         })
