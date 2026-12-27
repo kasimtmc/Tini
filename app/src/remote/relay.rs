@@ -135,8 +135,13 @@ pub fn has_tini(device: &str) -> bool {
     if !available() {
         return false;
     }
-    call(HAS, json!({ "device": device, "app": APP }))
-        .is_ok_and(|answer| answer.get("installed").and_then(Value::as_bool).unwrap_or(false))
+    let answer = call(HAS, json!({ "device": device, "app": APP }));
+    let flag = |a: &Value, k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
+    match &answer {
+        Ok(a) => bridge().log(&format!("relay: has: installed={} running={}", flag(a, "installed"), flag(a, "running"))),
+        Err(code) => bridge().log(&format!("relay: has failed ({code:.20})")),
+    }
+    answer.is_ok_and(|a| flag(&a, "installed"))
 }
 
 /// A message from another device's Tını, as the handler gets it.

@@ -333,6 +333,13 @@ fn play(device: &str, p: Play, received: Instant) {
     let lib = crate::library::library();
     let absolute: HashMap<i64, String> = bridge().audio_paths().into_iter().collect();
     let found = resolve(&lib, &absolute, &p.paths);
+    bridge().log(&format!(
+        "remote: a play of {} tracks, {} found here (library {}, {} paths known)",
+        p.paths.len(),
+        found.iter().flatten().count(),
+        lib.tracks.len(),
+        absolute.len()
+    ));
     if found.iter().all(Option::is_none) {
         // (nothing read yet: the library may still be coming)
         let scanning = lib.tracks.is_empty() && !crate::library::status().loaded;
@@ -475,6 +482,7 @@ pub fn apply(p: &Player) -> Vec<(String, Message)> {
     for c in commands {
         match c {
             Command::Play { device, ids, index, position_ms, playing, shuffle, repeat } => {
+                bridge().log(&format!("remote: playing {} tracks for a controller", ids.len()));
                 // (a session begins: this device's own queue kept, and its volume; another controller: that volume)
                 let own = receiver().session.as_ref().map(|s| (s.device == device, s.volume));
                 match own {

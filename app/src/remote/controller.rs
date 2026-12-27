@@ -432,7 +432,11 @@ pub fn choose(device: Option<String>) {
     if c.phase != Phase::Here && c.device == device && c.phase != Phase::TakingBack {
         return;
     }
-    let Some(play) = handoff(p, &device, None, p.position_ms()) else { return };
+    let Some(play) = handoff(p, &device, None, p.position_ms()) else {
+        bridge().log("remote: chosen, but the track isn't that device's");
+        return;
+    };
+    bridge().log(&format!("remote: chosen: {} tracks sent", play.paths.len()));
     // (this Tını playing for a controller: that session ends, what plays is handed on, the controller told first)
     if let Some(old) = super::receiver::hand_on(p) {
         send_later(&old, Bye::from(Side::Receiver));
@@ -474,7 +478,10 @@ pub fn choose(device: Option<String>) {
                     c.delivered.get_or_insert_with(Instant::now);
                 }
             }
-            Err(_) if c.phase == Phase::Asking => fail(&mut c, Notice::Unreachable, false),
+            Err(e) if c.phase == Phase::Asking => {
+                bridge().log(&format!("remote: the play wasn't sent ({e:?})"));
+                fail(&mut c, Notice::Unreachable, false)
+            }
             Err(_) => {}
         }
         publish(&c);
@@ -557,6 +564,10 @@ pub fn handle(device: &str, message: Message) {
     }
     c.heard = Some(now);
     c.lost = false;
+    if let Message::Ack(a) = &message {
+        let error = a.error.as_deref().unwrap_or("-");
+        bridge().log(&format!("remote: answered ok={} pending={} error={:.20}", a.ok, a.pending, error));
+    }
     match message {
         Message::Ack(a) if a.ok => {
             if c.phase == Phase::Asking {
