@@ -21,9 +21,9 @@ fn main() -> ExitCode {
         WindowPosition::PlatformDefault,
         DpSize(1100.dp(), 760.dp()),
     );
-    // (its id Cargo.toml's: the one its packages have, so the desktop shows their name and icon for its window; the
-    // system's frame and title bar kept, transparent inside with the system's blur behind it)
-    App::new(tini::TITLE).id(kompoz::app_id!()).single_instance(true).application(single_window_content(
+    // (its id Cargo.toml's and its icon icons/*.png: the ones its packages have, so the desktop shows their name and
+    // icon for its window; the system's frame and title bar kept, transparent inside with the system's blur behind it)
+    App::new(tini::TITLE).id(kompoz::app_id!()).icon_bytes(kompoz::app_icon!()).single_instance(true).application(single_window_content(
         state,
         true,
         tini::TITLE.to_string(),

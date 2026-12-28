@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Tını's icon (the PNGs beside it are made from it): three strings, the middle one ringing, and the app's note
+       (coolicons music-note, MIT) on it. -->
+  <g transform="translate(32,32) scale(3.4462)">
+    <rect width="130" height="130" rx="30" fill="#D63A3A"/>
+    <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+      <path d="M14,50 C36,50 46,38 65,50 S94,50 116,50" stroke-width="3" stroke-opacity="0.4"/>
+      <path d="M14,80 C34,80 46,60 65,80 S96,80 116,80" stroke-width="4.5"/>
+      <path d="M14,100 C36,100 46,110 65,100 S94,100 116,100" stroke-width="3" stroke-opacity="0.4"/>
+    </g>
+    <g transform="translate(29,26) scale(3.2)" fill="#FFFFFF" stroke="#D63A3A" stroke-width="1.8" stroke-linejoin="round" paint-order="stroke">
+      <path d="M5,17a4,4 0 1,1 8,0a4,4 0 0,1 -8,0"/>
+      <path d="M11,8c0,-0.633 0.184,-1.247 0.536,-1.774a3.44,3.44 0 0,1 1.328,-1.154c1.126,-0.563 2.463,-0.526 3.583,0.034l2,1a1,1 0 1,1 -0.894,1.788l-2,-1a2.1,2.1 0 0,0 -0.951,-0.228C13.829,6.668 13,7.148 13,8v9a1,1 0 0,1 -2,0Z"/>
+    </g>
+  </g>
+</svg>
