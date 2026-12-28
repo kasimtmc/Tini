@@ -5,22 +5,28 @@
 </p>
 
 **𐰖𐰆𐰺𐱃 / Yurt** projesinin müzik çaları. Rust ile, [KompozR](https://github.com/kasimtmc/KompozR) üzerinde yazılıyor.
-Önce Android gelecek, ardından Linux ve Windows. [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
+Android'de ve Linux'ta çalışır; Windows ardından gelecek. [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
 
 English: [README.md](README.md).
 
 ## Durum
 
-0.2.0 sürümü Android içindir (11 veya üstü, arm64). [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
+0.3.0 sürümü Android'de (11 veya üstü, arm64) ve Linux'ta çalışır. [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
 
-- FLAC, MP3, Opus, Vorbis, WAV ve AAC çalar. Müziğin sanatçı, albüm, parça ve klasör olarak gösterilir; arama, çalma sırası, mini oynatıcı ve çalan parça ekranı vardır.
+- FLAC, MP3, Opus, Vorbis, WAV ve AAC çalar. Müziğin sanatçı, albüm, parça ve klasör olarak gösterilir; arama, çalma sırası, mini oynatıcı ve şarkının örnekleme hızını, bit derinliğini ve bit hızını da gösteren çalan parça ekranı vardır.
 - ALAC, AIFF, DSD, WavPack ve APE dosyaları "henüz desteklenmiyor" diye gösterilir ve çalınmaz.
-- Arka planda çalma henüz yok: müzik Tını açıkken çalar.
-- Arka planda çalma ve bildirimi, boşluksuz çalma, etiket okuyucu, ALAC, AIFF, DSD, WavPack ve APE desteği ve yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
-- Konrul kurulu ve eşlenmişse: Cihazlar sekmesi cihazlarını listeler; bir cihazın müziğine kapaklarıyla göz atılır ve indirmeden çalınır (Konrul akıtır); parçalar `Music/Tını` klasörüne indirilir; telefondaki çalan parça tek dokunuşla bir cihaza gönderilir; telefonu fırlatınca da gönderilir. Başka bir cihazdan akıtılan parça gönderilmez.
-- Konrul yoksa Tını eskisi gibi çalışır ve Cihazlar sekmesi nasıl edineceğini söyler.
+- Çalma listeleri: `Music/Playlists` klasöründe, başka oynatıcıların da okuyabildiği M3U listeleri; kapakları albümlerinden bir kolaj ya da senin seçtiğin bir resimdir.
+- Bir şarkının ya da albümün etiketlerini düzenle: ad, sanatçı, albüm, numaralar, yıl, tür ve kapak.
+- İstersen Ayarlar'dan açılan kendi ilerleme çubuğu: çizgi, dönen bir plağın çevresinde sesle titreşen tellere açılır.
+- Dil sistemin dili, Türkçe ya da İngilizce olabilir (Ayarlar).
+- Linux'ta: kendi müzik klasörlerin, değişiklikleri izlenerek; Boşluk tuşu çalar ve duraklatır; medya tuşları ve masaüstünün oynatıcı denetimleri çalışır.
+- Konrul ve eşlenmiş cihazlarla: Cihazlar sekmesinde bir cihazın müziğine kapaklarıyla göz at, indirmeden çal (Konrul akıtır) ve `Music/Tını` klasörüne indir; çalan parçayı bir cihaza gönder, telefonu fırlatarak da; başka bir cihazın Tını'sında çal ve onu çalan parça ekranından, sesiyle birlikte yönet. Bir cihaz ötekine ancak bir kez izin verdikten sonra çalar. [Raf](https://github.com/kasimtmc/Raf), Tını'ya şarkı çaldırabilir; başka bir cihazdakileri de.
+- Konrul yoksa Tını tek başına çalışır ve Cihazlar sekmesi nasıl edineceğini söyler.
+- Android'de müzik Tını açıkken çalar; ekran kapalıyken yalnızca başka bir cihaz için çalarken sürer. Arka planda çalma ve bildirimi, boşluksuz çalma, ALAC, AIFF, DSD, WavPack ve APE ile yüksek çözünürlüklü çıkış KompozR'ın 21. aşamasını bekliyor.
 
 ## Derleme
+
+### Android
 
 Rust (`aarch64-linux-android` hedefiyle), [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), NDK 29.0.14206865 ile Android SDK ve JDK 21 veya üstü gerekir.
 
@@ -30,6 +36,16 @@ cd android
 ```
 
 APK `android/app/build/outputs/apk/release/` altında çıkar. `TINI_KEYSTORE`, `TINI_KEYSTORE_PASSWORD`, `TINI_KEY_ALIAS` ve `TINI_KEY_PASSWORD` verilmezse imzasızdır. Sürümlerin nasıl yapıldığı: [docs/releasing.md](docs/releasing.md).
+
+### Linux
+
+Rust gerekir.
+
+```bash
+cargo build --release -p tini
+```
+
+Program `target/release/tini` olarak çıkar.
 
 ## Lisans
 

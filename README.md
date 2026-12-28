@@ -5,22 +5,28 @@
 </p>
 
 A music player for project **𐰖𐰆𐰺𐱃 / Yurt**, written in Rust on [KompozR](https://github.com/kasimtmc/KompozR).
-Android comes first; Linux and Windows will follow. It works together with [Konrul](https://github.com/kasimtmc/Konrul).
+It runs on Android and Linux; Windows will follow. It works together with [Konrul](https://github.com/kasimtmc/Konrul).
 
 Türkçesi: [README.tr.md](README.tr.md).
 
 ## Status
 
-Version 0.2.0 is for Android (11 or newer, arm64). It works with [Konrul](https://github.com/kasimtmc/Konrul).
+Version 0.3.0 runs on Android (11 or newer, arm64) and on Linux. It works with [Konrul](https://github.com/kasimtmc/Konrul).
 
-- Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen.
+- Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen that shows a song's sample rate, bits and bitrate.
 - Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.
-- No background playback yet: the music plays while Tını is open.
-- Background playback and its notification, gapless playback, a tag reader, ALAC, AIFF, DSD, WavPack and APE support, and hi-res output wait for KompozR's stage 21.
-- With Konrul installed and paired: a Devices tab lists your devices; browse a device's music with covers and play it without downloading (Konrul streams it); download tracks to `Music/Tını`; send the playing track to a device with one tap, and flinging the phone sends it too. Both work for a track on this phone, not for one streamed from another device.
-- Without Konrul, Tını works as before and the Devices tab says how to get it.
+- Playlists: M3U lists in `Music/Playlists`, readable by other players, with a collage of their albums or a picture you choose as cover.
+- Edit a song's or an album's tags: title, artist, album, numbers, year, genre and cover.
+- An optional progress bar of its own (Settings): the line opens into strings that move with the sound around a turning record.
+- The language is the system's, Turkish or English (Settings).
+- On Linux: your own music folders, watched for changes; Space plays and pauses; the media keys and the desktop's player controls work.
+- With Konrul and paired devices: a Devices tab to browse a device's music with covers, play it without downloading (Konrul streams it) and download it to `Music/Tını`; send the playing track to a device, also by flinging the phone; play on another device's Tını and steer it from Now playing, with its volume. A device plays for another only after you allow it once. [Raf](https://github.com/kasimtmc/Raf) can have Tını play songs, also ones on another device.
+- Without Konrul, Tını works on its own and the Devices tab says how to get it.
+- On Android the music plays while Tını is open; it keeps playing with the screen off only while it plays for another device. Background playback with its notification, gapless playback, ALAC, AIFF, DSD, WavPack and APE, and hi-res output wait for KompozR's stage 21.
 
 ## Building
+
+### Android
 
 You need Rust (with the `aarch64-linux-android` target), [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), the Android SDK with NDK 29.0.14206865, and JDK 21 or newer.
 
@@ -30,6 +36,16 @@ cd android
 ```
 
 The APK is left in `android/app/build/outputs/apk/release/`. It is unsigned unless `TINI_KEYSTORE`, `TINI_KEYSTORE_PASSWORD`, `TINI_KEY_ALIAS` and `TINI_KEY_PASSWORD` are set. How releases are made: [docs/releasing.md](docs/releasing.md).
+
+### Linux
+
+You need Rust.
+
+```bash
+cargo build --release -p tini
+```
+
+The program is left at `target/release/tini`.
 
 ## License
 
