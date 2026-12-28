@@ -1,7 +1,7 @@
 //! Tını's own progress bar (Settings' "Show the Tını progress bar"): one line that fans out into the sound's strings
 //! around a spinning record, the thumb. The strings are frequency bands (KompozR's spectrum of what is heard), bass
-//! bending up and treble down; they open from two record diameters behind the record's centre, are widest (one
-//! diameter) at its centre, closed again at its front edge, and vibrate only where open. Coloured by the cover, else the theme.
+//! bending up and treble down; they open from two record diameters behind the record's centre, are widest (70% of
+//! its diameter, top to bottom) at its centre, closed again at its front edge, and vibrate only where open. Coloured by the cover, else the theme.
 
 #![allow(non_snake_case)]
 
@@ -16,11 +16,12 @@ use kompoz::prelude::*;
 use kompoz::ui::draw::DrawScope;
 use std::rc::Rc;
 
-/// The record's diameter, and the bar's height.
-const RECORD_DP: f32 = 44.0;
+/// The record's diameter (15% smaller on a phone), and the bar's height.
+const SCALE: f32 = if cfg!(target_os = "android") { 0.85 } else { 1.0 };
+const RECORD_DP: f32 = 44.0 * SCALE;
 const HEIGHT_DP: f32 = 72.0;
 /// The record's label (the album's cover), across.
-const LABEL_DP: f32 = 16.0;
+const LABEL_DP: f32 = 16.0 * SCALE;
 /// A turntable's 33⅓ turns a minute, in degrees a second.
 const SPIN: f32 = 33.333 / 60.0 * 360.0;
 
@@ -222,8 +223,9 @@ pub fn string_offset(band: usize, bands: usize, energy: f32, x: f32, centre: f32
     // (+1 the bass, up; -1 the treble, down)
     let slot = if bands > 1 { 1.0 - 2.0 * band.min(bands - 1) as f32 / (bands - 1) as f32 } else { 0.0 };
     let wave = std::f32::consts::TAU / (diameter * 0.8);
-    let vibration = energy.clamp(0.0, 1.0) * diameter * 0.12 * open * (x * wave + phase).sin();
-    -slot * diameter / 2.0 * open + vibration
+    // (top to bottom, loudest: 2 × (0.28 + 0.07) = 70% of the record)
+    let vibration = energy.clamp(0.0, 1.0) * diameter * 0.07 * open * (x * wave + phase).sin();
+    -slot * diameter * 0.28 * open + vibration
 }
 
 /// The record's centre on the slider's track `width` wide (KompozR's slider lays the track half a thumb in from each
@@ -255,8 +257,8 @@ mod tests {
 
     #[test]
     fn strings_spread_and_flatten() {
-        assert!((string_offset(0, BANDS, 0.0, C, C, D, 0.0) + D / 2.0).abs() < 1e-3, "bass up");
-        assert!((string_offset(BANDS - 1, BANDS, 0.0, C, C, D, 0.0) - D / 2.0).abs() < 1e-3, "treble down");
+        assert!((string_offset(0, BANDS, 0.0, C, C, D, 0.0) + 0.28 * D).abs() < 1e-3, "bass up");
+        assert!((string_offset(BANDS - 1, BANDS, 0.0, C, C, D, 0.0) - 0.28 * D).abs() < 1e-3, "treble down");
         for band in 0..BANDS {
             assert_eq!(string_offset(band, BANDS, 1.0, C - 2.5 * D, C, D, 0.7), 0.0);
             assert_eq!(string_offset(band, BANDS, 1.0, C + D, C, D, 0.7), 0.0);
@@ -265,6 +267,22 @@ mod tests {
         let rest = string_offset(0, BANDS, 0.0, C - D / 2.0, C, D, 1.0);
         let loud = string_offset(0, BANDS, 1.0, C - D / 2.0, C, D, 1.0);
         assert!((rest - loud).abs() > 0.1, "{rest} {loud}");
+    }
+
+    #[test]
+    fn the_strings_stay_within_seventy_percent_of_the_record() {
+        let (mut top, mut bottom) = (0.0f32, 0.0f32);
+        for band in 0..BANDS {
+            for i in 0..=400 {
+                let x = C - 2.0 * D + i as f32 * 2.5 * D / 400.0;
+                for p in 0..32 {
+                    let o = string_offset(band, BANDS, 1.0, x, C, D, p as f32 * 0.2);
+                    (top, bottom) = (top.min(o), bottom.max(o));
+                }
+            }
+        }
+        assert!(bottom - top <= 0.7 * D + 1e-3, "{}", (bottom - top) / D);
+        assert!(bottom - top >= 0.6 * D, "{}", (bottom - top) / D);
     }
 
     #[test]
