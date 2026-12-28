@@ -166,13 +166,28 @@ fn strings(
             let line = 2.5 * px;
             let (back, front) = ((centre - 2.0 * d).max(0.0), (centre + d / 2.0).min(w));
             named_args!(s.draw_line(primary, start = Offset::new(0.0, y), end = Offset::new(back, y), stroke_width = line, cap = StrokeCap::Round));
-            named_args!(s.draw_line(primary.copy(alpha = 0.35), start = Offset::new(front, y), end = Offset::new(w, y), stroke_width = line, cap = StrokeCap::Round));
             let (bands, beat) = match &spectrum {
                 Some(sp) => (sp.bands(), sp.beat()),
                 None => (vec![0.0; BANDS], 0.0),
             };
             let phase = clock.get() * 9.0;
             let step = 2.0 * px;
+            // (the line ahead: shaking with the whole sound near the record, still farther on)
+            // (one path to the end: see-through pieces would overlap at their joints, darker there)
+            let loud = (bands.iter().sum::<f32>() / BANDS as f32 * (1.0 + beat * 0.55)).min(1.0);
+            let reach = (front + WAKE * d).min(w);
+            let mut path = Path::new();
+            path.move_to(front, y);
+            let mut x = front;
+            while x < reach {
+                x = (x + step).min(reach);
+                path.line_to(x, y + wake_offset(loud, x, front, d, phase));
+            }
+            if w > reach {
+                path.line_to(w, y);
+            }
+            let stroke = Stroke::new(line, Stroke::DefaultMiter, StrokeCap::Round, StrokeJoin::Round, None);
+            named_args!(s.draw_path(&path, primary, alpha = 0.35, style = DrawStyle::Stroke(stroke)));
             for band in 0..BANDS {
                 let energy = (bands.get(band).copied().unwrap_or(0.0) * (1.0 + beat * 0.55)).min(1.0);
                 // (on a beat: lighter, toward white, and thicker for a moment)
@@ -226,6 +241,21 @@ pub fn string_offset(band: usize, bands: usize, energy: f32, x: f32, centre: f32
     // (top to bottom, loudest: 2 × (0.28 + 0.07) = 70% of the record)
     let vibration = energy.clamp(0.0, 1.0) * diameter * 0.07 * open * (x * wave + phase).sin();
     -slot * diameter * 0.28 * open + vibration
+}
+
+/// How far ahead of the record the line shakes, in record diameters.
+pub const WAKE: f32 = 2.0;
+
+/// The line's offset at `x` ahead of the record's `front` edge (px, up negative): none at the edge (where the strings
+/// meet), most just past it, less and less to `WAKE` diameters on; at its loudest 20% of the record top to bottom.
+pub fn wake_offset(energy: f32, x: f32, front: f32, diameter: f32, phase: f32) -> f32 {
+    if !(diameter > 0.0) || x <= front || x >= front + WAKE * diameter {
+        return 0.0;
+    }
+    let t = (x - front) / (WAKE * diameter);
+    let near = smoothstep(t / 0.08) * (1.0 - t) * (1.0 - t);
+    let wave = std::f32::consts::TAU / (diameter * 0.8);
+    energy.clamp(0.0, 1.0) * diameter * 0.10 * near * (x * wave + phase).sin()
 }
 
 /// The record's centre on the slider's track `width` wide (KompozR's slider lays the track half a thumb in from each
@@ -283,6 +313,23 @@ mod tests {
         }
         assert!(bottom - top <= 0.7 * D + 1e-3, "{}", (bottom - top) / D);
         assert!(bottom - top >= 0.6 * D, "{}", (bottom - top) / D);
+    }
+
+    #[test]
+    fn the_line_ahead_shakes_near_the_record_up_to_twenty_percent() {
+        let front = C + D / 2.0;
+        let most = |x: f32, energy: f32| (0..64).map(|p| wake_offset(energy, x, front, D, p as f32 * 0.1).abs()).fold(0.0f32, f32::max);
+        // (quiet, behind its start, or past its reach: flat)
+        assert_eq!(most(front + D / 2.0, 0.0), 0.0);
+        assert_eq!(most(front - 1.0, 1.0), 0.0);
+        assert_eq!(most(front + WAKE * D + 1.0, 1.0), 0.0);
+        // (at the record's edge it leaves the strings' point)
+        assert!(most(front, 1.0) < 1e-3);
+        // (top to bottom at most 20% of the record, more near it than far)
+        let all = (0..=200).map(|i| most(front + i as f32 * WAKE * D / 200.0, 1.0)).fold(0.0f32, f32::max);
+        assert!(2.0 * all <= 0.2 * D + 1e-3 && 2.0 * all > 0.15 * D, "{}", 2.0 * all / D);
+        assert!(most(front + 0.3 * D, 1.0) > most(front + 1.5 * D, 1.0));
+        assert!(most(front + 1.5 * D, 1.0) > 0.0);
     }
 
     #[test]
