@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "tini"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kompoz",
  "libc",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "tini-konrul"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kompoz-json",
  "tini-library",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "tini-library"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "tinystr"
