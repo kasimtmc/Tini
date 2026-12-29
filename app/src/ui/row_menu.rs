@@ -58,6 +58,8 @@ pub fn right_click(modifier: Modifier, menu: &RowMenu, items: Rc<Vec<Item>>) -> 
     let fallback: Rc<dyn Fn(Offset)> = {
         let menu = menu.clone();
         Rc::new(move |at: Offset| {
+            // (what Konrul has to paste asked again: a folder's menu shows it as it comes)
+            crate::paste::refresh();
             menu.at.set(Some(at));
             menu.open.set(true);
         })

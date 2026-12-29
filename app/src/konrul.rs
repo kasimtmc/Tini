@@ -193,5 +193,6 @@ pub fn KonrulLoader() {
             KonrulState::Unknown => {}
         }
         set_konrul_state(state);
+        crate::paste::refresh();
     });
 }

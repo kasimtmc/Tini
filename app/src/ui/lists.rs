@@ -9,7 +9,7 @@ use crate::library::{Catalog, cover_path, library, status, views};
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::icons;
-use crate::ui::row_menu::{Ids, RowMenuView, group_items, remember_row_menu, right_click, these, track_items};
+use crate::ui::row_menu::{Ids, Item, RowMenuView, group_items, remember_row_menu, right_click, these, track_items};
 use crate::ui::shell::{Message, Screen, drain_notices, notify, push};
 use kompoz::prelude::*;
 use std::collections::HashSet;
@@ -295,7 +295,21 @@ fn folder_ids(path: String) -> Ids {
 pub fn FolderLine(name: String, count: usize, path: String) {
     let subtitle = track_count(count);
     let menu = remember_row_menu();
-    let items = Rc::new(group_items(folder_ids(path.clone()), None, false));
+    let mut list = group_items(folder_ids(path.clone()), None, false);
+    // (Konrul's audio files pasted into this folder, where it has some to paste: the desktop's)
+    if let Some(n) = crate::paste::available()
+        && !path.is_empty()
+    {
+        let dir = format!("/{path}");
+        let n = n as i32;
+        list.push(Item {
+            label: string_resource_formatted(Res::string::paste_from_konrul(), &[&n]),
+            icon: icons::download(),
+            enabled: true,
+            run: Rc::new(move || crate::paste::paste_into(dir.clone())),
+        });
+    }
+    let items = Rc::new(list);
     let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
     Box(modifier = modifier.clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::folder()));

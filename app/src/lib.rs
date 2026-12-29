@@ -9,6 +9,7 @@ pub mod library;
 #[cfg(not(target_os = "android"))]
 pub mod media_keys;
 pub mod open_remote;
+pub mod paste;
 pub mod picker;
 pub mod platform;
 pub mod playlists;

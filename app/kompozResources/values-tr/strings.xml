@@ -86,6 +86,7 @@
     <string name="download_here">Bu telefona indir</string>
     <string name="downloading">%1$s indiriliyor</string>
     <string name="send_to">Bir cihaza gönder…</string>
+    <string name="paste_from_konrul">Konrul'dan yapıştır (%1$d)</string>
     <string name="sending">%1$s gönderiliyor</string>
     <string name="sent">%1$s cihazına gönderildi</string>
     <string name="cancel">İptal</string>
