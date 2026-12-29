@@ -11,7 +11,7 @@ Türkçesi: [README.tr.md](README.tr.md).
 
 ## Status
 
-Version 0.3.0 runs on Android (11 or newer, arm64) and on Linux. It works with [Konrul](https://github.com/kasimtmc/Konrul).
+Version 0.3.1 runs on Android (11 or newer, arm64) and on Linux. It works with [Konrul](https://github.com/kasimtmc/Konrul).
 
 - Plays FLAC, MP3, Opus, Vorbis, WAV and AAC. Your music is shown as artists, albums, tracks and folders, with search, a queue, a mini player and a Now playing screen that shows a song's sample rate, bits and bitrate.
 - Files in ALAC, AIFF, DSD, WavPack and APE are shown as "not supported yet" and are not played.

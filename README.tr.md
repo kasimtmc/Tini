@@ -11,7 +11,7 @@ English: [README.md](README.md).
 
 ## Durum
 
-0.3.0 sürümü Android'de (11 veya üstü, arm64) ve Linux'ta çalışır. [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
+0.3.1 sürümü Android'de (11 veya üstü, arm64) ve Linux'ta çalışır. [Konrul](https://github.com/kasimtmc/Konrul) ile birlikte çalışır.
 
 - FLAC, MP3, Opus, Vorbis, WAV ve AAC çalar. Müziğin sanatçı, albüm, parça ve klasör olarak gösterilir; arama, çalma sırası, mini oynatıcı ve şarkının örnekleme hızını, bit derinliğini ve bit hızını da gösteren çalan parça ekranı vardır.
 - ALAC, AIFF, DSD, WavPack ve APE dosyaları "henüz desteklenmiyor" diye gösterilir ve çalınmaz.
