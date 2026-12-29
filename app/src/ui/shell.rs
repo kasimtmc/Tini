@@ -278,6 +278,28 @@ pub fn window_width_dp() -> f32 {
 /// The width (dp) from which the tabs are a rail (Material's medium window).
 pub const WIDE_FROM_DP: f32 = 600.0;
 
+/// The desktop window's least size (dp of its content), under which the pages break: a narrow window (one column)
+/// 330 × 720, a wide one (side by side) 600 × 430. Until KompozR shrinks the content in proportion where the window
+/// is smaller than it needs.
+pub const NARROW_MIN_DP: (f32, f32) = (330.0, 720.0);
+pub const WIDE_MIN_DP: (f32, f32) = (WIDE_FROM_DP, 430.0);
+
+/// The least size the window's content needs, as its layout is now (narrow or wide), told the desktop (the size the
+/// user can't drag it under); nothing on Android, whose windows the system sizes.
+#[kompozable]
+pub fn WindowMinimum() {
+    let wide = window_width_dp() >= WIDE_FROM_DP;
+    let (w, h) = if wide { WIDE_MIN_DP } else { NARROW_MIN_DP };
+    let density = LocalDensity.current().density;
+    let size = IntSize::new((w * density).ceil() as i32, (h * density).ceil() as i32);
+    let platform = LocalPlatform.current();
+    // (an owner of its own, far from KompozR's smooth scaling's, which count up from 0)
+    const OWNER: u64 = u64::MAX - 7;
+    let told = platform.clone();
+    SideEffect(move || told.get().set_content_min_size(OWNER, Some(size)));
+    DisposableEffect((), move || on_dispose(move || platform.get().set_content_min_size(OWNER, None)));
+}
+
 static RAIL_WHEN_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "android"));
 
 /// Whether a wide window shows the tabs as a rail: Android's (a tablet, a phone turned); the desktop keeps the pill

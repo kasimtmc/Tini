@@ -39,11 +39,12 @@ pub fn Root() {
     });
 }
 
-/// The desktop's media keys and the system's player panel.
+/// The desktop's media keys and the system's player panel; the window's least size.
 #[cfg(not(target_os = "android"))]
 #[kompozable]
 fn SystemControls() {
     crate::media_keys::MediaControls();
+    crate::ui::shell::WindowMinimum();
 }
 
 /// Android: Tını has no media session (no system control drives its player); local playback starting while the
