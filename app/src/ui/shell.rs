@@ -660,11 +660,19 @@ pub fn OnGround(content: impl Fn() + 'static) {
     } else {
         Modifier.fill_max_size().background(glass_tint(&colors, LocalWindowBackdrop.current().is_blurred()))
     };
+    let content = Rc::new(content);
     Box(modifier = modifier, content = move || {
         if ground {
             Ground(colors.background);
         }
-        content();
+        let content = content.clone();
+        // (the window's own title bar, where it draws its own frame (Yurt): on the ground, so its shade is laid over
+        // the pages' tint; nothing, and no room taken, everywhere else)
+        Column(modifier = Modifier.fill_max_size(), content = move || {
+            WindowTitleBar();
+            let content = content.clone();
+            Box(modifier = Modifier.weight(1.0).fill_max_width(), content = move || content());
+        });
     });
 }
 
