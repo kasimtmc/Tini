@@ -320,6 +320,15 @@ impl Bridge for Android {
         }
     }
 
+    fn http_get(&self, url: &str) -> Option<Vec<u8>> {
+        // (empty is the bridge's "none": no answer, or not a 200)
+        self.call(c"httpGet", c"([B)[B", |env, obj, m| {
+            let url = env.new_bytes(url.as_bytes())?;
+            env.bytes(env.call_object(obj, m, &[jvalue::from(url.object())])?.object())
+        })
+        .filter(|b| !b.is_empty())
+    }
+
     fn serve(&self, on: bool) {
         let told = self.call(c"serve", c"(Z)V", |env, obj, m| env.call_void(obj, m, &[jvalue::from(on)]).then_some(()));
         if told.is_none() {

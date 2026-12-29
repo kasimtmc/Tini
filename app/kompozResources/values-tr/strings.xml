@@ -70,7 +70,15 @@
     <string name="language">Dil</string>
     <string name="language_system">Sistem dili</string>
     <string name="settings_about">Hakkında</string>
-    <string name="settings_version">Sürüm %1$s</string>
+    <string name="update_version">Tını %1$s</string>
+    <string name="update_idle">Henüz denetlenmedi</string>
+    <string name="update_checking">Denetleniyor…</string>
+    <string name="update_up_to_date">Tını güncel</string>
+    <string name="update_available">Tını %1$s çıktı</string>
+    <string name="update_failed">Güncelleme denetlenemedi</string>
+    <string name="update_check">Denetle</string>
+    <string name="update_get">Güncelle</string>
+    <string name="update_auto">Güncellemeleri kendiliğinden denetle</string>
     <string name="settings_licence">Lisans</string>
     <string name="settings_licence_info">GNU Genel Kamu Lisansı, sürüm 3 veya sonrası (GPL-3.0-or-later)</string>
     <string name="settings_source">Kaynak kodu</string>

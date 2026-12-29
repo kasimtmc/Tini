@@ -1,7 +1,7 @@
 //! The settings screen (Sergi's look): the desktop's folders ([`crate::ui::folders`]); the theme (automatic, light,
 //! dark), the system's colours and the UI's language (the system's, Turkish, English), kept at once; the devices
 //! allowed or refused to control Tını, each with an × that takes it out (it is asked again); about the app: its
-//! version (the repository's `VERSION`), its licence and where its source is.
+//! version (the repository's `VERSION`) with its updates' card ([`crate::updates`]), its licence and where its source is.
 
 use crate::Res;
 use crate::konrul::{KonrulState, konrul_state};
@@ -10,6 +10,7 @@ use crate::settings::{self, Language, Theme};
 use crate::ui::icons;
 use crate::ui::shell::BackBar;
 use crate::ui::tip::Tip;
+use crate::updates;
 use kompoz::prelude::*;
 use std::rc::Rc;
 
@@ -63,11 +64,7 @@ pub fn SettingsScreen() {
                     ControllingDevices(s.allowed.clone(), s.refused.clone());
                 }
                 Heading(string_resource(Res::string::settings_about()));
-                Item(
-                    string_resource(Res::string::app_name()),
-                    string_resource_formatted(Res::string::settings_version(), &[&VERSION.trim()]),
-                    None,
-                );
+                Updates(s.update_check);
                 Item(
                     string_resource(Res::string::settings_licence()),
                     string_resource(Res::string::settings_licence_info()),
@@ -83,6 +80,59 @@ pub fn SettingsScreen() {
             },
         );
     });
+}
+
+/// The updates' card (as Konrul's): "Tını <version>" over what the last check found, its button (Check, or Update
+/// when a newer release is out: its page opened), and under it "check automatically".
+#[kompozable]
+fn Updates(auto: bool) {
+    let status = updates::status();
+    let scheme = MaterialTheme::color_scheme();
+    Surface(
+        modifier = Modifier.fill_max_width().padding_hv(16.dp(), 4.dp()),
+        shape = std::sync::Arc::new(RoundedCornerShape(12.dp())),
+        color = scheme.surface_container.copy(alpha = 0.6),
+        border = Some(BorderStroke(1.dp(), scheme.outline_variant)),
+        content = move || {
+            let status = status.clone();
+            Column(modifier = Modifier.fill_max_width(), content = move || {
+                let status = status.clone();
+                Row(
+                    modifier = Modifier.fill_max_width().padding_sides(start = 16.dp(), end = 16.dp(), top = 12.dp(), bottom = 4.dp()),
+                    vertical_alignment = Alignment::CenterVertically,
+                    content = move || {
+                        let line = match &status {
+                            updates::Status::Idle => string_resource(Res::string::update_idle()),
+                            updates::Status::Checking => string_resource(Res::string::update_checking()),
+                            updates::Status::UpToDate => string_resource(Res::string::update_up_to_date()),
+                            updates::Status::Available(v) => string_resource_formatted(Res::string::update_available(), &[v]),
+                            updates::Status::Failed => string_resource(Res::string::update_failed()),
+                        };
+                        let title = string_resource_formatted(Res::string::update_version(), &[&updates::current()]);
+                        Column(modifier = Modifier.weight(1.0).padding_sides(end = 16.dp()), content = move || {
+                            Text(title.clone(), style = MaterialTheme::typography().title_small);
+                            Text(line.clone(), style = MaterialTheme::typography().body_small, color = MaterialTheme::color_scheme().on_surface_variant);
+                        });
+                        let available = matches!(status, updates::Status::Available(_));
+                        let links = LocalUriHandler.current();
+                        OutlinedButton(
+                            on_click = move || if available { links.open_uri(updates::RELEASE_PAGE) } else { updates::check(false) },
+                            enabled = status != updates::Status::Checking,
+                            content = move || {
+                                Text(string_resource(if available { Res::string::update_get() } else { Res::string::update_check() }))
+                            },
+                        );
+                    },
+                );
+                Toggle(
+                    string_resource(Res::string::update_auto()),
+                    String::new(),
+                    auto,
+                    Rc::new(|v| settings::change(|s| s.update_check = v)),
+                );
+            });
+        },
+    );
 }
 
 /// The devices allowed to control Tını, then the refused ones (said so), each with its ×.
@@ -142,6 +192,9 @@ fn Heading(text: String) {
 #[kompozable]
 fn Words(title: String, info: String) {
     Text(title, style = MaterialTheme::typography().body_large);
+    if info.is_empty() {
+        return;
+    }
     Text(info, style = MaterialTheme::typography().body_medium, color = MaterialTheme::color_scheme().on_surface_variant);
 }
 

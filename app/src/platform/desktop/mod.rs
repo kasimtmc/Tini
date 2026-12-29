@@ -19,7 +19,7 @@ use scan::{Scanner, path_of_uri};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-struct Desktop;
+pub(crate) struct Desktop;
 
 /// The app's library: the index in `data_dir()/library-index`, the files read through KompozR's audio tags, a change
 /// told to the app's library.
@@ -166,6 +166,15 @@ impl Bridge for Desktop {
             scanner().query(&folders);
         }
         scanner().rescan(&paths);
+    }
+    /// Through KompozR's libcurl (loaded at run time).
+    #[cfg(target_os = "linux")]
+    fn http_get(&self, url: &str) -> Option<Vec<u8>> {
+        use kompoz::media_engine::http::MediaHttp as _;
+        let headers =
+            [("User-Agent".to_string(), "Tini".to_string()), ("Accept".to_string(), "application/vnd.github+json".to_string())];
+        let answer = kompoz::media::downloads::CurlHttp.get(url, &headers, None).ok()?;
+        (answer.status == 200).then_some(answer.body)
     }
 }
 

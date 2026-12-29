@@ -461,6 +461,22 @@ object TiniBridge {
     }
 
     /** The file's bytes; empty when it can't be read. */
+    /** An HTTPS GET's body when it answered 200 (the update check, on a thread of Rust's own); empty otherwise. */
+    fun httpGet(url: ByteArray): ByteArray = try {
+        val connection = java.net.URL(String(url)).openConnection() as java.net.HttpURLConnection
+        try {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            connection.setRequestProperty("User-Agent", "Tini")
+            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            if (connection.responseCode == 200) connection.inputStream.use { it.readBytes() } else ByteArray(0)
+        } finally {
+            connection.disconnect()
+        }
+    } catch (e: Exception) {
+        ByteArray(0)
+    }
+
     fun readPlaylist(uri: ByteArray): ByteArray = try {
         app.contentResolver.openInputStream(Uri.parse(String(uri)))?.use { it.readBytes() } ?: ByteArray(0)
     } catch (e: Exception) {

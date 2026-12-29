@@ -285,9 +285,11 @@ fn theme_setting_persists() {
         assert_eq!(tini::settings::get().theme, Theme::Dark);
         let file = std::fs::read_to_string(dir().join("data").join("settings.txt")).unwrap();
         assert!(file.contains("theme=dark"), "{file}");
-        // The page shows the version and where the source is.
-        let version = text(Res::string::settings_version()).replace("%1$s", env!("CARGO_PKG_VERSION"));
+        // The page shows the version on the updates' card, its button and its switch, and where the source is.
+        let version = text(Res::string::update_version()).replace("%1$s", env!("CARGO_PKG_VERSION"));
         rule.on_node_with_text(&version).assert_exists();
+        rule.on_node_with_text(&text(Res::string::update_check())).assert_exists();
+        rule.on_node_with_text(&text(Res::string::update_auto())).assert_exists();
         rule.on_node_with_text(&text(Res::string::source_url())).assert_exists();
         // Light again, the same way.
         rule.on_node_with_text(&text(Res::string::settings_theme_light())).perform_click();

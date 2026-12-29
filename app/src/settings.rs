@@ -44,6 +44,8 @@ pub struct Settings {
     pub language: Language,
     /// Now Playing's bar: Tını's own (a record and the sound's strings) instead of the plain one.
     pub spectrum_bar: bool,
+    /// Updates looked for on their own (20 s after the start, then twice a day).
+    pub update_check: bool,
     /// The folders whose music the desktop reads, in the order they were added (Android's are the system's).
     pub folders: Vec<PathBuf>,
     /// The devices (Konrul device ids) let to control this Tını, in the order they were allowed.
@@ -59,6 +61,7 @@ impl Default for Settings {
             system_colors: true,
             language: Language::System,
             spectrum_bar: false,
+            update_check: true,
             folders: Vec::new(),
             allowed: Vec::new(),
             refused: Vec::new(),
@@ -91,6 +94,8 @@ impl Settings {
                 ("system_colors", "0") => s.system_colors = false,
                 ("spectrum_bar", "1") => s.spectrum_bar = true,
                 ("spectrum_bar", "0") => s.spectrum_bar = false,
+                ("update_check", "1") => s.update_check = true,
+                ("update_check", "0") => s.update_check = false,
                 ("language", "system") => s.language = Language::System,
                 ("language", "tr") => s.language = Language::Turkish,
                 ("language", "en") => s.language = Language::English,
@@ -110,8 +115,8 @@ impl Settings {
         };
         let language = self.language.tag().unwrap_or("system");
         let mut text = format!(
-            "theme={theme}\nsystem_colors={}\nlanguage={language}\nspectrum_bar={}\n",
-            self.system_colors as u8, self.spectrum_bar as u8
+            "theme={theme}\nsystem_colors={}\nlanguage={language}\nspectrum_bar={}\nupdate_check={}\n",
+            self.system_colors as u8, self.spectrum_bar as u8, self.update_check as u8
         );
         for folder in &self.folders {
             // (only paths a line can hold: see `add_folder`)
@@ -253,6 +258,7 @@ mod tests {
             system_colors: false,
             language: Language::English,
             spectrum_bar: true,
+            update_check: false,
             folders: vec![PathBuf::from("/home/u/Müzik"), PathBuf::from("/mnt/x y/a=b ")],
             allowed: vec!["dev-1".into(), "dev-2".into()],
             refused: vec!["dev-3".into()],
@@ -275,6 +281,15 @@ mod tests {
         let s = Settings { spectrum_bar: true, ..Settings::default() };
         assert!(Settings::parse(&s.text()).spectrum_bar);
         assert!(!Settings::parse("spectrum_bar=yes\n").spectrum_bar);
+    }
+
+    #[test]
+    fn update_check_is_on_by_default_and_round_trips() {
+        assert!(Settings::default().update_check);
+        assert!(!Settings::parse("update_check=0\n").update_check);
+        let s = Settings { update_check: false, ..Settings::default() };
+        assert!(!Settings::parse(&s.text()).update_check);
+        assert!(Settings::parse("update_check=maybe\n").update_check);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod settings;
 pub mod tags;
 pub mod transfers;
 pub mod ui;
+pub mod updates;
 
 use kompoz::prelude::*;
 
@@ -33,6 +34,7 @@ pub fn App() {
     ENGINE.call_once(|| {
         kompoz::media_engine::set_default_android_engine(kompoz::media_engine::AndroidEngine::MediaCodec)
     });
+    updates::start();
     let s = settings::get();
     let dark = match s.theme {
         settings::Theme::Auto => is_system_in_dark_theme(),

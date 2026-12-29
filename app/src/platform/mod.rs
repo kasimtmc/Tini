@@ -182,6 +182,10 @@ pub trait Bridge: Send + Sync {
     /// Tını plays for another device's Tını now (`on`: its first controller came), or no longer (the last one left):
     /// Android keeps the process by a foreground service meanwhile. From any thread.
     fn serve(&self, _on: bool) {}
+    /// An HTTPS GET's body when it answered 200 (for the update check); none otherwise, or where there is no client.
+    fn http_get(&self, _url: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// A test's bridge in place of the platform's ([`install_bridge`]).
