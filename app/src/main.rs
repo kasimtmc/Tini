@@ -8,11 +8,9 @@
 //! KOMPOZ_HEADLESS=1 KOMPOZ_SCRIPT="wait 30; shot shot.png; quit" cargo run    (without a display)
 //! ```
 
-use kompoz::platform::app::single_window_content;
 use kompoz::prelude::*;
-use kompoz::ui::window::{SingleWindowApplicationScope, WindowBackdrop, WindowFrameStyle, WindowPlacement, WindowPosition, WindowState};
+use kompoz::ui::window::{WindowBackdrop, WindowFrameStyle, WindowPlacement, WindowPosition, WindowState};
 use std::process::ExitCode;
-use std::rc::Rc;
 
 fn main() -> ExitCode {
     let state = WindowState::new(
@@ -23,28 +21,40 @@ fn main() -> ExitCode {
     );
     // (its id Cargo.toml's and its icon icons/*.png: the ones its packages have, so the desktop shows their name and
     // icon for its window; the system's frame and title bar kept, transparent inside with the system's blur behind it)
-    App::new(tini::TITLE).id(kompoz::app_id!()).icon_bytes(kompoz::app_icon!()).single_instance(true).application(single_window_content(
-        state,
-        true,
-        tini::TITLE.to_string(),
-        None,
-        false,
-        true,
-        true,
-        true,
-        true,
-        false,
-        WindowBackdrop::Blur,
-        WindowFrameStyle::None,
-        // (before the focused path: Space held is one press; after it: Space plays or pauses, unless a text field
-        // has the focus)
-        Rc::new(tini::ui::shell::window_key_preview),
-        Rc::new(tini::ui::shell::window_key),
-        // (other devices' messages listened to from the start, before the library or a screen of it: a Konrul that
-        // started Tını gives the message it held on Tını's first request; in the first instance only)
-        Rc::new(|_: &SingleWindowApplicationScope| {
-            tini::remote::wake();
-            kompoz::kompozable_block!(tini::App())
-        }),
-    ))
+    App::new(tini::TITLE).id(kompoz::app_id!()).icon_bytes(kompoz::app_icon!()).single_instance(true).application(
+        move |app: &ApplicationScope| {
+            let (state, closer) = (state.clone(), app.clone());
+            kompozable_block!({
+                Window(
+                    on_close_request = move || closer.exit_application(),
+                    state = state,
+                    visible = true,
+                    title = tini::TITLE.to_string(),
+                    icon = None,
+                    undecorated = false,
+                    transparent = true,
+                    resizable = true,
+                    enabled = true,
+                    focusable = true,
+                    always_on_top = false,
+                    backdrop = WindowBackdrop::Blur,
+                    frame_style = WindowFrameStyle::None,
+                    // (KompozR's own frame and title bar where the desktop asks apps for one: Yurt's sessions, or
+                    // KOMPOZ_OWN_FRAME=1; the system's frame everywhere else)
+                    own_frame = true,
+                    // (before the focused path: Space held is one press; after it: Space plays or pauses, unless a
+                    // text field has the focus)
+                    on_preview_key_event = tini::ui::shell::window_key_preview,
+                    on_key_event = tini::ui::shell::window_key,
+                    // (other devices' messages listened to from the start, before the library or a screen of it: a
+                    // Konrul that started Tını gives the message it held on Tını's first request; in the first
+                    // instance only)
+                    content = move |_: &FrameWindowScope| {
+                        tini::remote::wake();
+                        tini::App();
+                    },
+                );
+            });
+        },
+    )
 }
