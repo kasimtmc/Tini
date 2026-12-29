@@ -163,7 +163,8 @@ pub fn track_items(id: i64, device: Option<String>) -> Vec<Item> {
 pub type Ids = Rc<dyn Fn() -> Vec<i64>>;
 
 /// A group of tracks' (an artist's, an album's, a folder's, a playlist's): Play, Shuffle, Play next, Add to queue; a
-/// local group's also Add to playlist, and an album's (`album`) Edit album where Tını writes all its tracks' tags.
+/// local group's also Add to playlist, Send to (Konrul), and an album's (`album`) Edit album where Tını writes all its
+/// tracks' tags.
 #[kompozable]
 pub fn group_items(ids: Ids, device: Option<String>, album: bool) -> Vec<Item> {
     let (i1, i2, i3, i4) = (ids.clone(), ids.clone(), ids.clone(), ids.clone());
@@ -189,6 +190,13 @@ pub fn group_items(ids: Ids, device: Option<String>, album: bool) -> Vec<Item> {
         items.push(item(string_resource(Res::string::add_to_playlist_menu()), icons::list_plus(), move || {
             crate::ui::add_to_playlist::open_picker(i5());
         }));
+        // (sent through Konrul, as a track is: there must be a device to send to; one transfer at a time)
+        if crate::ui::send::can_send() {
+            let i7 = ids.clone();
+            let mut send = item(string_resource(Res::string::send_to()), icons::paper_plane(), move || crate::ui::send::send(i7()));
+            send.enabled = crate::transfers::running().is_none();
+            items.push(send);
+        }
         let lib = crate::library::library();
         if album && ids().iter().all(|id| lib.get(*id).is_some_and(crate::tags::may_edit)) {
             items.push(item(string_resource(Res::string::edit_album()), icons::pencil(), move || {
