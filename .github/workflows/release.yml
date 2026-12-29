@@ -1,4 +1,5 @@
-# Release build: Android (APK) and Linux (tar.gz). A version tag (v0.1.0, matching VERSION) publishes the release with them
+# Release build: Android (APK) and Linux (tar.gz, .deb, .rpm, Arch's .pkg.tar.zst, AppImage with its .zsync, Flatpak).
+# A version tag (v0.1.0, matching VERSION) publishes the release with them
 # (a pre-release when VERSION has a suffix, 0.4.0-beta.1). Run it from the Actions tab to only build the files.
 #
 # Android signing secrets (Konrul's key: the plyGround apps share it; without them the APK is unsigned):
@@ -26,11 +27,48 @@ jobs:
         run: |
           sudo apt-get update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libdbus-1-dev
+            build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libdbus-1-dev \
+            curl file dpkg-dev fakeroot rpm libarchive-tools zstd
       - name: Build and package
         run: scripts/release/package-linux.sh
       - uses: actions/upload-artifact@v7
-        with: { name: linux, path: dist/*.tar.gz, if-no-files-found: error, retention-days: 7 }
+        with:
+          name: linux
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
+            dist/*.AppImage
+            dist/*.AppImage.zsync
+
+  flatpak:
+    needs: linux
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: linux, path: dist }
+      - id: version
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      # flatpak-builder by hand, as Konrul's: its folders and the user installation on the container's own file
+      # system (the checkout and /github/home are mounted from the runner: across them installing fails).
+      - name: Build
+        run: |
+          export HOME=/root
+          [ -s /etc/machine-id ] || dbus-uuidgen > /etc/machine-id
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          dbus-run-session flatpak-builder --user --disable-rofiles-fuse --install-deps-from=flathub --force-clean \
+            --state-dir="$HOME/fp/state" --repo="$HOME/fp/repo" "$HOME/fp/build" \
+            app/packaging/linux/flatpak/com.plyg.tini.yml
+          flatpak build-bundle "$HOME/fp/repo" "tini-${{ steps.version.outputs.version }}-x86_64.flatpak" com.plyg.tini
+      - uses: actions/upload-artifact@v7
+        with: { name: flatpak, path: '*.flatpak', if-no-files-found: error, retention-days: 7 }
 
   android:
     runs-on: ubuntu-24.04
@@ -78,7 +116,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, linux]
+    needs: [android, linux, flatpak]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -94,7 +132,8 @@ jobs:
           tag=${GITHUB_REF_NAME}
           [ "$tag" = "v$version" ] || { echo "Tag $tag does not match VERSION $version" >&2; exit 1; }
           mkdir files
-          find artifacts -type f -exec cp {} files/ \;
+          # (tini-linux.tar.gz is the tar.gz again, for the Flatpak's manifest)
+          find artifacts -type f ! -name tini-linux.tar.gz -exec cp {} files/ \;
           (cd files && sha256sum * > SHA256SUMS)
           notes=docs/releases/$tag.md
           [ -f "$notes" ] || notes=/dev/null

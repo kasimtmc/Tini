@@ -1,0 +1,41 @@
+# Tını as a Flatpak, from the release tarball (scripts/release/package-linux.sh):
+#   flatpak-builder --user --install --force-clean build-flatpak app/packaging/linux/flatpak/com.plyg.tini.yml
+# The tarball is expected at dist/tini-linux.tar.gz (the release workflow copies it there).
+id: com.plyg.tini
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: tini
+finish-args:
+  - --share=ipc
+  # Konrul's streams of other devices' songs.
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  # The music folders the user adds (anywhere in the home folder or on a plugged-in disk), read and, for tags and
+  # playlists, written; the playlists' pictures in Pictures.
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  # Konrul's local socket.
+  - --filesystem=xdg-run/airlink-api.sock
+  # Questions from other devices, and the media keys and the desktop's player controls.
+  - --talk-name=org.freedesktop.Notifications
+  - --own-name=org.mpris.MediaPlayer2.com.plyg.tini
+modules:
+  - name: tini
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/tini /app/bin
+      - cp -r tini LICENSE LICENSES /app/lib/tini/
+      - ln -s /app/lib/tini/tini /app/bin/tini
+      - cp -r icons /app/share/
+      - install -Dm644 com.plyg.tini.desktop /app/share/applications/com.plyg.tini.desktop
+      - install -Dm644 com.plyg.tini.metainfo.xml /app/share/metainfo/com.plyg.tini.metainfo.xml
+    sources:
+      - type: archive
+        path: ../../../../dist/tini-linux.tar.gz
+      - type: file
+        path: com.plyg.tini.metainfo.xml

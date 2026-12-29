@@ -1,16 +1,20 @@
 # Releasing
 
 Releases are built by the [Release workflow](../.github/workflows/release.yml) on GitHub Actions. A version tag makes
-the release with the APK, the Linux tar.gz and `SHA256SUMS`, published at once: a pre-release
+the release with the APK, the Linux packages and `SHA256SUMS`, published at once: a pre-release
 when `VERSION` has a suffix (`0.4.0-beta.1`), else the latest release.
 
 | Job | Runs on | Makes |
 |---|---|---|
 | `android` | Ubuntu 24.04 | `tini-<v>-android-arm64.apk` (Rust built by cargo-ndk with NDK 29.0.14206865) |
-| `linux` | Ubuntu 22.04 | `tini-<v>-linux-x86_64.tar.gz` (`scripts/release/package-linux.sh`: the program, its menu entry, icons and `install.sh`; glibc 2.35 or newer) |
-| `release` | Ubuntu 24.04 | the release with the APK, the tar.gz and `SHA256SUMS` |
+| `linux` | Ubuntu 22.04 | `scripts/release/package-linux.sh` (glibc 2.35 or newer): `tini-<v>-linux-x86_64.tar.gz` (the program, its menu entry, icons and `install.sh`), `tini-player_<v>_amd64.deb`, `tini-player-<v>-1.x86_64.rpm`, Arch's `tini-player-<v>-1-x86_64.pkg.tar.zst` (`pacman -U`), `tini-<v>-x86_64.AppImage` and its `.zsync` |
+| `flatpak` | the Flathub 25.08 container | `tini-<v>-x86_64.flatpak`, from the tar.gz (`app/packaging/linux/flatpak/com.plyg.tini.yml`) |
+| `release` | Ubuntu 24.04 | the release with the APK, the Linux packages and `SHA256SUMS` |
 
 The jobs' artifacts are kept for 7 days; the files that matter live on the Release.
+
+The system packages are named `tini-player` and start as `tini-player`: Debian, Ubuntu and Fedora already have a
+`tini` package (a container init) with `/usr/bin/tini`.
 
 ## Steps
 
@@ -25,7 +29,7 @@ The jobs' artifacts are kept for 7 days; the files that matter live on the Relea
 
    The tag must equal `v` plus the contents of `VERSION`, or the release job stops.
 
-Running the workflow by hand (Actions → Release → Run workflow) builds the APK and the tar.gz as artifacts without a release.
+Running the workflow by hand (Actions → Release → Run workflow) builds the packages as artifacts without a release.
 
 ## Android signing
 
