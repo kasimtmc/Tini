@@ -52,8 +52,12 @@ pub fn PlaylistList(state: LazyListState, bottom: Dp) {
 fn PlaylistRow(p: Playlist) {
     let subtitle = track_count(p.entries.len());
     let (name, id, cover) = (p.name.clone(), p.id.clone(), p.cover.clone());
+    let menu = crate::ui::row_menu::remember_row_menu();
+    let ids: Vec<i64> = p.entries.iter().filter_map(|e| e.track).collect();
+    let items = Rc::new(crate::ui::row_menu::group_items(crate::ui::row_menu::these(ids), None, false));
+    let modifier = crate::ui::row_menu::right_click(Modifier.fill_max_width(), &menu, items.clone());
     Box(
-        modifier = Modifier.fill_max_width().test_tag(format!("playlist_{}", p.name)).clickable(on_click = move || {
+        modifier = modifier.test_tag(format!("playlist_{}", p.name)).clickable(on_click = move || {
             push(Screen::Playlist(id.clone()))
         }),
         content = move || {
@@ -61,6 +65,7 @@ fn PlaylistRow(p: Playlist) {
             RowBody(name.clone(), subtitle.clone(), move || {
                 PlaylistCover(cover.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp(), None)
             });
+            crate::ui::row_menu::RowMenuView(menu.clone(), items.clone());
         },
     );
 }

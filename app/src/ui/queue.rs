@@ -120,6 +120,8 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
     let swipe = remember_swipe_to_dismiss_box_state();
     let (behind, over) = (swipe.clone(), swipe.clone());
     let tag = if current { "current".to_string() } else { format!("queue_{id}") };
+    let menu = crate::ui::row_menu::remember_row_menu();
+    let items = Rc::new(crate::ui::row_menu::queue_items(index));
     SwipeToDismissBox(
         state = swipe,
         background_content = move || SwipedAway(behind.clone(), string_resource(Res::string::remove_from_queue())),
@@ -144,6 +146,10 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
             if let Some(ground) = ground {
                 base = base.background(ground);
             }
+            let base = crate::ui::row_menu::right_click(base, &menu, items.clone());
+            let (menu, items) = (menu.clone(), items.clone());
+            Box(content = move || {
+            let t = t.clone();
             Row(
                 modifier = base
                     .clickable(on_click = move || {
@@ -183,6 +189,8 @@ fn QueueRow(index: usize, id: i64, current: bool, dragging: bool) {
                     );
                 },
             );
+            crate::ui::row_menu::RowMenuView(menu.clone(), items.clone());
+            });
         },
     );
 }

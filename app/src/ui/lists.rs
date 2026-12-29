@@ -9,6 +9,7 @@ use crate::library::{Catalog, cover_path, library, status, views};
 use crate::player::player;
 use crate::remote::remote_tracks;
 use crate::ui::icons;
+use crate::ui::row_menu::{Ids, RowMenuView, group_items, remember_row_menu, right_click, these, track_items};
 use crate::ui::shell::{Message, Screen, drain_notices, notify, push};
 use kompoz::prelude::*;
 use std::collections::HashSet;
@@ -178,7 +179,7 @@ fn artist_line(t: &Track) -> String {
 }
 
 /// A track: its cover (or its number on an album's page), title, and artist and album; greyed with the reason if
-/// Tını can't play it. A long press offers Play next and Add to queue.
+/// Tını can't play it. A long press or a right click opens its menu (`row_menu::track_items`).
 #[kompozable]
 pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: Rc<dyn Fn()>) {
     let why = unsupported(&t, &bad);
@@ -186,19 +187,21 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
         Some(label) => not_supported_text(label),
         None => artist_line(&t),
     };
-    let menu = remember(|| mutable_state_of(false));
-    let open = menu.clone();
+    let menu = remember_row_menu();
     let menu_too = why.is_none();
     let device = tini_konrul::parse_remote_uri(&t.uri).map(|(d, _)| d);
+    let items = Rc::new(if menu_too { track_items(t.id, device) } else { Vec::new() });
+    let opener = menu.clone();
     let on_long_click: Option<Rc<dyn Fn()>> = match menu_too {
         false => None,
-        true => Some(Rc::new(move || open.set(true))),
+        true => Some(Rc::new(move || opener.open_under())),
     };
-    let mut modifier = Modifier.fill_max_width().combined_clickable(on_long_click = on_long_click, on_click = move || on_click());
+    let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
+    let mut modifier = modifier.combined_clickable(on_long_click = on_long_click, on_click = move || on_click());
     if why.is_some() {
         modifier = modifier.test_tag("unsupported").alpha(0.45);
     }
-    let (id, album_id, uri) = (t.id, t.album_id, t.uri.clone());
+    let (album_id, uri) = (t.album_id, t.uri.clone());
     Box(modifier = modifier, content = move || {
         let uri = uri.clone();
         RowBody(t.title.clone(), subtitle.clone(), move || match number {
@@ -208,9 +211,7 @@ pub fn TrackRow(t: Track, bad: Rc<HashSet<i64>>, number: Option<u32>, on_click: 
             }),
             None => Cover(album_id, uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp()),
         });
-        if menu_too {
-            crate::ui::track_menu::TrackMenu(id, device.clone(), menu.clone());
-        }
+        RowMenuView(menu.clone(), items.clone());
     });
 }
 
@@ -250,12 +251,16 @@ pub fn track_count(n: usize) -> String {
 pub fn ArtistRow(a: Artist, device: Option<String>) {
     let name = artist_name(&a.name);
     let subtitle = artist_counts(&a);
-    let screen = match device {
+    let screen = match device.clone() {
         Some(d) => Screen::DeviceArtist(d, a.name.clone()),
         None => Screen::Artist(a.name.clone()),
     };
-    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(screen.clone())), content = move || {
+    let menu = remember_row_menu();
+    let items = Rc::new(group_items(these(a.track_ids.clone()), device, false));
+    let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
+    Box(modifier = modifier.clickable(on_click = move || push(screen.clone())), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::user()));
+        RowMenuView(menu.clone(), items.clone());
     });
 }
 
@@ -273,12 +278,28 @@ fn FolderRow(f: Folder) {
     FolderLine(folder_name(&f.path), f.track_ids.len(), f.path.clone());
 }
 
+/// The tracks under library path `path`, as its page plays them.
+fn folder_ids(path: String) -> Ids {
+    Rc::new(move || {
+        let v = views();
+        if crate::ui::folders::browses_added() {
+            crate::ui::folders::browse(&v.folders, &path).all
+        } else {
+            v.folders.iter().find(|f| f.path == path).map(|f| f.track_ids.clone()).unwrap_or_default()
+        }
+    })
+}
+
 /// A folder's row: `name`, how many tracks (`count`); a tap opens the page of the folder at library path `path`.
 #[kompozable]
 pub fn FolderLine(name: String, count: usize, path: String) {
     let subtitle = track_count(count);
-    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
+    let menu = remember_row_menu();
+    let items = Rc::new(group_items(folder_ids(path.clone()), None, false));
+    let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
+    Box(modifier = modifier.clickable(on_click = move || push(Screen::Folder(path.clone()))), content = move || {
         RowBody(name.clone(), subtitle.clone(), || RoundIcon(icons::folder()));
+        RowMenuView(menu.clone(), items.clone());
     });
 }
 
@@ -290,11 +311,15 @@ pub fn AlbumRow(a: Album) {
     let subtitle = string_resource_formatted(Res::string::subtitle_pair(), &[&artist, &track_count(a.track_ids.len())]);
     let uri = a.track_ids.first().and_then(|id| library().get(*id).map(|t| t.uri.clone())).unwrap_or_default();
     let id = a.id;
-    Box(modifier = Modifier.fill_max_width().clickable(on_click = move || push(Screen::Album(id))), content = move || {
+    let menu = remember_row_menu();
+    let items = Rc::new(group_items(these(a.track_ids.clone()), None, true));
+    let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
+    Box(modifier = modifier.clickable(on_click = move || push(Screen::Album(id))), content = move || {
         let uri = uri.clone();
         RowBody(title.clone(), subtitle.clone(), move || {
             Cover(id, uri.clone(), ROW_COVER_PX, Modifier.size(48.dp()), 8.dp())
         });
+        RowMenuView(menu.clone(), items.clone());
     });
 }
 
@@ -309,8 +334,13 @@ fn AlbumCell(a: Album, cat: Catalog) {
         Some(d) => Screen::DeviceAlbum(d.clone(), id),
         None => Screen::Album(id),
     };
+    let menu = remember_row_menu();
+    let items = Rc::new(group_items(these(a.track_ids.clone()), cat.device.clone(), cat.device.is_none()));
+    let modifier = right_click(Modifier.fill_max_width(), &menu, items.clone());
+    Box(modifier = modifier.clip(RoundedCornerShape(12.dp())).clickable(on_click = move || push(screen.clone())), content = move || {
+    let (title, artist, uri) = (title.clone(), artist.clone(), uri.clone());
     Column(
-        modifier = Modifier.fill_max_width().clip(RoundedCornerShape(12.dp())).clickable(on_click = move || push(screen.clone())),
+        modifier = Modifier.fill_max_width(),
         content = move || {
             Cover(id, uri.clone(), BIG_COVER_PX, Modifier.fill_max_width().aspect_ratio(1.0), 12.dp());
             Text(
@@ -330,6 +360,8 @@ fn AlbumCell(a: Album, cat: Catalog) {
             );
         },
     );
+    RowMenuView(menu.clone(), items.clone());
+    });
 }
 
 #[kompozable]
