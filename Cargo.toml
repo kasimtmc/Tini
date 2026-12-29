@@ -10,12 +10,12 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# KompozR at its release v0.5.0 (stage 20: its audio tags, with what a file's sound is: sample rate, bits, bitrate); a local KompozR checkout can be used instead
+# KompozR at its release v0.6.0; a local KompozR checkout can be used instead
 # through Cargo's `[patch]` in the developer's own Cargo configuration, kept out of the repository.
-kompoz = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.5.0" }
+kompoz = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.6.0" }
 # KompozR's JSON on its own, for the crates that don't take all of KompozR (tini-konrul): the same repository and tag,
 # so it is the very crate `kompoz`'s `json` feature gives the app.
-kompoz-json = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.5.0" }
+kompoz-json = { git = "https://github.com/kasimtmc/KompozR", tag = "v0.6.0" }
 
 # Android's library (cargo-ndk's build, `android/`): optimized as a release build, its line tables kept for the
 # backtraces a panic logs.
