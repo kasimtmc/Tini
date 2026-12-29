@@ -669,12 +669,24 @@ pub fn OnGround(content: impl Fn() + 'static) {
         // (the window's own title bar, where it draws its own frame (Yurt): on the ground, so its shade is laid over
         // the pages' tint; nothing, and no room taken, everywhere else)
         Column(modifier = Modifier.fill_max_size(), content = move || {
-            WindowTitleBar();
+            TitleBar();
             let content = content.clone();
             Box(modifier = Modifier.weight(1.0).fill_max_width(), content = move || content());
         });
     });
 }
+
+/// The window's own title bar (KompozR's window-frame crate), on the desktop.
+#[cfg(not(target_os = "android"))]
+#[kompozable]
+fn TitleBar() {
+    kompoz::window_frame::WindowTitleBar();
+}
+
+/// Android's windows have no frame of their own.
+#[cfg(target_os = "android")]
+#[kompozable]
+fn TitleBar() {}
 
 /// The plyGround ground (Sergi's): the night or the day image cropped to fill the screen, under a veil of the
 /// theme's background at 0.3, so the glass over it has something to blur.
