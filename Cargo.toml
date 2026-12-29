@@ -10,12 +10,12 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# KompozR at its window-frame revision 6e67077b (Yurt's own frame, before its stage 21 tag); a local KompozR checkout can be used instead
+# KompozR at its window-frame revision cf7a2cda (Yurt's own frame on v0.6.0, before its stage 21 tag); a local KompozR checkout can be used instead
 # through Cargo's `[patch]` in the developer's own Cargo configuration, kept out of the repository.
-kompoz = { git = "https://github.com/kasimtmc/KompozR", rev = "6e67077b" }
+kompoz = { git = "https://github.com/kasimtmc/KompozR", rev = "cf7a2cda6a7c06d68b2d2f839972f95b9dbb33f8" }
 # KompozR's JSON on its own, for the crates that don't take all of KompozR (tini-konrul): the same repository and revision,
 # so it is the very crate `kompoz`'s `json` feature gives the app.
-kompoz-json = { git = "https://github.com/kasimtmc/KompozR", rev = "6e67077b" }
+kompoz-json = { git = "https://github.com/kasimtmc/KompozR", rev = "cf7a2cda6a7c06d68b2d2f839972f95b9dbb33f8" }
 
 # Android's library (cargo-ndk's build, `android/`): optimized as a release build, its line tables kept for the
 # backtraces a panic logs.
