@@ -279,6 +279,8 @@ pub fn reload() {
 #[derive(Clone)]
 enum Op {
     Add(Vec<i64>),
+    /// Files' absolute paths, written as they are (pasted from Konrul: maybe not in the library yet).
+    AddPaths(Vec<String>),
     Remove { index: usize, shown: Vec<Entry> },
     Move { from: usize, to: usize, shown: Vec<Entry> },
     Rename(String),
@@ -383,6 +385,13 @@ fn apply_now(id: &str, op: Op, retry: bool) -> Result<(), Refusal> {
                         if let Some((path, info)) = item_for(&lib, &at, t) {
                             m.push(path, Some(info));
                         }
+                    }
+                    Ok(())
+                }
+                Op::AddPaths(paths) => {
+                    for p in paths {
+                        let path = p.trim_start_matches('/');
+                        m.push(at.entry(path), lib.by_path(path).and_then(|t| lib.get(t)).map(extinf));
                     }
                     Ok(())
                 }
@@ -502,7 +511,7 @@ pub fn consented(granted: bool) {
         reload();
         return;
     }
-    let added = matches!(p.op, Op::Add(_));
+    let added = matches!(p.op, Op::Add(_) | Op::AddPaths(_));
     let saved = p.saved.clone();
     match apply(&p.id, p.op, true) {
         Ok(()) if added => {
@@ -596,6 +605,11 @@ fn shown_of(id: &str) -> Vec<Entry> {
 /// Adds the library tracks among `ids` at the end.
 pub fn add(id: &str, ids: &[i64]) -> Result<(), Refusal> {
     apply(id, Op::Add(ids.to_vec()), false)
+}
+
+/// Adds the files at absolute `paths` at the end (pasted from Konrul: their tracks maybe not read yet).
+pub fn add_paths(id: &str, paths: &[String]) -> Result<(), Refusal> {
+    apply(id, Op::AddPaths(paths.to_vec()), false)
 }
 
 /// Takes out the entry at `index` of the list as shown.

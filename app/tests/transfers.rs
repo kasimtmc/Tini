@@ -1,5 +1,5 @@
 //! Downloading a device's tracks: `files.get` into Music/Tını, the bar while it runs, the media scan and the message
-//! at the end. A fake bridge answers Konrul from a script the test sets and records what it was asked. Its own
+//! at the end; a paste from Konrul and the paths its `pasted` event names. A fake bridge answers Konrul from a script the test sets and records what it was asked. Its own
 //! process: the tests run one after the other on one UI thread (KompozR's).
 
 #[macro_use]
@@ -89,6 +89,7 @@ impl Bridge for FakeBridge {
         s.calls.push(v.clone());
         let result = match v.at("method").str()? {
             "files.get" => json!({ "transfer_id": "t1" }),
+            "paste" => json!({ "count": 1, "paste_id": "x1" }),
             "transfers" => {
                 let row = if s.rows.len() > 1 { s.rows.remove(0) } else { s.rows[0].clone() };
                 json!([row])
@@ -411,5 +412,37 @@ fn local_menu_has_no_download() {
         rule.on_node_with_text("Song").perform_touch_input(|t| named_args!(t.long_click()));
         wait_for_text(&rule, &text(Res::string::add_to_queue()));
         assert!(rule.on_all_nodes_with_text(&text(Res::string::download_here())).is_empty());
+    });
+}
+
+#[test]
+fn a_paste_gives_the_paths_its_pasted_event_names() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(
+            vec![row("running", "")],
+            json!([
+                { "event": "pasted", "paste_id": "other", "dir": "/m", "paths": ["/m/b.flac"] },
+                { "event": "pasted", "paste_id": "x1", "dir": "/m", "paths": ["/m/a (2).flac"] }
+            ]),
+        );
+        while pop() {}
+        assert_eq!(tini::paste::paste_and_wait("/m"), Ok(vec!["/m/a (2).flac".to_string()]));
+        let asked = calls("paste");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].at("params").at("dir").str(), Some("/m"));
+        let types = asked[0].at("params").at("types");
+        let first = tini_konrul::json::array(Some(&types)).and_then(|a| a.iter().next()).and_then(|t| t.str());
+        assert_eq!(first, Some("audio/"));
+    });
+}
+
+#[test]
+fn a_paste_that_never_says_gives_no_paths() {
+    on_the_ui_thread(|| {
+        install();
+        set_script(vec![row("running", "")], json!([]));
+        while pop() {}
+        assert_eq!(tini::paste::paste_and_wait("/m"), Ok(Vec::new()));
     });
 }

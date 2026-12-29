@@ -54,7 +54,18 @@ fn PlaylistRow(p: Playlist) {
     let (name, id, cover) = (p.name.clone(), p.id.clone(), p.cover.clone());
     let menu = crate::ui::row_menu::remember_row_menu();
     let ids: Vec<i64> = p.entries.iter().filter_map(|e| e.track).collect();
-    let items = Rc::new(crate::ui::row_menu::group_items(crate::ui::row_menu::these(ids), None, false));
+    let mut list = crate::ui::row_menu::group_items(crate::ui::row_menu::these(ids), None, false);
+    // (Konrul's audio files pasted into Music/Tını and added to this list, where it has some to paste: the desktop's)
+    if let Some(n) = crate::paste::available() {
+        let (id, n) = (p.id.clone(), n as i32);
+        list.push(crate::ui::row_menu::Item {
+            label: string_resource_formatted(Res::string::paste_from_konrul(), &[&n]),
+            icon: icons::download(),
+            enabled: true,
+            run: Rc::new(move || crate::paste::paste_into_playlist(id.clone())),
+        });
+    }
+    let items = Rc::new(list);
     let modifier = crate::ui::row_menu::right_click(Modifier.fill_max_width(), &menu, items.clone());
     Box(
         modifier = modifier.test_tag(format!("playlist_{}", p.name)).clickable(on_click = move || {
